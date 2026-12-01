@@ -1,6 +1,6 @@
 import QtQuick
 import QtQuick.Shapes
-import "IconPaths.js" as Icons
+import "IconPaths.mjs" as Icons
 
 Item {
     id: icon

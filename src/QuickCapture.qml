@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
-import "GoalToken.js" as Token
+import "GoalToken.mjs" as Token
 
 Item {
     id: capture

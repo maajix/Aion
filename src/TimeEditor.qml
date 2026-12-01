@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "GoalToken.js" as Token
+import "GoalToken.mjs" as Token
 
 PlannerDialog {
     id: editor

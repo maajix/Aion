@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import "IconPaths.js" as Icons
+import "IconPaths.mjs" as Icons
 
 ColumnLayout {
     id: overview
