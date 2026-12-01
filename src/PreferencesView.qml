@@ -118,7 +118,7 @@ GridLayout {
             radius: 9
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
-            color: toggle.checked ? (preferences.shell.dark ? "#100c04" : "#fffaf0") : (preferences.shell.dark ? "#6a6a72" : "#716c68")
+            color: toggle.checked ? preferences.shell.palette.highlightedText : (preferences.shell.dark ? "#6a6a72" : "#716c68")
             Behavior on x { enabled: !preferences.shell.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: toggle.toggled() }

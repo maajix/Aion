@@ -33,7 +33,7 @@ Button {
             horizontalAlignment: control.iconName ? Text.AlignLeft : Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
-            color: control.primary ? (control.darkTheme ? "#17120a" : "#fffaf0")
+            color: control.primary ? control.palette.highlightedText
                 : !control.enabled ? "#606068"
                 : control.hovered || control.selected ? control.palette.windowText
                 : control.quiet ? control.palette.midlight : control.palette.windowText
@@ -66,7 +66,7 @@ Button {
             border.width: 2
             border.color: Qt.alpha(control.palette.highlight, 0.65)
         }
-        color: control.primary ? (control.darkTheme ? "#f2b85c" : "#312b19")
+        color: control.primary ? control.palette.highlight
             : control.selected && !control.darkTheme ? "#ffffff"
             : control.down || control.hovered || control.selected ? control.palette.button
             : control.quiet ? "transparent" : control.palette.base

@@ -17,7 +17,7 @@ ApplicationWindow {
     readonly property color muted: dark ? "#9b9ba3" : "#4b4743"
     readonly property color edge: dark ? "#12ffffff" : "#1a1d1812"
     readonly property color panel: dark ? "#151517" : "#ffffff"
-    readonly property color accent: dark ? "#f2b85c" : "#312b19"
+    readonly property color accent: dark ? "#b99aff" : "#6336a0"
     readonly property color faint: dark ? "#6a6a72" : "#716c68"
     FontLoader { id: inter; source: "qrc:/fonts/InterVariable.ttf" }
     font.family: inter.status === FontLoader.Ready ? inter.name : "sans-serif"
@@ -32,7 +32,7 @@ ApplicationWindow {
     palette.mid: edge
     palette.midlight: muted
     palette.highlight: accent
-    palette.highlightedText: dark ? "#100c04" : "#fffaf0"
+    palette.highlightedText: dark ? "#170b2a" : "#fffaff"
     property string page: "home"
     property var releaseUpdates: null
     property var celebration: null
@@ -576,18 +576,18 @@ ApplicationWindow {
             }
 
             PlannerButton {
-                id: profileButton
+                id: appMenuButton
                 Layout.leftMargin: 10
                 Layout.preferredWidth: 32
                 Layout.preferredHeight: 32
-                text: "A"
-                font.pixelSize: 12
+                iconName: "menu"
+                ink: window.ink
                 Accessible.name: window.releaseUpdates?.availableTag
-                    ? qsTr("Settings, update available") : qsTr("Account and preferences")
+                    ? qsTr("App menu, update available") : qsTr("App menu")
                 background: Rectangle {
-                    radius: 16
-                    color: window.palette.button
-                    border.color: window.edge
+                    radius: 6
+                    color: appMenuButton.hovered || appMenuButton.down ? window.palette.button : "transparent"
+                    border.color: appMenuButton.visualFocus ? window.accent : window.edge
                     Rectangle {
                         visible: !!window.releaseUpdates?.availableTag
                         anchors.right: parent.right
@@ -599,7 +599,7 @@ ApplicationWindow {
                         Accessible.ignored: true
                     }
                 }
-                onClicked: profileMenu.open()
+                onClicked: appMenu.open()
             }
         }
 
@@ -614,32 +614,15 @@ ApplicationWindow {
     }
 
     Popup {
-        id: profileMenu
-        parent: profileButton
-        x: profileButton.width - width
-        y: profileButton.height + 7
-        width: 256
+        id: appMenu
+        parent: appMenuButton
+        x: appMenuButton.width - width
+        y: appMenuButton.height + 7
+        width: 236
         padding: 0
         background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: window.dark ? "#1fffffff" : "#29000000" }
         contentItem: ColumnLayout {
             spacing: 0
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.margins: 16
-                spacing: 12
-                Rectangle {
-                    Layout.preferredWidth: 36; Layout.preferredHeight: 36
-                    radius: 18; color: window.palette.button; border.color: window.edge
-                    Label { anchors.centerIn: parent; text: "A"; font.pixelSize: 13 }
-                }
-                Column {
-                    Layout.fillWidth: true
-                    spacing: 2
-                    Label { text: qsTr("Local workspace"); font.pixelSize: 13; font.weight: Font.Medium }
-                    Label { text: qsTr("Aion"); font.pixelSize: 11; color: window.faint }
-                }
-            }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.edge }
             Repeater {
                 model: [
                     {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
@@ -668,7 +651,7 @@ ApplicationWindow {
                         Label { visible: !!row.modelData.key; text: row.modelData.key; font.family: "monospace"; font.pixelSize: 10; color: window.faint }
                     }
                     onClicked: {
-                        profileMenu.close()
+                        appMenu.close()
                         if (modelData.act === "theme") window.toggleTheme()
                         else if (modelData.act === "shortcuts") shortcuts.open()
                         else window.navigate(modelData.act)
@@ -883,7 +866,7 @@ ApplicationWindow {
                         PlannerButton {
                             visible: window.page === "goals"
                             iconName: "plus"
-                            ink: window.dark ? "#100c04" : "#fffaf0"
+                            ink: window.palette.highlightedText
                             font.pixelSize: 14
                             font.weight: Font.Medium
                             text: qsTr("New goal")
@@ -1170,7 +1153,7 @@ ApplicationWindow {
                                     visible: !!window.focusedTask.id
                                     PlannerButton {
                                         primary: !window.hasFocus
-                                        ink: primary ? (window.dark ? "#100c04" : "#fffaf0") : window.ink
+                                        ink: primary ? window.palette.highlightedText : window.ink
                                         iconName: window.hasFocus ? "pause" : "play"
                                         leftPadding: 18
                                         rightPadding: 18

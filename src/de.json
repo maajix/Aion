@@ -11,7 +11,7 @@
  "/ %1h goal": "/ %1h Ziel",
  "%1-week average": "Durchschnitt über %1 Wochen",
  "ACCESSIBILITY": "BARRIEREFREIHEIT",
- "Account and preferences": "Konto und Einstellungen",
+ "App menu": "App-Menü",
  "ACTIONS": "AKTIONEN",
  "Active · %1": "Aktiv · %1",
  "Add an open task to start a timer.": "Füge eine offene Aufgabe hinzu, um einen Timer zu starten.",
@@ -365,6 +365,6 @@
  "You’re up to date.": "Du verwendest die neueste Version.",
  "Download update": "Update herunterladen",
  "Check for updates": "Nach Updates suchen",
- "Settings, update available": "Einstellungen, Update verfügbar",
+ "App menu, update available": "App-Menü, Update verfügbar",
  "Update available": "Update verfügbar"
 }

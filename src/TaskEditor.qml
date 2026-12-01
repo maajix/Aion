@@ -599,9 +599,9 @@ PlannerDialog {
                 Rectangle {
                     width: 36; height: 36
                     radius: 10
-                    color: "#3e3426"
-                    border.color: "#8b673a"
-                    Label { anchors.centerIn: parent; text: "⇄"; color: "#f3b85b"; font.pixelSize: 18 }
+                    color: Qt.alpha(editor.palette.highlight, 0.16)
+                    border.color: Qt.alpha(editor.palette.highlight, 0.5)
+                    Label { anchors.centerIn: parent; text: "⇄"; color: editor.palette.highlight; font.pixelSize: 18 }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
@@ -665,9 +665,9 @@ PlannerDialog {
                         font.pixelSize: 12
                         background: Rectangle {
                             radius: 5
-                            color: parent.selected ? Qt.alpha("#f2b85c", 0.18) : parent.palette.base
+                            color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.18) : parent.palette.base
                             border.width: 1
-                            border.color: parent.selected ? "#f2b85c" : "#1fffffff"
+                            border.color: parent.selected ? parent.palette.highlight : parent.palette.mid
                         }
                         onClicked: {
                             const copy = editor.weekDays.slice()

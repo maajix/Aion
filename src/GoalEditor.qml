@@ -170,7 +170,7 @@ PlannerDialog {
                                     radius: 14
                                     color: "transparent"
                                     border.width: swatch.modelData === String(editor.goalColor) ? 2 : 0
-                                    border.color: "#f3b85b"
+                                    border.color: swatch.palette.highlight
                                     Rectangle {
                                         anchors.fill: parent
                                         anchors.margins: 3

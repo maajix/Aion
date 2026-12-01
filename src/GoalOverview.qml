@@ -73,7 +73,7 @@ ColumnLayout {
         implicitHeight: celebRow.implicitHeight + 48 + (viewBtn.implicitHeight + 12) + 15
         radius: 12
         color: overview.shell.panel
-        border.color: "#66f2b85c"
+        border.color: Qt.alpha(overview.shell.accent, 0.4)
         clip: true
         opacity: 0
         transform: Translate { id: celebShift; y: 6 }
@@ -94,7 +94,7 @@ ColumnLayout {
             radius: parent.radius
             gradient: Gradient {
                 orientation: Gradient.Horizontal
-                GradientStop { position: 0; color: "#1ff2b85c" }
+                GradientStop { position: 0; color: Qt.alpha(overview.shell.accent, 0.12) }
                 GradientStop { position: 0.7; color: "transparent" }
             }
         }
@@ -106,8 +106,8 @@ ColumnLayout {
             Rectangle {
                 Layout.preferredWidth: 56; Layout.preferredHeight: 56
                 radius: 28
-                color: "#1ff2b85c"
-                border.color: "#66f2b85c"
+                color: Qt.alpha(overview.shell.accent, 0.12)
+                border.color: Qt.alpha(overview.shell.accent, 0.4)
                 LineIcon { anchors.centerIn: parent; width: 25; height: 25; name: "trophy"; ink: overview.shell.accent }
                 Repeater {
                     model: celebration.sparkling ? [0, 45, 90, 135, 180, 225, 270, 315] : []
@@ -120,7 +120,7 @@ ColumnLayout {
                             id: bar
                             width: 3; height: 7; radius: 2
                             x: -1.5
-                            color: modelData % 90 ? (overview.shell.celebration ? overview.shell.celebration.color : "#f2b85c") : overview.shell.accent
+                            color: modelData % 90 && overview.shell.celebration ? overview.shell.celebration.color : overview.shell.accent
                             opacity: 0
                             y: -16 - 3.5
                             scale: 0.5
