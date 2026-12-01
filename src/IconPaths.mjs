@@ -1,6 +1,5 @@
-.pragma library
 // Icon outlines from the original app's Icon component (24x24 viewBox, stroke 1.6).
-var paths = {
+export const paths = {
  "repeat": "M17 2l4 4-4 4M3 11V8a2 2 0 0 1 2-2h16M7 22l-4-4 4-4M21 13v3a2 2 0 0 1-2 2H3",
  "search": "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35",
  "menu": "M4 6h16M4 12h16M4 18h16",
@@ -75,7 +74,7 @@ var paths = {
  "up": "M12 19V5M5 12l7-7 7 7"
 }
 
-function goalIconName(value) {
+export function goalIconName(value) {
     const name = value || "rocket"
     return Object.prototype.hasOwnProperty.call(paths, name) ? name : ""
 }

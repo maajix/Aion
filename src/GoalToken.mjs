@@ -1,29 +1,27 @@
-.pragma library
-
 // Inline "#goal" grammar shared by quick add and log work.
 // Autocomplete uses the last "#" to the end of the text; submission also accepts an exact
 // goal name right after a leading "#".
-var TOKEN = /#([^#]*)$/
+const TOKEN = /#([^#]*)$/
 
 function active(goals) { return goals.filter(function (goal) { return !goal.archived }) }
 
-function query(raw) {
+export function query(raw) {
     var match = TOKEN.exec(raw)
     return match ? (match[1] || "").trim().toLowerCase() : null
 }
 
-function suggestions(goals, text) {
+export function suggestions(goals, text) {
     var matches = active(goals).filter(function (goal) { return goal.title.toLowerCase().indexOf(text) >= 0 })
     if (matches.length === 1 && matches[0].title.toLowerCase() === text)
         return []
     return matches
 }
 
-function complete(raw, goal) {
+export function complete(raw, goal) {
     return raw.replace(TOKEN, function () { return "#" + goal.title })
 }
 
-function resolve(raw, goals, fallback) {
+export function resolve(raw, goals, fallback) {
     var open = active(goals)
     var match = TOKEN.exec(raw)
     if (match) {

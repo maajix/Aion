@@ -5,11 +5,11 @@
     <file>StartupError.qml</file>
     <file alias="aion.png">../pkgbuild/aion.png</file>
     <file>aion-mark.png</file>
-    <file>GoalToken.js</file>
+    <file>GoalToken.mjs</file>
     <file>de.json</file>
     <file>DateField.qml</file>
     <file>LineIcon.qml</file>
-    <file>IconPaths.js</file>
+    <file>IconPaths.mjs</file>
     <file>PlannerButton.qml</file>
     <file>GoalSelect.qml</file>
     <file>IntervalStepper.qml</file>
