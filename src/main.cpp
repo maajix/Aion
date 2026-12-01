@@ -1,6 +1,7 @@
 #include "localizer.h"
 #include "planner.h"
 #include "devicepreferences.h"
+#include "releaseupdates.h"
 
 #include <QApplication>
 #include <QDir>
@@ -41,6 +42,7 @@ int main(int argc, char **argv)
     const std::unique_ptr<QCoreApplication> app(cli
         ? new QCoreApplication(argc, argv) : new QApplication(argc, argv));
     app->setApplicationName("aion");
+    app->setApplicationVersion(QStringLiteral(AION_VERSION));
     if (cli && app->arguments().mid(1) != QStringList{"export", "--json"}) {
         QTextStream(stderr) << "Usage: aion [export --json]\n";
         return 1;
@@ -67,7 +69,9 @@ int main(int argc, char **argv)
     }
 
     DevicePreferences preferences(directory + "/preferences.ini");
+    ReleaseUpdates releaseUpdates(app->applicationVersion());
     QQmlApplicationEngine engine;
+    engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)}});
     auto *context = engine.rootContext();
     context->setContextProperty("planner", &planner);
     auto *localizer = new Localizer(&engine);

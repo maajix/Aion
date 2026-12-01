@@ -34,6 +34,7 @@ ApplicationWindow {
     palette.highlight: accent
     palette.highlightedText: dark ? "#100c04" : "#fffaf0"
     property string page: "home"
+    property var releaseUpdates: null
     property var celebration: null
     function celebrate(goalId) {
         const goal = planner.goals.find(item => item.id === goalId)
@@ -116,6 +117,7 @@ ApplicationWindow {
         property bool namedColors: devicePreferences.value("namedColors", false)
         property string language: devicePreferences.value("language", localizer.deviceLanguage())
         property bool addFirst: devicePreferences.value("addFirst", false)
+        property bool experimentalUpdates: devicePreferences.value("experimentalUpdates", false)
         onLanguageChanged: { localizer.setLanguage(language); planner.refresh() }
         property int interfaceSize: devicePreferences.value("interfaceSize", 100)
         onDisplayZoneChanged: planner.setDisplayTimeZone(displayZone)
@@ -151,6 +153,7 @@ ApplicationWindow {
         planner.refresh()
         planner.setDisplayTimeZone(preferences.displayZone)
         planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
+        window.releaseUpdates?.check(preferences.experimentalUpdates)
     }
     Connections {
         target: planner
@@ -579,8 +582,23 @@ ApplicationWindow {
                 Layout.preferredHeight: 32
                 text: "A"
                 font.pixelSize: 12
-                Accessible.name: qsTr("Account and preferences")
-                background: Rectangle { radius: 16; color: window.palette.button; border.color: window.edge }
+                Accessible.name: window.releaseUpdates?.availableTag
+                    ? qsTr("Settings, update available") : qsTr("Account and preferences")
+                background: Rectangle {
+                    radius: 16
+                    color: window.palette.button
+                    border.color: window.edge
+                    Rectangle {
+                        visible: !!window.releaseUpdates?.availableTag
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        width: 8
+                        height: 8
+                        radius: 4
+                        color: window.accent
+                        Accessible.ignored: true
+                    }
+                }
                 onClicked: profileMenu.open()
             }
         }
@@ -624,7 +642,8 @@ ApplicationWindow {
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.edge }
             Repeater {
                 model: [
-                    {icon: "gear", label: qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+                    {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
+                        label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
                     {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
                     {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
                     {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}

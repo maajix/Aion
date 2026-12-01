@@ -1,6 +1,7 @@
 #include "devicepreferences.h"
 #include "localizer.h"
 #include "planner.h"
+#include "releaseupdates.h"
 
 #include <QFile>
 #include <QQmlApplicationEngine>
@@ -71,9 +72,72 @@ private slots:
     void pinAfterDeletingOccurrence();
     void staleTimer();
     void preferences();
+    void updateChannels();
+    void updateChannelSetting();
     void desktopFlows();
     void focusTimer();
 };
+
+void Regressions::updateChannels()
+{
+    const auto release = [](const QString &tag, bool preview = false, bool draft = false) {
+        return QJsonObject{{"tag_name", tag}, {"prerelease", preview}, {"draft", draft}};
+    };
+    const QJsonArray releases{
+        release("v0.1.10-experimental.2", true),
+        release("v0.1.10-experimental.10", true),
+        release("v0.1.9"),
+        release("v0.1.8"),
+        release("v9.0.0", false, true),
+        release("v8.0.0", true),
+        release("v7.0.0-experimental.1"),
+        release("v6.0.0/../unexpected")
+    };
+    QCOMPARE(ReleaseUpdates::selectUpdate(releases, "0.1.8", false), QString("v0.1.9"));
+    QCOMPARE(ReleaseUpdates::selectUpdate(releases, "0.1.9", true), QString("v0.1.10-experimental.10"));
+    QVERIFY(ReleaseUpdates::selectUpdate(releases, "0.1.10-experimental.2", false).isEmpty());
+    const QJsonArray promoted{release("v0.1.10"), release("v0.1.10-experimental.10", true)};
+    QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", false), QString("v0.1.10"));
+    QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", true), QString("v0.1.10"));
+    QVERIFY(ReleaseUpdates::selectUpdate(promoted, "0.1.10", true).isEmpty());
+}
+
+void Regressions::updateChannelSetting()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto updates = engine.evaluate(
+        "({status: 'ready', availableTag: '', calls: [], check: function(channel) { this.calls.push(channel) }})");
+    QVERIFY(!updates.isError());
+    engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(updates)}});
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("settings")));
+    const auto radio = [window](const QString &text) {
+        return visibleItem(window->contentItem(), [text](QQuickItem *item) {
+            return item->property("text").toString() == text;
+        });
+    };
+    QTRY_VERIFY(radio("Experimental"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(radio("Experimental")));
+    QTRY_VERIFY(preferences.value("experimentalUpdates", false).toBool());
+    QCOMPARE(updates.property("calls").property(0).toBool(), false);
+    QCOMPARE(updates.property("calls").property(1).toBool(), true);
+    QVERIFY(radio("Stable"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(radio("Stable")));
+    QTRY_VERIFY(!preferences.value("experimentalUpdates", true).toBool());
+    QCOMPARE(updates.property("calls").property("length").toInt(), 3);
+    QCOMPARE(updates.property("calls").property(2).toBool(), false);
+}
 
 void Regressions::timeEdit()
 {

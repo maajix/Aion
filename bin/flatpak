@@ -12,7 +12,7 @@ trap 'rm -rf -- "$work"' EXIT
 flatpak build-init --arch="$arch" "$work/app" "$app_id" org.kde.Sdk org.kde.Platform "$runtime"
 source_dir="$work/app/files/.build"
 mkdir -p "$source_dir/pkgbuild"
-cp -R aion.pro src "$source_dir/"
+cp -R VERSION aion.pro src "$source_dir/"
 cp pkgbuild/aion.png "$source_dir/pkgbuild/"
 flatpak build --nofilesystem=host --nofilesystem=home --unshare=network \
     --build-dir=/app/.build "$work/app" sh -ec '
@@ -28,7 +28,7 @@ sed "s/^Icon=aion$/Icon=$app_id/" pkgbuild/aion.desktop > "$files/share/applicat
 install -Dm644 pkgbuild/aion.png "$files/share/icons/hicolor/256x256/apps/$app_id.png"
 install -Dm644 LICENSE "$files/share/licenses/aion/LICENSE"
 install -Dm644 src/fonts/OFL.txt "$files/share/licenses/aion/Inter-OFL.txt"
-flatpak build-finish --command=aion --socket=wayland --socket=fallback-x11 --share=ipc \
+flatpak build-finish --command=aion --socket=wayland --socket=fallback-x11 --share=ipc --share=network \
     --device=dri --talk-name=org.kde.StatusNotifierWatcher "$work/app"
 flatpak build-export "$work/repo" "$work/app" stable
 flatpak build-bundle --arch="$arch" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \

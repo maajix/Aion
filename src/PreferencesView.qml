@@ -54,6 +54,7 @@ GridLayout {
         id: seg
         property var options: []
         property int current: 0
+        property bool radio: false
         signal picked(int index)
         implicitWidth: segRow.implicitWidth + 6
         implicitHeight: 36
@@ -92,7 +93,8 @@ GridLayout {
                     }
                     Keys.onSpacePressed: seg.picked(index)
                     Keys.onReturnPressed: seg.picked(index)
-                    Accessible.role: Accessible.Button
+                    Accessible.role: seg.radio ? Accessible.RadioButton : Accessible.Button
+                    Accessible.checked: seg.radio && seg.current === index
                     Accessible.name: modelData
                     Accessible.onPressAction: seg.picked(index)
                 }
@@ -155,6 +157,45 @@ GridLayout {
                     Layout.fillWidth: true
                     Label { Layout.fillWidth: true; text: qsTr("Local workspace"); color: preferences.shell.ink; font.pixelSize: 16 }
                     Label { Layout.fillWidth: true; text: qsTr("Aion"); color: preferences.shell.faint; font.pixelSize: 12 }
+                }
+            }
+        }
+        GroupTitle { visible: !!preferences.shell.releaseUpdates; text: qsTr("UPDATES"); Layout.topMargin: 24 }
+        Setting {
+            visible: !!preferences.shell.releaseUpdates
+            label: qsTr("Update channel")
+            description: qsTr("Opt in to experimental releases to try new features early.")
+            Segmented {
+                radio: true
+                options: [qsTr("Stable"), qsTr("Experimental")]
+                current: preferences.settings.experimentalUpdates ? 1 : 0
+                onPicked: index => {
+                    const experimental = index === 1
+                    if (experimental !== preferences.settings.experimentalUpdates
+                            && preferences.settings.save("experimentalUpdates", experimental))
+                        preferences.shell.releaseUpdates.check(experimental)
+                }
+            }
+        }
+        Setting {
+            visible: !!preferences.shell.releaseUpdates
+            label: qsTr("Aion %1").arg(Qt.application.version)
+            description: {
+                const updates = preferences.shell.releaseUpdates
+                if (!updates) return ""
+                if (updates.availableTag) return qsTr("%1 is available.").arg(updates.availableTag)
+                if (updates.status === "checking") return qsTr("Checking for updates…")
+                if (updates.status === "error") return qsTr("Could not check GitHub for updates.")
+                if (updates.status === "ready") return qsTr("You’re up to date.")
+                return ""
+            }
+            PlannerButton {
+                readonly property var updates: preferences.shell.releaseUpdates
+                text: updates?.availableTag ? qsTr("Download update") : qsTr("Check for updates")
+                enabled: !!updates && updates.status !== "checking"
+                onClicked: {
+                    if (updates.availableTag) Qt.openUrlExternally(updates.releaseUrl)
+                    else updates.check(preferences.settings.experimentalUpdates)
                 }
             }
         }

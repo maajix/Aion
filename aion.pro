@@ -1,6 +1,7 @@
-QT += quick quickcontrols2 sql widgets
+QT += quick quickcontrols2 sql widgets network
 CONFIG += c++17
 TARGET = aion
-SOURCES += src/main.cpp src/planner.cpp
-HEADERS += src/planner.h src/localizer.h src/devicepreferences.h
+DEFINES += AION_VERSION=\\\"$$cat($$PWD/VERSION)\\\"
+SOURCES += src/main.cpp src/planner.cpp src/releaseupdates.cpp
+HEADERS += src/planner.h src/localizer.h src/devicepreferences.h src/releaseupdates.h
 RESOURCES += src/resources.qrc

@@ -352,5 +352,19 @@
  "Show %1 more completed tasks": "%1 weitere abgeschlossene Aufgaben anzeigen",
  "Could not save the preference. Your previous choice is still active.": "Die Einstellung konnte nicht gespeichert werden. Deine vorherige Auswahl bleibt aktiv.",
  "Could not open Aion": "Aion konnte nicht geöffnet werden",
- "Paste a link": "Link einfügen"
+ "Paste a link": "Link einfügen",
+ "UPDATES": "AKTUALISIERUNGEN",
+ "Update channel": "Update-Kanal",
+ "Opt in to experimental releases to try new features early.": "Wähle experimentelle Versionen, um neue Funktionen früh auszuprobieren.",
+ "Stable": "Stabil",
+ "Experimental": "Experimentell",
+ "Aion %1": "Aion %1",
+ "%1 is available.": "%1 ist verfügbar.",
+ "Checking for updates…": "Suche nach Updates …",
+ "Could not check GitHub for updates.": "GitHub konnte nicht nach Updates durchsucht werden.",
+ "You’re up to date.": "Du verwendest die neueste Version.",
+ "Download update": "Update herunterladen",
+ "Check for updates": "Nach Updates suchen",
+ "Settings, update available": "Einstellungen, Update verfügbar",
+ "Update available": "Update verfügbar"
 }

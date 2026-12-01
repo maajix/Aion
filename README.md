@@ -112,6 +112,12 @@ aion export --json > aion-export.json
 
 From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flatpak run io.github.maajix.Aion export --json`. The export includes tasks, goals, and sessions, with timestamps in Unix seconds.
 
+## Updates
+
+Aion checks GitHub Releases when it starts. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. **Download update** opens the newer version’s release page when one is available. The check sends no planner data.
+
+Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Set `VERSION` to the tag without the leading `v` before building. Use an Arch prerelease version such as `0.1.3rc1` in the PKGBUILD so pacman can upgrade it to `0.1.3`.
+
 ## License
 
 Aion is [MIT-licensed](LICENSE). The bundled Inter font is distributed under the [SIL Open Font License](src/fonts/OFL.txt).
