@@ -49,12 +49,21 @@ sudo pacman -U ./aion-x86_64.pkg.tar.zst
 
 Open **Aion** from your app launcher or run `aion`. To upgrade, download the latest package and run the same command.
 
+**Other Linux distributions (x86-64)** · Set up [Flatpak](https://flatpak.org/setup/) and [download the Aion Flatpak](https://github.com/maajix/Aion/releases/latest/download/aion-x86_64.flatpak). In your download folder, run:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user --or-update ./aion-x86_64.flatpak
+```
+
+Open **Aion** from your app launcher or run `flatpak run io.github.maajix.Aion`. Flatpak downloads the required runtime on first install.
+
 <details>
 <summary>Build from source</summary>
 
 On Arch Linux or Omarchy, run `./bin/install` from a checkout to build and install the desktop package.
 
-**Other Linux distributions** · Install a C++17 compiler, Make, qmake6, Qt 6.8 or newer with Qt Quick and Qt Widgets, and Qt’s SQLite driver. Then run:
+To build a native binary, install a C++17 compiler, Make, qmake6, Qt 6.8 or newer with Qt Quick and Qt Widgets, and Qt’s SQLite driver. Then run:
 
 ```sh
 ./bin/build
@@ -93,13 +102,15 @@ In Aion, use the compact button in **Focus** or search for **Show Focus Timer** 
 
 Aion works offline without an account. Your tasks, goals, and time entries are stored in SQLite at `${XDG_DATA_HOME:-~/.local/share}/aion/planner.sqlite3`.
 
+The Flatpak stores its planner database at `~/.var/app/io.github.maajix.Aion/data/aion/planner.sqlite3`.
+
 Close the desktop app before copying the database or exporting it. To export from an installed copy, run:
 
 ```sh
 aion export --json > aion-export.json
 ```
 
-From a source build, replace `aion` with `./build/aion`. The export includes tasks, goals, and sessions, with timestamps in Unix seconds.
+From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flatpak run io.github.maajix.Aion export --json`. The export includes tasks, goals, and sessions, with timestamps in Unix seconds.
 
 ## License
 

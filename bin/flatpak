@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")/.."
+app_id=io.github.maajix.Aion
+runtime=6.11
+arch=$(flatpak --default-arch)
+mkdir -p build
+work=$(mktemp -d "$PWD/build/flatpak.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+flatpak build-init --arch="$arch" "$work/app" "$app_id" org.kde.Sdk org.kde.Platform "$runtime"
+source_dir="$work/app/files/.build"
+mkdir -p "$source_dir/pkgbuild"
+cp -R aion.pro src "$source_dir/"
+cp pkgbuild/aion.png "$source_dir/pkgbuild/"
+flatpak build --nofilesystem=host --nofilesystem=home --unshare=network \
+    --build-dir=/app/.build "$work/app" sh -ec '
+        qmake aion.pro
+        make -j"$(getconf _NPROCESSORS_ONLN)"
+        install -Dm755 aion /app/bin/aion
+    '
+rm -rf -- "$source_dir"
+
+files="$work/app/files"
+mkdir -p "$files/share/applications"
+sed "s/^Icon=aion$/Icon=$app_id/" pkgbuild/aion.desktop > "$files/share/applications/$app_id.desktop"
+install -Dm644 pkgbuild/aion.png "$files/share/icons/hicolor/256x256/apps/$app_id.png"
+install -Dm644 LICENSE "$files/share/licenses/aion/LICENSE"
+install -Dm644 src/fonts/OFL.txt "$files/share/licenses/aion/Inter-OFL.txt"
+flatpak build-finish --command=aion --socket=wayland --socket=fallback-x11 --share=ipc \
+    --device=dri --talk-name=org.kde.StatusNotifierWatcher "$work/app"
+flatpak build-export "$work/repo" "$work/app" stable
+flatpak build-bundle --arch="$arch" --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    "$work/repo" "build/aion-$arch.flatpak" "$app_id" stable

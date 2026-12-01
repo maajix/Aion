@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     }
     if (!cli) {
         QGuiApplication::setApplicationDisplayName("Aion");
-        QGuiApplication::setDesktopFileName("aion");
+        QGuiApplication::setDesktopFileName(qEnvironmentVariable("FLATPAK_ID", "aion"));
         QGuiApplication::setWindowIcon(QIcon(":/aion.png"));
         QQuickStyle::setStyle("Basic");
     }
