@@ -18,9 +18,13 @@ Capture tasks as they come up, then drag them between days on the **Plan** board
 
 ### Focus on one task
 
-Start a task in **Focus** to track time as you work. Switch to the floating timer to keep it visible while you work in another app. The tray icon takes you back to Aion.
+Start a task in **Focus** to track time as you work.
 
-[![Aion’s full Focus view and compact floating timer](docs/screenshots/focus.webp)](docs/screenshots/focus.webp)
+[![Aion’s full Focus screen with the running timer and task controls](docs/screenshots/focus.webp)](docs/screenshots/focus.webp)
+
+Switch to the **floating desktop timer** to keep your session visible while you work in another app. Use its expand button or the tray icon to return to Aion.
+
+![Aion’s floating desktop timer with elapsed time and controls](docs/screenshots/focus-widget.webp)
 
 ### See where your time went
 
