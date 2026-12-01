@@ -1,0 +1,887 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "GoalToken.js" as Token
+
+PlannerDialog {
+    id: editor
+    required property var shell
+    property var task: ({})
+    property bool anchored: false
+    property point anchorPosition
+    property var repeatRule: ({})
+    property bool expanded: false
+    readonly property bool compact: anchored && !expanded
+    readonly property bool modalMode: !compact && !!task.id
+    readonly property bool taskDetailsChanged: !!task.id
+        && (taskName.text.trim() !== task.title || (goal.currentValue || 0) !== (task.goal || 0))
+    readonly property bool editingRecurringTitle: !!task.id && (!!task.repeat || !!task.previous)
+        && (modalMode ? titleM.activeFocus : taskName.activeFocus) && taskName.text.trim() !== task.title
+    property bool loading: false
+    property var deletingTask: ({})
+    readonly property bool deleting: deleteDialog.visible || pastDelete.visible
+    readonly property color edge: palette.window.hslLightness < 0.5 ? "#1fffffff" : "#14000000"
+    readonly property var choices: [{id: 0, title: qsTr("No goal"), color: "#65656d"}].concat(
+        planner.goals.filter(goal => !goal.archived || goal.id === task.goal))
+    readonly property var units: [qsTr("day"), qsTr("week"), qsTr("month"), qsTr("year")]
+    readonly property var unitKeys: ["day", "week", "month", "year"]
+    readonly property var recentLogs: !!task.id && visible ? planner.loggedSessions(task.id) : []
+    signal focusRequested(int taskId)
+    signal logRequested(var task)
+
+    title: compact ? "" : task.id ? qsTr("Edit task") : qsTr("New task")
+    modal: !compact
+    anchors.centerIn: compact ? null : parent
+    width: Math.min(compact ? 270 : modalMode ? 900 : 480, parent.width - 28)
+    height: Math.min(modalMode ? 523 : implicitHeight, parent.height - 20)
+    padding: modalMode ? 0 : compact ? 12 : 20
+    x: compact ? Math.max(8, Math.min(parent.width - width - 8, anchorPosition.x)) : 0
+    y: compact ? Math.max(8, Math.min(parent.height - height - 8, anchorPosition.y)) : 0
+    header: Item {
+        implicitHeight: editor.modalMode ? 58 : headerLabel.implicitHeight
+        visible: !editor.compact
+        Label {
+            id: headerLabel
+            visible: !editor.modalMode
+            text: editor.title
+            font.pixelSize: 19
+            color: editor.palette.windowText
+            padding: 19
+            bottomPadding: 0
+        }
+        Item {
+            visible: editor.modalMode
+            anchors.fill: parent
+            Label {
+                x: 25
+                anchors.verticalCenter: parent.verticalCenter
+                text: qsTr("TASK")
+                font.pixelSize: 12
+                font.letterSpacing: 1.2
+                font.weight: Font.Medium
+                color: editor.palette.midlight
+            }
+            Label {
+                anchors.right: closeButton.left
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                text: planner.error ? "" : qsTr("Saved")
+                font.pixelSize: 11
+                color: editor.palette.midlight
+            }
+            PlannerButton {
+                id: closeButton
+                anchors.right: parent.right
+                anchors.rightMargin: 24
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: 28
+                implicitHeight: 28
+                padding: 0
+                topPadding: 0
+                bottomPadding: 0
+                iconName: "close"
+                Accessible.name: qsTr("Close")
+                onClicked: if (editor.taskDetailsChanged || autoSave.running) editor.save(); else editor.close()
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: editor.edge }
+        }
+    }
+
+    function showTask(item, scheduledDay, source) {
+        planner.clearError()
+        anchored = !!source
+        if (source) anchorPosition = source.mapToItem(parent, source.width + 2, 0)
+        expanded = false
+        task = item || {}
+        taskName.text = task.title || ""
+        loading = true
+        notes.text = planner.noteHtml(task.notes || "")
+        notesM.text = notes.text
+        titleM.text = task.title || ""
+        day.text = task.day || scheduledDay || ""
+        dayM.text = day.text
+        time.text = task.clock || ""
+        estimate.value = task.estimate || 0
+        priority.checked = !!task.priority
+        goal.currentIndex = Math.max(0, choices.findIndex(item => item.id === task.goal))
+        repeatRule = {
+            repeat: task.repeat || 0, repeat_unit: task.repeat_unit || "day",
+            repeat_until: task.repeat_until || "", repeat_limit: task.repeat_limit || 0,
+            repeat_pin: task.repeat_pin || 0
+        }
+        open()
+        Qt.callLater(() => editor.loading = false)
+    }
+
+    function save(closeEditor = true, resolveToken = true, afterSave = null) {
+        if (shell.taskScopeOpen) return false
+        autoSave.stop()
+        if (resolveToken) {
+            const resolved = Token.resolve(taskName.text, planner.goals, 0)
+            if (resolved.goal && resolved.title) {
+                taskName.text = resolved.title
+                titleM.text = resolved.title
+                goal.currentIndex = Math.max(0, choices.findIndex(item => item.id === resolved.goal))
+            }
+        }
+        const data = Object.assign({}, repeatRule, {
+            title: taskName.text, notes: modalMode ? notesM.text : notes.text, goal: goal.currentValue,
+            day: day.text, clock: day.text ? time.text : "", estimate: estimate.value,
+            priority: priority.checked, first: !!task.first
+        })
+        const commit = scope => {
+            data.detail_scope = scope
+            if (!planner.saveTask(task.id || 0, data)) return false
+            repeatRule.replace_future = false
+            if (task.id) task = planner.tasks.find(item => item.id === task.id) || task
+            if (closeEditor) close()
+            if (afterSave) afterSave()
+            return true
+        }
+        if (task.id && (data.title.trim() !== task.title || (data.goal || 0) !== (task.goal || 0))) {
+            return shell.askTaskEdit(task, commit, () => {
+                taskName.text = task.title
+                titleM.text = task.title
+                goal.currentIndex = Math.max(0, choices.findIndex(item => item.id === task.goal))
+                if (visible) queueSave()
+                else save(false, false)
+            })
+        }
+        return commit(0)
+    }
+
+    readonly property var dayNames: [qsTr("Mon"), qsTr("Tue"), qsTr("Wed"), qsTr("Thu"), qsTr("Fri"), qsTr("Sat"), qsTr("Sun")]
+    readonly property var monthWeeks: [qsTr("First"), qsTr("Second"), qsTr("Third"), qsTr("Fourth"), qsTr("Fifth"), qsTr("Last")]
+    readonly property var fullDayNames: [qsTr("Monday"), qsTr("Tuesday"), qsTr("Wednesday"), qsTr("Thursday"), qsTr("Friday"), qsTr("Saturday"), qsTr("Sunday")]
+    property var weekDays: [false, false, false, false, false, false, false]
+    function unitIndexOf(key) { return Math.max(0, unitKeys.indexOf(String(key || "day").split(":")[0])) }
+    function ruleLabel(rule) {
+        const key = String(rule.repeat_unit || "day")
+        let text = qsTr("Every %1 %2").arg(rule.repeat).arg(units[unitIndexOf(key)])
+        if (key.startsWith("week:"))
+            text += " · " + key.slice(5).split("").map(d => dayNames[Number(d) - 1]).join(", ")
+        else if (key === "month:last")
+            text += " · " + qsTr("Last day")
+        else if (key.startsWith("month:")) {
+            const parts = key.split(":")
+            text += " · " + monthWeeks[parts[1] === "L" ? 5 : Number(parts[1]) - 1] + " " + fullDayNames[Number(parts[2]) - 1]
+        }
+        return text
+    }
+    property int pendingGoal: -1
+    function pickGoal(index) {
+        if (index === goal.currentIndex) return
+        if (task.id && planner.hasPastTime(task.id)) { pendingGoal = index; reattribute.open(); return }
+        goal.currentIndex = index
+        queueSave()
+    }
+    function editRecurrence() {
+        if (taskDetailsChanged) save(false, true, openRepeat)
+        else openRepeat()
+    }
+    function openRepeat() {
+        interval.value = repeatRule.repeat || 1
+        unit.currentIndex = unitIndexOf(repeatRule.repeat_unit)
+        const picked = String(repeatRule.repeat_unit || "").startsWith("week:") ? repeatRule.repeat_unit.slice(5) : ""
+        weekDays = [1, 2, 3, 4, 5, 6, 7].map(d => picked.includes(String(d)))
+        const mu = String(repeatRule.repeat_unit || "")
+        monthMode.currentIndex = mu === "month:last" ? 1 : mu.startsWith("month:") ? 2 : 0
+        if (mu.startsWith("month:") && mu !== "month:last") {
+            const mp = mu.split(":")
+            monthWeek.currentIndex = mp[1] === "L" ? 5 : Number(mp[1]) - 1
+            monthDay.currentIndex = Number(mp[2]) - 1
+        }
+        pin.currentIndex = (repeatRule.repeat_pin || 0) + 1
+        starts.text = day.text || planner.today
+        ending.currentIndex = repeatRule.repeat_until ? 1 : 0
+        until.text = repeatRule.repeat_until || ""
+        repeatDialog.open()
+    }
+
+    Timer {
+        id: autoSave
+        interval: 350
+        onTriggered: if (!editor.editingRecurringTitle && taskName.text.trim()) editor.save(false)
+    }
+    function queueSave() {
+        if (visible && !loading && (compact || modalMode)) autoSave.restart()
+    }
+
+    onOpened: (modalMode ? titleM : taskName).forceActiveFocus()
+    onAboutToHide: {
+        if (autoSave.running || taskDetailsChanged) {
+            autoSave.stop()
+            if ((compact || modalMode) && taskName.text.trim() && planner.tasks.some(item => item.id === task.id))
+                save(false, true)
+        }
+    }
+    onClosed: planner.clearError()
+
+    contentItem: Item {
+      implicitHeight: editor.modalMode ? 465 : form.implicitHeight
+      ScrollView {
+        id: taskScroll
+        anchors.fill: parent
+        visible: !editor.modalMode
+        contentWidth: availableWidth
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+        ColumnLayout {
+            id: form
+            width: taskScroll.availableWidth
+            spacing: editor.compact ? 9 : 11
+
+            GoalField {
+                id: taskName
+                Layout.fillWidth: true
+                placeholderText: qsTr("Task title")
+                Accessible.name: placeholderText
+                onTextEdited: editor.queueSave()
+                onAccepted: editor.save(!editor.compact)
+                onActiveFocusChanged: if (!activeFocus && editor.visible && text.trim() !== editor.task.title) editor.queueSave()
+                Keys.onEscapePressed: if (editor.task.id) editor.save(); else editor.close()
+            }
+
+            Label { Layout.topMargin: 4; text: qsTr("DATE"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+            RowLayout {
+                Layout.fillWidth: true
+                DateField { id: day; Layout.fillWidth: true; onCommitted: editor.queueSave() }
+                GoalField {
+                    visible: !editor.compact
+                    id: time
+                    Layout.preferredWidth: 100
+                    placeholderText: qsTr("HH:MM")
+                    Accessible.name: qsTr("Start time in HH:MM")
+                    enabled: day.text.length > 0
+                }
+            }
+
+            Label { Layout.topMargin: 4; text: qsTr("REPEAT"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+            ItemDelegate {
+                Layout.fillWidth: true
+                implicitHeight: 34
+                horizontalPadding: 10
+                verticalPadding: 0
+                background: Rectangle { radius: 6; color: parent.hovered ? "#1c1c20" : "transparent" }
+                contentItem: RowLayout {
+                    spacing: 9
+                    LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: "#9b9ba3" }
+                    Label {
+                        Layout.fillWidth: true
+                        font.pixelSize: 13
+                        color: editor.palette.midlight
+                        text: editor.repeatRule.repeat
+                            ? editor.ruleLabel(editor.repeatRule)
+                            : qsTr("Does not repeat")
+                    }
+                    LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: "#6a6a72" }
+                }
+                onClicked: editor.editRecurrence()
+            }
+
+            Label { Layout.topMargin: 4; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+            GoalSelect {
+                id: goal
+                visible: !editor.compact
+                Layout.fillWidth: true
+                model: editor.choices
+                textRole: "title"
+                valueRole: "id"
+                Accessible.name: qsTr("Goal")
+            }
+            Repeater {
+                model: editor.compact ? editor.choices : []
+                delegate: ItemDelegate {
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    implicitHeight: 31
+                    horizontalPadding: 10
+                    verticalPadding: 0
+                    background: Rectangle {
+                        radius: 6
+                        color: parent.hovered || goal.currentIndex === index ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 10
+                        Rectangle { Layout.leftMargin: 2; width: 7; height: 7; radius: 4; color: modelData.color }
+                        Label { Layout.fillWidth: true; text: modelData.title; color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight; elide: Text.ElideRight; font.pixelSize: 13 }
+                        LineIcon { visible: goal.currentIndex === index; Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "check"; ink: editor.palette.midlight }
+                    }
+                    onClicked: editor.pickGoal(index)
+                }
+            }
+
+            RichNotes {
+                visible: !editor.compact && !editor.modalMode
+                id: notes
+                Layout.fillWidth: true
+                Layout.preferredHeight: 140
+                onEscapePressed: if (taskName.text.trim()) editor.save(); else editor.close()
+            }
+            RowLayout {
+                visible: !editor.compact
+                Layout.fillWidth: true
+                Label { text: qsTr("Estimate (min)") }
+                SpinBox { id: estimate; from: 0; to: 1440; editable: true; Accessible.name: qsTr("Estimated minutes") }
+                CheckBox { id: priority; text: qsTr("Priority") }
+            }
+
+            Rectangle {
+                visible: editor.compact && editor.recentLogs.length > 0
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                Layout.preferredHeight: 1
+                color: "#0fffffff"
+            }
+            RowLayout {
+                visible: editor.compact && editor.recentLogs.length > 0
+                Layout.fillWidth: true
+                Layout.topMargin: 5
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("LOGGED TIME")
+                    font.pixelSize: 10
+                    font.letterSpacing: 1
+                    color: "#85858e"
+                }
+                Label {
+                    text: qsTr("%1h total").arg(Math.round((editor.task.seconds || 0) / 360) / 10)
+                    color: "#676771"
+                    font.pixelSize: 10
+                }
+            }
+            Repeater {
+                model: editor.compact ? editor.recentLogs.slice(0, 4) : []
+                delegate: Item {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    Layout.topMargin: 2
+                    implicitHeight: logColumn.implicitHeight
+                    ColumnLayout {
+                        id: logColumn
+                        anchors.left: parent.left
+                        spacing: 3
+                        Label { text: modelData.day; color: "#6a6a72"; font.pixelSize: 11 }
+                        Label { text: modelData.label; color: "#9b9ba3"; font.pixelSize: 12 }
+                    }
+                    Label {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Math.round((modelData.ended - modelData.started) / 360) / 10 + "h"
+                        color: "#45454b"
+                        font.pixelSize: 12
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !!editor.task.id
+                PlannerButton {
+                    text: editor.compact ? qsTr("Details") : qsTr("Focus")
+                    quiet: true
+                    visible: editor.compact || !editor.task.done
+                    onClicked: {
+                        if (editor.compact) editor.expanded = true
+                        else editor.save(true, true, () => editor.focusRequested(editor.task.id))
+                    }
+                }
+                PlannerButton {
+                    visible: !editor.compact
+                    text: qsTr("Log work")
+                    quiet: true
+                    onClicked: editor.save(true, true, () => editor.logRequested(editor.task))
+                }
+                Item { Layout.fillWidth: true }
+                PlannerButton {
+                    iconName: "trash"
+                    text: editor.compact ? qsTr("Delete task") : qsTr("Delete…")
+                    quiet: true
+                    font.pixelSize: 13
+                    onClicked: editor.requestDelete()
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: planner.error
+                wrapMode: Text.WordWrap
+                color: "#ffab91"
+            }
+            Label { visible: editor.compact && !planner.error; text: qsTr("Saved"); color: "#676771"; font.pixelSize: 11 }
+            RowLayout {
+                visible: !editor.compact
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: editor.close() }
+                PlannerButton { text: qsTr("Save"); primary: true; onClicked: editor.save() }
+            }
+        }
+      }
+      RowLayout {
+        visible: editor.modalMode
+        anchors.fill: parent
+        spacing: 0
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: 28
+            Layout.rightMargin: 28
+            Layout.topMargin: 22
+            Layout.bottomMargin: 20
+            spacing: 18
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 16
+                Rectangle {
+                    Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                    radius: 10
+                    color: editor.task.done ? editor.palette.button : "transparent"
+                    border.color: editor.palette.mid
+                    LineIcon { anchors.centerIn: parent; width: 12; height: 12; name: "check"; ink: editor.palette.midlight }
+                    TapHandler {
+                        onTapped: {
+                            planner.setDone(editor.task.id, !editor.task.done)
+                            editor.task = Object.assign({}, editor.task, {done: !editor.task.done})
+                        }
+                    }
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.name: qsTr("Mark done")
+                }
+                TextField {
+                    id: titleM
+                    Layout.fillWidth: true
+                    background: null
+                    padding: 0
+                    font.pixelSize: 22
+                    color: editor.palette.windowText
+                    placeholderText: qsTr("Task title")
+                    Accessible.name: placeholderText
+                    onTextEdited: { taskName.text = text; editor.queueSave() }
+                    onAccepted: editor.save(false)
+                    onActiveFocusChanged: if (!activeFocus && editor.visible && text.trim() !== editor.task.title) editor.queueSave()
+                    Keys.onEscapePressed: editor.save()
+                }
+            }
+            RichNotes {
+                id: notesM
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                onEscapePressed: editor.save()
+            }
+            Connections {
+                target: notesM.editor
+                function onTextChanged() { editor.queueSave() }
+            }
+        }
+        Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: editor.edge }
+        ScrollView {
+            id: modalDetails
+            Layout.preferredWidth: 230
+            Layout.fillHeight: true
+            Layout.leftMargin: 16
+            Layout.rightMargin: 16
+            Layout.topMargin: 18
+            Layout.bottomMargin: 12
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+            ColumnLayout {
+                width: modalDetails.availableWidth
+                height: Math.max(implicitHeight, modalDetails.availableHeight)
+                spacing: 4
+                Label { text: qsTr("DATE"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                DateField { id: dayM; Layout.fillWidth: true; onCommitted: { day.text = text; editor.queueSave() } }
+                Label { Layout.topMargin: 12; text: qsTr("REPEAT"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                ItemDelegate {
+                    Layout.fillWidth: true
+                    implicitHeight: 32
+                    horizontalPadding: 10
+                    verticalPadding: 0
+                    background: Rectangle { radius: 6; color: parent.hovered ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent" }
+                    contentItem: RowLayout {
+                        spacing: 9
+                        LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: editor.palette.midlight }
+                        Label {
+                            Layout.fillWidth: true
+                            font.pixelSize: 13
+                            color: editor.palette.midlight
+                            text: editor.repeatRule.repeat
+                                ? editor.ruleLabel(editor.repeatRule)
+                                : qsTr("Does not repeat")
+                        }
+                        LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: editor.palette.midlight }
+                    }
+                    onClicked: editor.editRecurrence()
+                }
+                Label { Layout.topMargin: 12; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                Repeater {
+                    model: editor.modalMode ? editor.choices : []
+                    delegate: ItemDelegate {
+                        required property var modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        horizontalPadding: 10
+                        verticalPadding: 0
+                        background: Rectangle {
+                            radius: 6
+                            color: parent.hovered || goal.currentIndex === index ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent"
+                        }
+                        contentItem: RowLayout {
+                            spacing: 10
+                            Rectangle { Layout.leftMargin: 2; width: 7; height: 7; radius: 4; color: modelData.color }
+                            Label { Layout.fillWidth: true; text: modelData.title; color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight; elide: Text.ElideRight; font.pixelSize: 13 }
+                            LineIcon { visible: goal.currentIndex === index; Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "check"; ink: editor.palette.midlight }
+                        }
+                        onClicked: editor.pickGoal(index)
+                    }
+                }
+                Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: editor.edge }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    Label { Layout.fillWidth: true; text: qsTr("LOGGED TIME"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                    Label { text: qsTr("%1h total").arg(Math.round((editor.task.seconds || 0) / 360) / 10); color: editor.palette.midlight; font.pixelSize: 11 }
+                }
+                Repeater {
+                    model: editor.modalMode ? editor.recentLogs.slice(0, 2) : []
+                    delegate: Item {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        implicitHeight: logCol.implicitHeight
+                        ColumnLayout {
+                            id: logCol
+                            spacing: 2
+                            Label { text: modelData.day; color: editor.palette.midlight; font.pixelSize: 11 }
+                            Label { text: modelData.label; color: editor.palette.windowText; font.pixelSize: 13 }
+                        }
+                        Label {
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Math.round((modelData.ended - modelData.started) / 360) / 10 + "h"
+                            color: editor.palette.midlight
+                            font.pixelSize: 12
+                        }
+                    }
+                }
+                Item { Layout.fillHeight: true }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: editor.edge }
+                Label { Layout.fillWidth: true; visible: text.length > 0; text: planner.error; wrapMode: Text.WordWrap; color: "#ef6a5a"; font.pixelSize: 12 }
+                PlannerButton {
+                    iconName: "trash"
+                    text: qsTr("Delete task")
+                    quiet: true
+                    font.pixelSize: 13
+                    onClicked: editor.requestDelete()
+                }
+            }
+        }
+      }
+    }
+
+    PlannerDialog {
+        id: repeatDialog
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 464) - 24)
+        title: qsTr("Repeat")
+        header: Item {
+            implicitHeight: 72
+            RowLayout {
+                anchors.left: parent.left
+                anchors.leftMargin: 20
+                anchors.right: parent.right
+                anchors.rightMargin: 20
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 12
+                Rectangle {
+                    width: 36; height: 36
+                    radius: 10
+                    color: "#3e3426"
+                    border.color: "#8b673a"
+                    Label { anchors.centerIn: parent; text: "⇄"; color: "#f3b85b"; font.pixelSize: 18 }
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Repeat"); font.weight: Font.Medium }
+                    Label {
+                        Layout.fillWidth: true
+                        text: taskName.text
+                        color: "#85858e"
+                        elide: Text.ElideRight
+                        font.pixelSize: 12
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 11
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 61
+                color: "#1b1b1e"
+                border.color: "#303036"
+                radius: 11
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: 10
+                    spacing: 9
+                    Label { text: qsTr("Every"); color: "#a0a0a9" }
+                    IntervalStepper { id: interval; Layout.preferredWidth: 77; from: 1; to: 365; editable: true }
+                    GoalSelect { id: unit; Layout.fillWidth: true; model: editor.units }
+                }
+            }
+            RowLayout {
+                visible: unit.currentIndex === 2
+                Layout.fillWidth: true
+                spacing: 9
+                Label { text: qsTr("Monthly pattern"); color: "#a0a0a9"; Layout.preferredWidth: 60; wrapMode: Text.WordWrap }
+                GoalSelect { id: monthMode; Layout.fillWidth: true; model: [qsTr("Day of the month"), qsTr("Last day"), qsTr("Weekday of the month")] }
+            }
+            RowLayout {
+                visible: unit.currentIndex === 2 && monthMode.currentIndex === 2
+                Layout.fillWidth: true
+                spacing: 9
+                GoalSelect { id: monthWeek; Layout.fillWidth: true; model: editor.monthWeeks; Accessible.name: qsTr("Week of the month") }
+                GoalSelect { id: monthDay; Layout.fillWidth: true; model: editor.fullDayNames; Accessible.name: qsTr("Weekday of the month") }
+            }
+            RowLayout {
+                visible: unit.currentIndex === 1
+                Layout.fillWidth: true
+                spacing: 4
+                Repeater {
+                    model: editor.dayNames
+                    delegate: PlannerButton {
+                        required property string modelData
+                        required property int index
+                        Layout.fillWidth: true
+                        text: modelData
+                        selected: editor.weekDays[index]
+                        font.pixelSize: 12
+                        background: Rectangle {
+                            radius: 5
+                            color: parent.selected ? Qt.alpha("#f2b85c", 0.18) : parent.palette.base
+                            border.width: 1
+                            border.color: parent.selected ? "#f2b85c" : "#1fffffff"
+                        }
+                        onClicked: {
+                            const copy = editor.weekDays.slice()
+                            copy[index] = !copy[index]
+                            editor.weekDays = copy
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Label { text: qsTr("Pin"); Layout.preferredWidth: 60 }
+                GoalSelect { id: pin; Layout.fillWidth: true; model: [qsTr("Top"), qsTr("None"), qsTr("Bottom")] }
+            }
+            RowLayout {
+                Label { text: qsTr("Starts"); Layout.preferredWidth: 60 }
+                DateField { id: starts; Layout.fillWidth: true }
+            }
+            RowLayout {
+                Label { text: qsTr("Ends"); Layout.preferredWidth: 60 }
+                GoalSelect { id: ending; Layout.fillWidth: true; model: [qsTr("Never"), qsTr("On date")] }
+            }
+            DateField { id: until; visible: ending.currentIndex === 1; Layout.fillWidth: true }
+            RowLayout {
+                Label { text: qsTr("Timezone"); Layout.preferredWidth: 60 }
+                GoalField {
+                    Layout.fillWidth: true
+                    text: planner.systemTimeZone
+                    readOnly: true
+                    Accessible.name: qsTr("Series timezone")
+                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#333339" }
+            Label {
+                Layout.fillWidth: true
+                visible: !!text
+                text: planner.error
+                color: repeatDialog.palette.windowText
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                PlannerButton {
+                    visible: !!editor.repeatRule.repeat
+                    text: qsTr("Stop repeating")
+                    quiet: true
+                    onClicked: {
+                        if (!editor.task.id || planner.stopRepeating(editor.task.id)) {
+                            editor.repeatRule = {repeat: 0}
+                            repeatDialog.close()
+                            editor.queueSave()
+                        }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: repeatDialog.close() }
+                PlannerButton {
+                    text: qsTr("Save")
+                    primary: true
+                    onClicked: {
+                        const oldRule = editor.repeatRule
+                        const nextRule = {
+                            repeat: interval.value,
+                            repeat_unit: unit.currentIndex === 1 && editor.weekDays.some(d => d)
+                                ? "week:" + editor.weekDays.map((d, i) => d ? String(i + 1) : "").join("")
+                                : unit.currentIndex === 2 && monthMode.currentIndex === 1 ? "month:last"
+                                : unit.currentIndex === 2 && monthMode.currentIndex === 2
+                                    ? "month:" + (monthWeek.currentIndex === 5 ? "L" : String(monthWeek.currentIndex + 1)) + ":" + (monthDay.currentIndex + 1)
+                                : editor.unitKeys[unit.currentIndex],
+                            repeat_until: ending.currentIndex === 1 ? until.text : "",
+                            repeat_limit: ending.currentIndex === 1 ? 0 : oldRule.repeat_limit || 0,
+                            repeat_pin: pin.currentIndex - 1
+                        }
+                        nextRule.replace_future = !!oldRule.replace_future || (!!oldRule.repeat
+                            && (oldRule.repeat !== nextRule.repeat || oldRule.repeat_unit !== nextRule.repeat_unit
+                                || oldRule.repeat_until !== nextRule.repeat_until || day.text !== starts.text))
+                        if (editor.task.id && oldRule.repeat && !nextRule.replace_future
+                            && oldRule.repeat_pin !== nextRule.repeat_pin) {
+                            if (!planner.setRepeatPin(editor.task.id, nextRule.repeat_pin)) return
+                            editor.repeatRule = nextRule
+                            editor.task = planner.tasks.find(item => item.id === editor.task.id) || editor.task
+                            repeatDialog.close()
+                            return
+                        }
+                        const oldDay = day.text
+                        editor.repeatRule = nextRule
+                        day.text = starts.text
+                        if (editor.task.id && !editor.save(false, false)) {
+                            editor.repeatRule = oldRule
+                            day.text = oldDay
+                            return
+                        }
+                        dayM.text = day.text
+                        repeatDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    PlannerDialog {
+        id: reattribute
+        anchors.centerIn: Overlay.overlay
+        implicitWidth: 400
+        width: Math.min(implicitWidth, parent.width - 28)
+        title: qsTr("Re-attribute past hours?")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAboutToShow: standardButton(Dialog.Ok).text = qsTr("Re-attribute")
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("This task has time logged in previous weeks. Changing its goal re-attributes those goal hours too.")
+                wrapMode: Text.WordWrap
+                color: editor.palette.midlight
+            }
+        }
+        onAccepted: { goal.currentIndex = editor.pendingGoal; editor.queueSave() }
+    }
+
+    function removeNow(scope) {
+        autoSave.stop()
+        if (!planner.removeTask(deletingTask.id, scope)) return false
+        if (visible) editor.close()
+        return true
+    }
+    function requestDelete(item = task) {
+        deletingTask = item
+        const recurring = !!item.repeat || !!item.previous
+        if (recurring) { deleteScope.currentIndex = 0; deleteDialog.open() }
+        else confirmDelete(0)
+    }
+    function confirmDelete(scope) {
+        if (planner.hasPastTime(deletingTask.id, scope)) {
+            pastDelete.scope = scope
+            pastDelete.open()
+        } else removeNow(scope)
+    }
+    function completeInstead() {
+        const id = deletingTask.id
+        const complete = () => {
+            if (!planner.setDone(id, true)) return
+            pastDelete.close()
+            if (visible) editor.close()
+        }
+        if (visible && task.id === id && (autoSave.running || taskDetailsChanged)) save(false, true, complete)
+        else complete()
+    }
+
+    PlannerDialog {
+        id: pastDelete
+        parent: editor.shell.popupOverlay
+        anchors.centerIn: parent
+        implicitWidth: 448
+        width: Math.min(implicitWidth, parent.width - 28)
+        padding: 24
+        property int scope: 0
+        title: qsTr("Delete work from a previous week?")
+        header: Label {
+            text: pastDelete.title
+            color: pastDelete.palette.windowText
+            font.pixelSize: 18
+            font.weight: Font.Medium
+            padding: 24
+            bottomPadding: 0
+            wrapMode: Text.WordWrap
+        }
+        contentItem: ColumnLayout {
+            spacing: 24
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Deleting these tasks removes their logged time from previous weeks.")
+                wrapMode: Text.WordWrap
+                color: pastDelete.palette.midlight
+                font.pixelSize: 13
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 8
+                PlannerButton {
+                    id: cancelPastDelete
+                    text: qsTr("Cancel")
+                    quiet: true
+                    implicitHeight: 36
+                    onClicked: pastDelete.reject()
+                    Keys.onReturnPressed: pastDelete.reject()
+                }
+                PlannerButton {
+                    visible: !editor.deletingTask.done
+                    text: qsTr("Complete task")
+                    onClicked: editor.completeInstead()
+                }
+                PlannerButton {
+                    text: qsTr("Delete")
+                    primary: true
+                    implicitHeight: 36
+                    onClicked: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
+                    Keys.onReturnPressed: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
+                }
+            }
+            Label { Layout.fillWidth: true; visible: !!text; text: planner.error; wrapMode: Text.Wrap }
+        }
+        onOpened: cancelPastDelete.forceActiveFocus(Qt.TabFocusReason)
+    }
+
+    PlannerDialog {
+        id: deleteDialog
+        parent: editor.shell.popupOverlay
+        anchors.centerIn: parent
+        title: qsTr("Delete recurring task")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAboutToShow: standardButton(Dialog.Ok).text = qsTr("Delete")
+        GoalSelect {
+            id: deleteScope
+            width: 320
+            model: [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")]
+        }
+        onAccepted: editor.confirmDelete(deleteScope.currentIndex)
+    }
+}

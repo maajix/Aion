@@ -1,0 +1,456 @@
+#include "devicepreferences.h"
+#include "localizer.h"
+#include "planner.h"
+
+#include <QFile>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSqlQuery>
+#include <QTemporaryDir>
+#include <QtTest>
+
+namespace {
+QVariantMap findRow(const QVariantList &rows, const QString &key, const QVariant &value)
+{
+    for (const auto &entry : rows) {
+        const auto row = entry.toMap();
+        if (row.value(key) == value)
+            return row;
+    }
+    return {};
+}
+
+bool execute(const QString &path, const QString &statement)
+{
+    const auto name = "fixture";
+    bool success;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setDatabaseName(path);
+        success = db.open() && QSqlQuery(db).exec(statement);
+    }
+    QSqlDatabase::removeDatabase(name);
+    return success;
+}
+
+QQuickItem *visibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &matches)
+{
+    if (!root->isVisible())
+        return nullptr;
+    if (matches(root))
+        return root;
+    for (auto *child : root->childItems())
+        if (auto *match = visibleItem(child, matches))
+            return match;
+    return nullptr;
+}
+
+void typeText(QQuickWindow *window, const QByteArray &text)
+{
+    for (const char key : text)
+        QTest::keyClick(window, key);
+}
+
+QPoint centerOf(QQuickItem *item)
+{
+    return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
+}
+}
+
+class Regressions : public QObject
+{
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Basic"); }
+    void timeEdit();
+    void recurringDetailsAndPastTime();
+    void pinAfterDeletingOccurrence();
+    void staleTimer();
+    void preferences();
+    void desktopFlows();
+    void focusTimer();
+};
+
+void Regressions::timeEdit()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto day = planner.shiftDay(planner.today(), -3);
+    QVERIFY(planner.saveTask(0, {{"title", "Task"}, {"day", day}}));
+    const auto task = planner.tasks().first().toMap().value("id").toInt();
+    QVERIFY(planner.saveTime(0, task, {}, day, "10:00", 1));
+    QVERIFY(execute(path, "UPDATE sessions SET started=started+58, ended=ended+2"));
+    const auto session = [&] { return planner.loggedSessions(task).first().toMap(); };
+    const auto original = session();
+    const auto id = planner.timeEntries(day).first().toMap().value("id").toInt();
+    QVERIFY(id > 0);
+    QVERIFY(planner.saveTime(id, task, {}, day, "10:00", 1, -1, true));
+    QCOMPARE(session().value("started"), original.value("started"));
+    QCOMPARE(session().value("ended"), original.value("ended"));
+    QVERIFY(planner.saveTime(id, task, {}, day, "10:01", 1));
+    QCOMPARE(session().value("started").toLongLong(), original.value("started").toLongLong() + 2);
+    QCOMPARE(session().value("ended").toLongLong() - session().value("started").toLongLong(), 60);
+}
+
+void Regressions::recurringDetailsAndPastTime()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+    const auto today = planner.today();
+    QVERIFY(planner.saveTask(0, {{"title", "Exercise"}, {"notes", "First note"}, {"day", today},
+                                 {"repeat", 1}, {"repeat_limit", 2}}));
+    const auto root = findRow(planner.tasks(), "day", today).value("id").toInt();
+    auto next = findRow(planner.tasks(), "previous", root);
+    const auto nextId = next.value("id").toInt();
+    QVERIFY(root > 0 && nextId > 0);
+    QVERIFY(!next.value("hasNextOccurrence").toBool());
+    QVERIFY(!planner.taskEditScopes(nextId).value("future").toBool());
+    QVERIFY(planner.taskEditScopes(nextId).value("all").toBool());
+    next.insert("notes", "Second note");
+    QVERIFY(planner.saveTask(nextId, next));
+    const auto past = planner.shiftDay(planner.weekStart(today), -1);
+    QVERIFY(planner.saveTime(0, nextId, {}, past, "10:00", 15));
+    QVERIFY(!planner.hasPastTime(root));
+    QVERIFY(planner.hasPastTime(root, 1));
+    auto first = findRow(planner.tasks(), "id", root);
+    first.insert("title", "Renamed");
+    first.insert("detail_scope", 1);
+    QVERIFY(planner.saveTask(root, first));
+    next = findRow(planner.tasks(), "id", nextId);
+    QCOMPARE(next.value("title").toString(), QString("Renamed"));
+    QCOMPARE(next.value("notes").toString(), QString("Second note"));
+    QVERIFY(planner.updateTaskDetails(nextId, {{"goal", goal}}, 2));
+    QCOMPARE(findRow(planner.tasks(), "id", root).value("goal").toInt(), goal);
+    QVERIFY(planner.setDone(nextId, true));
+    QCOMPARE(planner.loggedSessions(nextId).size(), 1);
+
+    QVERIFY(planner.saveTask(0, {{"title", "Monthly"}, {"day", today}, {"repeat", 1}, {"repeat_unit", "month"}}));
+    const auto monthly = findRow(planner.tasks(), "title", "Monthly").value("id").toInt();
+    QVERIFY(planner.taskEditScopes(monthly).value("future").toBool());
+    QVERIFY(planner.updateTaskDetails(monthly, {{"title", "Just today"}}));
+    QCOMPARE(findRow(planner.tasks(), "previous", monthly).value("title").toString(), QString("Monthly"));
+}
+
+void Regressions::pinAfterDeletingOccurrence()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Recurring"}, {"day", planner.today()}, {"repeat", 1},
+                                 {"repeat_unit", "month"}}));
+    const auto root = planner.tasks().first().toMap().value("id").toInt();
+    QVERIFY(planner.removeTask(root));
+    QVERIFY(planner.setRepeatPin(root, 1));
+    QVERIFY(planner.scheduleRepeats(planner.shiftDay(planner.today(), 45)));
+    QCOMPARE(findRow(planner.tasks(), "previous", root).value("repeat_pin").toInt(), 1);
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "previous", root).value("repeat_pin").toInt(), 0);
+}
+
+void Regressions::staleTimer()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "First"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Second"}, {"day", planner.today()}}));
+    const auto first = findRow(planner.tasks(), "title", "First").value("id").toInt();
+    const auto second = findRow(planner.tasks(), "title", "Second").value("id").toInt();
+    QVERIFY(planner.startFocus(first));
+    const auto old = planner.active().value("sessionId").toInt();
+    QVERIFY(planner.startFocus(second));
+    QVERIFY(!planner.stopCurrentFocus(old));
+    QCOMPARE(planner.active().value("task").toInt(), second);
+    QVERIFY(planner.stopCurrentFocus(planner.active().value("sessionId").toInt()));
+    QCOMPARE(planner.loggedSessions(second).size(), 1);
+}
+
+void Regressions::preferences()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("preferences.ini");
+    QFile previous(path);
+    QVERIFY(previous.open(QIODevice::WriteOnly));
+    previous.write("[Planner]\nlanguage=de\naddFirst=false\n");
+    previous.close();
+    const DevicePreferences preferences(path);
+    QCOMPARE(preferences.value("language", "en").toString(), QString("de"));
+    QCOMPARE(preferences.value("addFirst", true).toBool(), false);
+    QVERIFY(preferences.save("addFirst", true));
+    const DevicePreferences restarted(path);
+    QCOMPARE(restarted.value("addFirst", false).toBool(), true);
+    const DevicePreferences unavailable(path + "/preferences.ini");
+    QVERIFY(!unavailable.save("language", "en"));
+    QCOMPARE(restarted.value("language", "en").toString(), QString("de"));
+}
+
+void Regressions::desktopFlows()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap();
+    QVERIFY(planner.saveTask(0, {{"title", "Goal task"}, {"day", planner.today()}, {"goal", goal.value("id")}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Unassigned"}, {"day", planner.today()}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *localizer = new Localizer(&engine);
+    engine.rootContext()->setContextProperty("localizer", localizer);
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QVERIFY(window->setProperty("visibleGoals", QVariantList{goal.value("id")}));
+    QCOMPARE(window->property("shownTasks").value<QJSValue>().toVariant().toList().size(), 1);
+    QVERIFY(window->setProperty("visibleGoals", QVariantList{}));
+    QVERIFY(QMetaObject::invokeMethod(window, "setTaskInsertion", QVariant(true)));
+    QVERIFY(window->property("addFirst").toBool());
+    QVERIFY(preferences.value("addFirst", false).toBool());
+    QCOMPARE(planner.lastIconGrapheme(QString::fromUtf8("⭐👩‍🚀")), QString::fromUtf8("👩‍🚀"));
+
+    const auto task = findRow(planner.tasks(), "title", "Goal task");
+    const auto taskCard = [window](const QVariant &id) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            if (!QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_"))
+                return false;
+            const auto value = item->property("task");
+            const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+                ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+            return row.value("id") == id
+                && QRect(QPoint(), window->size()).contains(centerOf(item));
+        });
+    };
+    auto *card = taskCard(task.value("id"));
+    QVERIFY(card);
+    auto *capture = window->property("goalCaptureField").value<QObject *>();
+    auto *field = qobject_cast<QQuickItem *>(capture);
+    QVERIFY(field);
+    field->forceActiveFocus();
+    QTest::mouseMove(window, centerOf(card));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), task.value("id").toInt());
+    typeText(window, "hpcx");
+    QCOMPARE(field->property("text").toString(), QString("hpcx"));
+    QCOMPARE(window->property("page").toString(), QString("home"));
+    QCOMPARE(planner.tasks().size(), 2);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("plan")));
+    QTRY_VERIFY(taskCard(task.value("id")));
+    const auto unassigned = findRow(planner.tasks(), "title", "Unassigned").value("id");
+    QTRY_VERIFY(taskCard(unassigned));
+    QVERIFY(window->setProperty("visibleGoals", QVariantList{goal.value("id")}));
+    QTRY_VERIFY(!taskCard(unassigned));
+    QVERIFY(window->setProperty("visibleGoals", QVariantList{}));
+    auto *column = taskCard(task.value("id"))->parentItem();
+    while (column && column->property("day").toString() != planner.today())
+        column = column->parentItem();
+    QVERIFY(column);
+    const auto isCapture = [](QQuickItem *item) { return item->property("placeholderText").toString() == "Add a task…"; };
+    auto *planCapture = visibleItem(column, isCapture);
+    QVERIFY(planCapture);
+    planCapture->forceActiveFocus();
+    QTest::mouseMove(window, centerOf(taskCard(task.value("id"))));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), task.value("id").toInt());
+    typeText(window, "hpcx");
+    QCOMPARE(planCapture->property("text").toString(), QString("hpcx"));
+    QCOMPARE(window->property("page").toString(), QString("plan"));
+
+    const auto previousWeek = planner.shiftDay(planner.weekStart(planner.today()), -1);
+    QVERIFY(planner.saveTime(0, unassigned.toInt(), {}, previousWeek, "10:00", 15));
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("home")));
+    QTRY_VERIFY(taskCard(unassigned));
+    QTest::mouseMove(window, centerOf(taskCard(unassigned)));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), unassigned.toInt());
+    QVERIFY(window->property("hoverKeys").toBool());
+    QTest::keyClick(window, Qt::Key_Backspace, Qt::ControlModifier);
+    const auto button = [window](const QString &text) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) { return item->property("text") == text; });
+    };
+    QTRY_VERIFY(button("Complete task"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Complete task")));
+    QTRY_VERIFY(findRow(planner.tasks(), "id", unassigned).value("done").toBool());
+    QCOMPARE(planner.loggedSessions(unassigned.toInt()).size(), 1);
+
+    auto *taskEditor = qmlContext(window)->objectForName("taskEditor");
+    QVERIFY(taskEditor);
+    QVERIFY(QMetaObject::invokeMethod(taskEditor, "showTask", QVariant(task), QVariant(""), QVariant()));
+    const auto isNotes = [](QQuickItem *item) { return item->property("placeholderText").toString() == "Notes"; };
+    QTRY_VERIFY(visibleItem(window->contentItem(), isNotes));
+    auto *body = visibleItem(window->contentItem(), isNotes);
+    body->forceActiveFocus();
+    typeText(window, "kept");
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!taskEditor->property("visible").toBool());
+    QVERIFY(findRow(planner.tasks(), "id", task.value("id")).value("notes").toString().contains("kept"));
+
+    auto *goalEditor = qmlContext(window)->objectForName("goalEditor");
+    QVERIFY(goalEditor);
+    QVERIFY(QMetaObject::invokeMethod(goalEditor, "edit", QVariant(goal)));
+    QTRY_VERIFY(visibleItem(window->contentItem(), isNotes));
+    visibleItem(window->contentItem(), isNotes)->forceActiveFocus();
+    typeText(window, "kept");
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!goalEditor->property("visible").toBool());
+    QVERIFY(planner.goals().first().toMap().value("notes").toString().contains("kept"));
+
+    QVERIFY(planner.saveTask(0, {{"title", "Recurring"}, {"day", planner.today()}, {"repeat", 1}, {"repeat_limit", 2}}));
+    const auto root = findRow(planner.tasks(), "title", "Recurring");
+    const auto last = findRow(planner.tasks(), "previous", root.value("id"));
+    QVERIFY(QMetaObject::invokeMethod(taskEditor, "showTask", QVariant(last), QVariant(""), QVariant()));
+    QTRY_VERIFY(taskEditor->property("opened").toBool());
+    QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+    typeText(window, "renamed");
+    const auto isCloseButton = [](QQuickItem *item) { return item->property("iconName").toString() == "close"; };
+    auto *closeButton = visibleItem(window->contentItem(), isCloseButton);
+    QVERIFY(closeButton);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(closeButton));
+    QTRY_VERIFY(button("This occurrence"));
+    QVERIFY(!button("This and future occurrences")->isEnabled());
+    QVERIFY(button("All occurrences")->isEnabled());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("This occurrence")));
+    QTRY_COMPARE(findRow(planner.tasks(), "id", last.value("id")).value("title").toString(), QString("renamed"));
+    QCOMPARE(findRow(planner.tasks(), "id", root.value("id")).value("title").toString(), QString("Recurring"));
+    QTRY_VERIFY(!taskEditor->property("visible").toBool());
+
+    for (int index = 0; index < 8; ++index) {
+        const auto title = QString("Completion %1").arg(index);
+        QVERIFY(planner.saveTask(0, {{"title", title}, {"day", planner.today()}}));
+        QVERIFY(planner.setDone(findRow(planner.tasks(), "title", title).value("id").toInt(), true));
+    }
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+    QVERIFY(planner.taskCompletions(planner.weekStart(planner.today()), 7).size() >= 8);
+    const auto marker = [window] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("expandable").toBool() && item->property("text").toString().startsWith("+");
+        });
+    };
+    QTRY_VERIFY(marker());
+    marker()->forceActiveFocus();
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_VERIFY(button("Completed tasks"));
+    QVERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("text").toString().startsWith("Completion ");
+    }));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!button("Completed tasks"));
+
+    QVERIFY(planner.setDone(task.value("id").toInt(), true));
+    QVERIFY(planner.setDone(root.value("id").toInt(), true));
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("focus")));
+    QTRY_VERIFY(button("All caught up"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Back home")));
+    QTRY_COMPARE(window->property("page").toString(), QString("home"));
+}
+
+void Regressions::focusTimer()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Write release notes"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Next task"}, {"day", planner.today()}}));
+    const auto task = findRow(planner.tasks(), "title", "Write release notes").value("id");
+    QVERIFY(planner.startFocus(task.toInt()));
+    const auto session = planner.active().value("sessionId");
+    QVERIFY(execute(path, "UPDATE sessions SET started=started-65 WHERE ended IS NULL"));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    auto *timer = window->findChild<QQuickWindow *>("focusTimer");
+    QVERIFY(timer);
+    QVERIFY(!timer->transientParent());
+
+    const auto click = [](QQuickWindow *surface, const char *name) {
+        auto *item = surface->findChild<QQuickItem *>(name);
+        QVERIFY(item && item->isVisible() && item->isEnabled());
+        QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, centerOf(item));
+    };
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("focus")));
+    click(window, "compactFocus");
+    QTRY_VERIFY(timer->isVisible());
+    QVERIFY(!window->isVisible());
+    QCOMPARE(planner.active().value("sessionId"), session);
+    QVERIFY(timer->property("elapsed").toString().startsWith("1:"));
+
+    auto *drag = timer->findChild<QObject *>("timerDrag");
+    QVERIFY(drag);
+    const QPoint grip(24, timer->height() / 2);
+    QTest::mousePress(timer, Qt::LeftButton, Qt::NoModifier, grip);
+    QVERIFY(!drag->property("active").toBool());
+    QTest::mouseMove(timer, grip + QPoint(40, 0));
+    QTRY_VERIFY(drag->property("active").toBool());
+    QTest::mouseRelease(timer, Qt::LeftButton, Qt::NoModifier, grip + QPoint(40, 0));
+    QVERIFY(!drag->property("active").toBool());
+
+    auto *title = timer->findChild<QQuickItem *>("timerTaskTitle");
+    QVERIFY(title);
+    QCOMPARE(title->property("text").toString(), QString("Write release notes"));
+    QCOMPARE(title->property("color").value<QColor>(), QColor("#f4f4f5"));
+    QVERIFY(QMetaObject::invokeMethod(window, "toggleTheme"));
+    QTRY_COMPARE(title->property("color").value<QColor>(), QColor("#1b1715"));
+
+    click(timer, "timerPauseResume");
+    QTRY_VERIFY(planner.active().isEmpty());
+    QCOMPARE(planner.focusTask(), task.toInt());
+    QVERIFY(timer->property("elapsed").toString().startsWith("1:"));
+    click(timer, "timerPauseResume");
+    QTRY_COMPARE(planner.active().value("task"), task);
+    const auto resumedSession = planner.active().value("sessionId");
+    QVERIFY(resumedSession != session);
+
+    click(timer, "timerRestore");
+    QTRY_VERIFY(window->isVisible());
+    QVERIFY(!timer->isVisible());
+    QCOMPARE(window->property("page").toString(), QString("focus"));
+    QCOMPARE(planner.active().value("sessionId"), resumedSession);
+
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+    const auto commandField = [window] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->hasActiveFocus() && item->property("placeholderText").toString() == "Type a command or search…";
+        });
+    };
+    QTRY_VERIFY(commandField());
+    typeText(window, "show focus timer");
+    QCOMPARE(commandField()->property("text").toString(), QString("show focus timer"));
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(timer->isVisible());
+    click(timer, "timerPauseResume");
+    QTRY_VERIFY(planner.active().isEmpty());
+    click(timer, "timerComplete");
+    QTRY_VERIFY(findRow(planner.tasks(), "id", task).value("done").toBool());
+    QVERIFY(!findRow(planner.tasks(), "title", "Next task").value("done").toBool());
+    QCOMPARE(title->property("text").toString(), QString("No active timer"));
+    QVERIFY(timer->isVisible());
+    timer->close();
+    QTRY_VERIFY(window->isVisible());
+    QVERIFY(!timer->isVisible());
+}
+
+QTEST_MAIN(Regressions)
+#include "regressions.moc"

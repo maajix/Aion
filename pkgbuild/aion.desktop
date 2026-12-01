@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Aion
+Comment=Plan tasks and track time toward your goals
+Comment[de]=Aufgaben planen und Zeit für deine Ziele erfassen
+Exec=aion
+Icon=aion
+Terminal=false
+Categories=Office;ProjectManagement;

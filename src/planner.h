@@ -1,0 +1,127 @@
+#pragma once
+
+#include <QDate>
+#include <QObject>
+#include <functional>
+#include <QPair>
+#include <QSqlDatabase>
+#include <QTimeZone>
+#include <QVariant>
+
+class Planner : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(QVariantList tasks READ tasks NOTIFY changed)
+    Q_PROPERTY(QVariantList goals READ goals NOTIFY changed)
+    Q_PROPERTY(QVariantMap active READ active NOTIFY changed)
+    Q_PROPERTY(QVariantMap colorTags READ colorTags NOTIFY changed)
+    Q_PROPERTY(int localeRevision READ localeRevision NOTIFY localeChanged)
+    Q_PROPERTY(int focusTask READ focusTask NOTIFY changed)
+    Q_PROPERTY(QString today READ today NOTIFY dayChanged)
+    Q_PROPERTY(QString systemTimeZone READ systemTimeZone CONSTANT)
+    Q_PROPERTY(QString displayTimeZone READ displayTimeZone NOTIFY timeZoneChanged)
+    Q_PROPERTY(QString error READ error NOTIFY errorChanged)
+    Q_PROPERTY(bool canUndoLogDeletion READ canUndoLogDeletion NOTIFY undoLogChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoLogChanged)
+    Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY undoLogChanged)
+
+public:
+    explicit Planner(const QString &path);
+    ~Planner() override;
+    bool ready() const { return initialized; }
+    QString error() const { return lastError; }
+    QVariantList tasks() const;
+    QVariantList goals() const;
+    QVariantMap active() const;
+    int focusTask() const;
+    QVariantMap exportData() const;
+    QString today() const { return currentDay.toString(Qt::ISODate); }
+    QString systemTimeZone() const { return QString::fromUtf8(QTimeZone::systemTimeZoneId()); }
+    QString displayTimeZone() const { return QString::fromUtf8(displayZone.id()); }
+    bool canUndoLogDeletion() const { return !deletedLogs.isEmpty(); }
+    bool canUndo() const { return !undoStack.isEmpty(); }
+    QString undoLabel() const { return undoStack.isEmpty() ? QString() : undoStack.last().first; }
+
+    Q_INVOKABLE QStringList timeZones() const;
+    Q_INVOKABLE bool setDisplayTimeZone(const QString &zone);
+    Q_INVOKABLE int localMinute(qint64 seconds) const;
+
+    Q_INVOKABLE QString shiftDay(const QString &day, int offset) const;
+    Q_INVOKABLE QString weekStart(const QString &day) const;
+    Q_INVOKABLE bool hasPastTime(int taskId, int scope = 0) const;
+    Q_INVOKABLE QVariantMap taskEditScopes(int id) const;
+    Q_INVOKABLE QString dayLabel(const QString &day, const QString &format) const;
+    Q_INVOKABLE QString localDayLabel(int, const QString &day, const QString &format) const { return dayLabel(day, format); }
+    Q_INVOKABLE QVariantList review(const QString &week) const;
+    Q_INVOKABLE QVariantList dailyGoalTime(const QString &week, int goalId = 0) const;
+    Q_INVOKABLE QVariantList timeEntries(const QString &day) const;
+    Q_INVOKABLE QVariantList taskCompletions(const QString &firstDay, int days) const;
+    Q_INVOKABLE QVariantList loggedSessions(int taskId) const;
+    Q_INVOKABLE bool saveTask(int id, const QVariantMap &task);
+    Q_INVOKABLE bool setDone(int id, bool done);
+    Q_INVOKABLE bool removeTask(int id, int scope = 0);
+    Q_INVOKABLE bool scheduleRepeats(const QString &through);
+    Q_INVOKABLE bool stopRepeating(int id);
+    Q_INVOKABLE bool saveGoal(int id, const QString &title, const QString &notes, const QString &color,
+                              const QString &icon);
+    Q_INVOKABLE bool archiveGoal(int id, bool archived);
+    Q_INVOKABLE bool moveGoal(int id, int before);
+    Q_INVOKABLE void refresh() { ++revision; emit localeChanged(); emit dayChanged(); emit changed(); }
+    int localeRevision() const { return revision; }
+    Q_INVOKABLE bool setColorTag(const QString &color, const QString &name);
+    QVariantMap colorTags() const;
+    Q_INVOKABLE bool removeGoal(int id, int destination = 0, bool updatePastWeeks = true);
+    Q_INVOKABLE int pastWeekSeconds(int id) const;
+    Q_INVOKABLE QString noteHtml(const QString &notes) const;
+    Q_INVOKABLE QString lastIconGrapheme(const QString &input) const;
+    Q_INVOKABLE void toggleCheck(QObject *document, int position);
+    Q_INVOKABLE void formatNote(QObject *document, int start, int end, const QString &style);
+    Q_INVOKABLE bool startFocus(int id);
+    Q_INVOKABLE bool stopFocus(bool complete = false);
+    Q_INVOKABLE bool stopCurrentFocus(int sessionId);
+    Q_INVOKABLE bool saveTime(int id, int taskId, const QString &newTitle, const QString &day,
+                              const QString &start, int minutes, int goal = -1,
+                              bool preserveTime = false, int goalScope = 0);
+    Q_INVOKABLE bool removeTime(int id);
+    Q_INVOKABLE bool undoLogDeletion();
+    Q_INVOKABLE bool undo();
+    Q_INVOKABLE bool moveTask(int id, const QString &day, int anchor = 0, bool after = false);
+    Q_INVOKABLE bool applyOrderScope(int id, int scope, bool unpin);
+    Q_INVOKABLE bool updateTaskDetails(int id, const QVariantMap &details, int scope = 0);
+    Q_INVOKABLE bool setRepeatPin(int id, int pin);
+    Q_INVOKABLE void clearError();
+
+signals:
+    void localeChanged();
+    void changed();
+    void dayChanged();
+    void timeZoneChanged();
+    void errorChanged();
+    void undoLogChanged();
+    void logDeleted();
+    void undoPushed();
+
+private:
+    int revision = 0;
+    bool write(const QString &sql, const QVariantList &values = {});
+    QVariantList rows(const QString &sql, const QVariantList &values = {}) const;
+    bool change(const QString &sql, const QVariantList &values);
+    bool finish(bool success);
+    bool fail(const QString &message);
+    bool closeFocus();
+    bool updateDone(int id, bool done, bool rehome = true);
+    bool appendOccurrence(const QVariantMap &source, const QDate &date, int index);
+    int seriesRoot(int id) const;
+    QVariantMap seriesTail(int id) const;
+    QVariantList scopedTasks(int id, int scope) const;
+    bool writeTaskDetails(const QVariantList &tasks, const QVariantMap &details);
+    bool prepareTaskDetailEdit(int id, int scope);
+    bool initialized = false;
+    QString lastError;
+    QList<QVariantMap> deletedLogs;
+    QList<QPair<QString, std::function<bool()>>> undoStack;
+    void pushUndo(const QString &label, std::function<bool()> run);
+    QTimeZone displayZone = QTimeZone::systemTimeZone();
+    QDate currentDay = QDate::currentDate();
+    QSqlDatabase db;
+};

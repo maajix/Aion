@@ -1,0 +1,1804 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+ApplicationWindow {
+    id: window
+    visible: true
+    width: 1150
+    height: 780
+    minimumWidth: 560
+    minimumHeight: 530
+    title: "Aion"
+    readonly property bool dark: preferences.appearance === 0 ||
+        (preferences.appearance === 2 && Qt.styleHints.colorScheme !== Qt.ColorScheme.Light)
+    color: dark ? (page === "focus" ? "#0b0b0d" : "#0e0e10") : "#f5f3ef"
+    readonly property color ink: dark ? "#f4f4f5" : "#1b1715"
+    readonly property color muted: dark ? "#9b9ba3" : "#4b4743"
+    readonly property color edge: dark ? "#12ffffff" : "#1a1d1812"
+    readonly property color panel: dark ? "#151517" : "#ffffff"
+    readonly property color accent: dark ? "#f2b85c" : "#312b19"
+    readonly property color faint: dark ? "#6a6a72" : "#716c68"
+    FontLoader { id: inter; source: "qrc:/fonts/InterVariable.ttf" }
+    font.family: inter.status === FontLoader.Ready ? inter.name : "sans-serif"
+    font.pixelSize: Math.round(14 * preferences.interfaceSize / 100)
+    palette.window: window.color
+    palette.windowText: ink
+    palette.text: ink
+    palette.base: panel
+    palette.alternateBase: dark ? "#222228" : "#f3f1ee"
+    palette.button: dark ? "#19191b" : "#edeae7"
+    palette.buttonText: ink
+    palette.mid: edge
+    palette.midlight: muted
+    palette.highlight: accent
+    palette.highlightedText: dark ? "#100c04" : "#fffaf0"
+    property string page: "home"
+    property var celebration: null
+    function celebrate(goalId) {
+        const goal = planner.goals.find(item => item.id === goalId)
+        if (!goal) return
+        celebration = { title: goal.title, color: String(goal.color), seconds: goal.seconds }
+        completedGoals = false
+        navigate("goals")
+    }
+    readonly property bool headerScrolls: !["plan", "calendar", "focus"].includes(page)
+    readonly property bool compactNavigation: width < 768
+    readonly property bool compactSearch: width < 1024
+    readonly property bool stackedHome: width < 1024
+    readonly property bool reduceMotion: preferences.reduceMotion
+    readonly property bool namedColors: preferences.namedColors
+    readonly property bool addFirst: preferences.addFirst
+    readonly property int planColumnWidth: preferences.columnWidth >= 160 && preferences.columnWidth <= 360 ? preferences.columnWidth : 210
+    readonly property int weeklyTarget: preferences.weeklyHours
+    property bool showOther: true
+    property var goalCaptureField
+    property string calendarDay: planner.weekStart(planner.today)
+    property string reviewWeek: planner.weekStart(planner.today)
+    property int goalFilter: 0
+    property bool completedGoals: false
+    property bool closingConfirmed: false
+    property var visibleGoals: []
+    readonly property bool taskScopeOpen: taskScopeDialog.visible
+    readonly property Item popupOverlay: Overlay.overlay
+    property double secondsNow: Date.now() / 1000
+    readonly property var active: planner.active
+    readonly property bool hasFocus: !!active.task
+    readonly property var focusCandidate: {
+        const open = planner.tasks.filter(task => !task.done && task.day === planner.today)
+        return open.find(task => task.goal > 0) || open[0] || ({})
+    }
+    readonly property bool tasksToday: planner.tasks.some(task => task.day === planner.today)
+    readonly property var timerTask: allTasks.find(task => task.id === (active.task || planner.focusTask)) || ({})
+    readonly property var focusedTask: timerTask.id ? timerTask : focusCandidate
+    property string previousPage: "home"
+    readonly property var menu: [
+        {page: "home", label: qsTr("Home")},
+        {page: "plan", label: qsTr("Plan")},
+        {page: "calendar", label: qsTr("Calendar")},
+        {page: "backlog", label: qsTr("Unscheduled")},
+        {page: "goals", label: qsTr("Goals")},
+        {page: "focus", label: qsTr("Focus")},
+        {page: "review", label: qsTr("Weekly review")},
+        {page: "settings", label: qsTr("Settings")}
+    ]
+    readonly property var allTasks: planner.tasks
+    readonly property real todaySeconds: {
+        if (page !== "home") return 0
+        const tasks = allTasks
+        const now = hasFocus ? secondsNow : 0
+        const zone = planner.displayTimeZone
+        return planner.timeEntries(planner.today).reduce((sum, entry) => sum + entry.seconds, 0)
+    }
+    readonly property real weekGoalSeconds: {
+        if (page !== "home" && page !== "calendar") return 0
+        let tasks = allTasks
+        let now = hasFocus ? secondsNow : 0
+        const date = page === "calendar" ? calendarDay : planner.weekStart(planner.today)
+        return planner.review(date).reduce((sum, item) => sum + (item.goal ? item.seconds : 0), 0)
+    }
+    readonly property var shownTasks: allTasks.filter(task => {
+        if (page === "backlog") return !task.day
+        if (page === "goals") return task.goal === goalFilter
+        return includesTask(task) &&
+            (task.day === planner.today || (!!task.day && task.day < planner.today && !task.done && !task.repeat))
+    })
+
+    QtObject {
+        id: preferences
+        property int weeklyHours: devicePreferences.value("weeklyHours", 20)
+        property int timerCloseAction: devicePreferences.value("timerCloseAction", 0)
+        property bool decimalDuration: devicePreferences.value("decimalDuration", true)
+        property int appearance: devicePreferences.value("appearance", 0)
+        property bool time24: devicePreferences.value("time24", true)
+        property string displayZone: devicePreferences.value("displayZone", "")
+        property bool reduceMotion: devicePreferences.value("reduceMotion", false)
+        property bool namedColors: devicePreferences.value("namedColors", false)
+        property string language: devicePreferences.value("language", localizer.deviceLanguage())
+        property bool addFirst: devicePreferences.value("addFirst", false)
+        onLanguageChanged: { localizer.setLanguage(language); planner.refresh() }
+        property int interfaceSize: devicePreferences.value("interfaceSize", 100)
+        onDisplayZoneChanged: planner.setDisplayTimeZone(displayZone)
+        property int columnWidth: devicePreferences.value("columnWidth", 210)
+        property string error: ""
+        onAppearanceChanged: applyAppearance()
+        function applyAppearance() {
+            Qt.styleHints.colorScheme = appearance === 2 ? Qt.ColorScheme.Unknown
+                : appearance === 0 ? Qt.ColorScheme.Dark : Qt.ColorScheme.Light
+        }
+        function save(key, value) {
+            error = ""
+            if (key !== "language" && preferences[key] === value) return true
+            if (!devicePreferences.save(key, value)) {
+                error = qsTr("Could not save the preference. Your previous choice is still active.")
+                return false
+            }
+            preferences[key] = value
+            return true
+        }
+    }
+
+    onClosing: close => {
+        if (!hasFocus || closingConfirmed || preferences.timerCloseAction === 1) return
+        close.accepted = preferences.timerCloseAction === 2 && planner.stopCurrentFocus(active.sessionId)
+        if (!close.accepted && !runningOnClose.visible)
+            runningOnClose.open()
+    }
+
+    Component.onCompleted: {
+        preferences.applyAppearance()
+        localizer.setLanguage(preferences.language)
+        planner.refresh()
+        planner.setDisplayTimeZone(preferences.displayZone)
+        planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
+    }
+    Connections {
+        target: planner
+        function onDayChanged() {
+            planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
+        }
+    }
+
+    function includesTask(task) {
+        if (visibleGoals.length) return visibleGoals.includes(task.goal)
+        return !!task.goal || showOther
+    }
+
+    function toggleGoalFilter(ids) {
+        visibleGoals = ids.every(id => visibleGoals.includes(id))
+            ? visibleGoals.filter(id => !ids.includes(id))
+            : [...new Set(visibleGoals.concat(ids))]
+    }
+
+    function askTaskEdit(task, apply, cancel) {
+        if (!task.repeat && !task.previous) return apply(0)
+        planner.clearError()
+        taskScopeDialog.availability = planner.taskEditScopes(task.id)
+        taskScopeDialog.apply = apply
+        taskScopeDialog.cancel = cancel || null
+        taskScopeDialog.open()
+        return false
+    }
+
+    function assignTaskGoal(task, goal, afterSave) {
+        if ((task.goal || 0) === goal) return
+        askTaskEdit(task, scope => {
+            if (!planner.updateTaskDetails(task.id, {goal}, scope)) return false
+            if (afterSave) afterSave()
+            return true
+        })
+    }
+
+    function renameTask(task, title) {
+        askTaskEdit(task, scope => planner.updateTaskDetails(task.id, {title}, scope))
+    }
+
+    function captureGoal() {
+        if (page === "goals") return goalFilter
+        return (page === "home" || page === "plan") && visibleGoals.length === 1 ? visibleGoals[0] : 0
+    }
+
+    function navigate(destination) {
+        if (destination === "plan" && page !== "plan" && !openedPlan) {
+            openedPlan = true
+            jumpToToday.restart()
+        }
+        if (destination === "focus" && page !== "focus") previousPage = page
+        page = destination
+        content.forceActiveFocus()
+    }
+    property bool openedPlan: false
+
+    function newTask() {
+        taskEditor.showTask({goal: captureGoal(), first: addFirst},
+                            page === "plan" ? weekBoard.centerDay : page === "home" ? planner.today : "")
+    }
+
+    function setTaskInsertion(first) { return preferences.save("addFirst", first) }
+
+    function completeFocused() {
+        if (focusedTask.id) planner.setDone(focusedTask.id, true)
+    }
+
+    function startTask(id) {
+        if (planner.startFocus(id))
+            navigate("focus")
+    }
+
+    function showFocusTimer() {
+        navigate("focus")
+        focusTimer.show()
+        window.hide()
+    }
+
+    function restoreMainWindow() {
+        if (visibility === Window.Minimized)
+            showNormal()
+        else
+            show()
+        raise()
+        requestActivate()
+        focusTimer.hide()
+    }
+
+    FocusTimer {
+        id: focusTimer
+        transientParent: null
+        palette: window.palette
+        font: window.font
+        task: window.timerTask
+        sessionId: window.active.sessionId || 0
+        elapsed: visible && task.id ? window.taskElapsed(task) : ""
+        onRestoreRequested: window.restoreMainWindow()
+    }
+
+    function timeLabel(seconds) {
+        const minutes = Math.floor(seconds / 60)
+        if (minutes === 0 && seconds > 0) return qsTr("<1 min")
+        if (minutes < 60) return qsTr("%1 min").arg(minutes)
+        if (preferences.decimalDuration)
+            return qsTr("%1 h").arg((Math.round(seconds / 360) / 10).toLocaleString(Qt.locale(), "f", 1))
+        return qsTr("%1 h %2 min").arg(Math.floor(minutes / 60)).arg(minutes % 60)
+    }
+
+    function hourLabel(hour, minute) {
+        const minutes = ":" + String(minute ?? 0).padStart(2, "0")
+        if (preferences.time24) return hour + minutes
+        const clock = (hour % 12 || 12) + (minute === undefined ? "" : minutes)
+        return qsTr("%1 %2").arg(clock).arg(hour < 12 ? qsTr("AM") : qsTr("PM"))
+    }
+
+    function toggleTheme() {
+        preferences.save("appearance", dark ? 1 : 0)
+    }
+
+    function clockHours(seconds) {
+        const hours = Math.round(seconds / 360) / 10
+        return qsTr("%1h").arg(hours.toLocaleString(Qt.locale(), "f", hours % 1 ? 1 : 0))
+    }
+
+    function taskElapsed(task) {
+        const runningSeconds = hasFocus && active.task === task.id
+            ? Math.max(0, Math.floor(secondsNow - active.started)) : 0
+        const seconds = (task.seconds || 0) + runningSeconds
+        const minutes = Math.floor(seconds / 60)
+        const tail = String(seconds % 60).padStart(2, "0")
+        return minutes < 60 ? minutes + ":" + tail
+            : Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") + ":" + tail
+    }
+
+    Timer {
+        interval: window.hasFocus ? 500 : 15000
+        repeat: true
+        running: true
+        triggeredOnStart: true
+        onTriggered: window.secondsNow = Date.now() / 1000
+    }
+    Timer {
+        id: jumpToToday
+        interval: 60
+        onTriggered: if (window.page === "plan") weekBoard.reveal(planner.today)
+    }
+
+    Popup {
+        id: goalFilters
+        y: parent ? parent.height + 6 : 0
+        x: parent ? parent.width - width : 0
+        width: 224
+        padding: 6
+        background: Rectangle {
+            color: window.dark ? "#1c1c20" : "#ffffff"
+            border.color: window.dark ? "#1fffffff" : "#29000000"
+            radius: 8
+        }
+        contentItem: ColumnLayout {
+            spacing: 2
+            component FilterRow: ItemDelegate {
+                id: frow
+                property string iconName: ""
+                property color dot: "transparent"
+                property bool selected: false
+                Layout.fillWidth: true
+                implicitHeight: 32
+                horizontalPadding: 10
+                verticalPadding: 0
+                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (window.dark ? "#232329" : "#ebe8e2") : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
+                contentItem: RowLayout {
+                    spacing: 8
+                    Item {
+                        Layout.preferredWidth: 16
+                        Layout.preferredHeight: 16
+                        LineIcon { anchors.centerIn: parent; visible: frow.iconName !== ""; name: frow.iconName; ink: window.muted; width: 14; height: 14 }
+                        Rectangle { anchors.centerIn: parent; visible: frow.iconName === ""; width: 7; height: 7; radius: 4; color: frow.dot }
+                    }
+                    Label { Layout.fillWidth: true; text: frow.text; textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: 13; font.weight: frow.selected && frow.iconName ? Font.Medium : Font.Normal; color: frow.selected || frow.hovered ? window.ink : window.muted }
+                    LineIcon { opacity: frow.selected ? 1 : 0; name: "check"; ink: window.faint; Layout.preferredWidth: 14; Layout.preferredHeight: 14 }
+                }
+            }
+            FilterRow {
+                text: qsTr("All goals")
+                iconName: "filter"
+                selected: window.visibleGoals.length === 0
+                onClicked: window.visibleGoals = []
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: window.edge }
+            Repeater {
+                model: {
+                    const goals = planner.goals.filter(goal => !goal.archived)
+                    if (!window.namedColors) return goals.map(goal => ({ goal }))
+                    const groups = new Map()
+                    for (const goal of goals) {
+                        const key = String(goal.color).toLowerCase()
+                        if (!groups.has(key)) groups.set(key, [])
+                        groups.get(key).push(goal)
+                    }
+                    const items = []
+                    for (const [key, list] of groups) {
+                        items.push({ header: planner.colorTags[key] || qsTr("Unnamed color"), color: key,
+                                     ids: list.map(goal => goal.id) })
+                        for (const goal of list) items.push({ goal })
+                    }
+                    return items
+                }
+                delegate: Loader {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    sourceComponent: modelData.header !== undefined ? tagHeader : goalRow
+                    Component {
+                    id: tagHeader
+                    FilterRow {
+                        text: modelData.header
+                        dot: modelData.color
+                        selected: modelData.ids.every(id => window.visibleGoals.includes(id))
+                        onClicked: window.toggleGoalFilter(modelData.ids)
+                        }
+                    }
+                    Component {
+                        id: goalRow
+                        FilterRow {
+                            text: modelData.goal.title
+                            dot: modelData.goal.color
+                            selected: window.visibleGoals.includes(modelData.goal.id)
+                            onClicked: window.toggleGoalFilter([modelData.goal.id])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Undo]
+        enabled: planner.canUndo && !taskEditor.visible && !timeEditor.visible
+            && !goalEditor.visible && !commands.visible && !(window.activeFocusItem instanceof TextInput)
+        onActivated: if (planner.undo()) undoToast.visible = false
+    }
+    Shortcut { sequence: "Ctrl+K"; onActivated: commands.open() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: window.navigate("settings") }
+    Shortcut { sequence: "?"; enabled: window.keysFree; onActivated: shortcuts.open() }
+    Shortcut { sequence: "V"; enabled: ["home", "plan"].includes(window.page) && window.keysFree; onActivated: window.showOther = !window.showOther }
+    Shortcut { sequence: "Ctrl+N"; onActivated: window.newTask() }
+    Shortcut {
+        sequence: "N"
+        enabled: window.keysFree
+        onActivated: {
+            if (window.page === "home" && window.goalCaptureField)
+                window.goalCaptureField.forceActiveFocus()
+            else window.newTask()
+        }
+    }
+    Shortcut { sequence: "H"; enabled: window.keysFree; onActivated: window.navigate("home") }
+    Shortcut { sequence: "P"; enabled: window.keysFree; onActivated: window.navigate("plan") }
+    Shortcut { sequence: "C"; enabled: window.keysFree; onActivated: window.navigate("calendar") }
+    Shortcut { sequence: "G"; enabled: window.keysFree; onActivated: window.navigate("goals") }
+    Shortcut { sequence: "R"; enabled: window.keysFree; onActivated: window.navigate("review") }
+    Shortcut { sequence: "F"; enabled: window.hoverKeys; onActivated: window.startTask(window.hoveredItem.id) }
+    Shortcut {
+        sequence: "F"
+        enabled: !window.hoverKeys && window.keysFree
+        onActivated: window.navigate("focus")
+    }
+    property int hoveredTask: 0
+    readonly property var hoveredItem: hoveredTask ? planner.tasks.find(task => task.id === hoveredTask) : undefined
+    readonly property bool hoverKeys: keysFree && !!hoveredItem && page !== "focus"
+    readonly property bool keysFree: !taskEditor.visible && !taskEditor.deleting && !timeEditor.visible
+        && !goalEditor.visible && !taskScopeDialog.visible && !commands.visible
+        && !runningOnClose.visible && !homeMove.visible && !assignGoal.visible && !recurringOrder.visible
+        && !(window.activeFocusItem instanceof TextInput)
+        && !(window.activeFocusItem instanceof TextEdit)
+    Shortcut { sequence: "X"; enabled: window.hoverKeys; onActivated: planner.setDone(window.hoveredItem.id, !window.hoveredItem.done) }
+    Shortcut { sequence: "T"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.today) }
+    Shortcut { sequence: "D"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.shiftDay(window.hoveredItem.day || planner.today, 1)) }
+    Shortcut {
+        sequence: "W"
+        enabled: window.hoverKeys
+        onActivated: {
+            const target = planner.shiftDay(window.hoveredItem.day || planner.today, 7)
+            planner.moveTask(window.hoveredItem.id, target < planner.today ? planner.today : target)
+        }
+    }
+    Shortcut { sequence: "Ctrl+Backspace"; enabled: window.hoverKeys; onActivated: taskEditor.requestDelete(window.hoveredItem) }
+    Shortcut {
+        sequence: "Space"
+        enabled: window.hoverKeys
+        onActivated: {
+            if (window.active.task === window.hoveredItem.id) planner.stopFocus(false)
+            else window.startTask(window.hoveredItem.id)
+        }
+    }
+    Shortcut {
+        sequence: "Space"
+        enabled: window.page === "focus" && !!window.focusedTask.id && window.keysFree
+        onActivated: {
+            if (window.hasFocus) planner.stopFocus(false)
+            else window.startTask(window.focusedTask.id)
+        }
+    }
+    Shortcut { sequence: "Escape"; enabled: window.page === "focus" && window.keysFree; onActivated: window.navigate("home") }
+    Shortcut { sequence: ","; enabled: window.keysFree; onActivated: window.navigate("settings") }
+    Shortcut {
+        sequence: "Tab"
+        enabled: window.keysFree
+        onActivated: {
+            const order = ["home", "plan", "calendar", "focus", "goals", "review"]
+            const i = order.indexOf(window.page)
+            window.navigate(order[(i + 1) % order.length])
+        }
+    }
+    Shortcut {
+        sequence: "Shift+Tab"
+        enabled: window.keysFree
+        onActivated: {
+            const order = ["home", "plan", "calendar", "focus", "goals", "review"]
+            const i = order.indexOf(window.page)
+            window.navigate(order[(i + order.length - 1) % order.length])
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+Return"
+        enabled: window.page === "focus" && !!window.focusedTask.id && !taskEditor.visible
+        onActivated: window.completeFocused()
+    }
+
+    component NavigationTabs: RowLayout {
+        spacing: 2
+        Repeater {
+            model: ["home", "plan", "calendar", "focus", "goals", "review"]
+            delegate: PlannerButton {
+                required property string modelData
+                text: modelData === "review" ? qsTr("Review") : window.menu.find(item => item.page === modelData).label
+                selected: window.page === modelData
+                quiet: true
+                implicitHeight: 34
+                leftPadding: 11
+                rightPadding: 11
+                onClicked: window.navigate(modelData)
+            }
+        }
+    }
+
+    header: Rectangle {
+        visible: window.page !== "focus"
+        height: !visible ? 0 : window.compactNavigation ? 89 : 56
+        color: window.dark ? "#09090b" : "#f2efea"
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.dark ? "#1b1b1e" : window.edge }
+
+        RowLayout {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: window.compactNavigation ? 43 : parent.height
+            anchors.leftMargin: window.compactNavigation ? 12 : 24
+            anchors.rightMargin: window.compactNavigation ? 12 : 24
+            spacing: 2
+
+            Item {
+                Layout.preferredWidth: 46
+                Layout.fillHeight: true
+                Image {
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 28
+                    height: 28
+                    source: "qrc:/aion-mark.png"
+                    fillMode: Image.PreserveAspectFit
+                    Accessible.ignored: true
+                }
+            }
+
+            NavigationTabs { visible: !window.compactNavigation }
+
+            Item { Layout.fillWidth: true }
+
+            Rectangle {
+                Layout.preferredWidth: window.compactSearch ? 34 : Math.min(218, Math.max(128, window.width - 610))
+                Layout.preferredHeight: 34
+                color: window.dark ? "#141416" : window.panel
+                border.color: window.edge
+                radius: 5
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: window.compactSearch ? 9 : 10
+                    anchors.rightMargin: window.compactSearch ? 9 : 7
+                    LineIcon { name: "search"; Layout.preferredWidth: 15; Layout.preferredHeight: 15 }
+                    Label {
+                        visible: !window.compactSearch
+                        Layout.fillWidth: true
+                        text: qsTr("Search or jump…")
+                        color: window.faint
+                        elide: Text.ElideRight
+                        font.pixelSize: 13
+                    }
+                    Rectangle {
+                        visible: !window.compactSearch
+                        width: shortcutLabel.implicitWidth + 12
+                        height: 21
+                        radius: 4
+                        color: "transparent"
+                        border.color: window.edge
+                        Label {
+                            id: shortcutLabel
+                            anchors.centerIn: parent
+                            text: "Ctrl+K"
+                            font.family: "monospace"
+                            font.pixelSize: 10
+                            color: window.muted
+                        }
+                    }
+                }
+                TapHandler { onTapped: commands.open() }
+                Accessible.role: Accessible.Button
+                Accessible.name: qsTr("Search or jump")
+                Accessible.onPressAction: commands.open()
+            }
+
+            PlannerButton {
+                id: profileButton
+                Layout.leftMargin: 10
+                Layout.preferredWidth: 32
+                Layout.preferredHeight: 32
+                text: "A"
+                font.pixelSize: 12
+                Accessible.name: qsTr("Account and preferences")
+                background: Rectangle { radius: 16; color: window.palette.button; border.color: window.edge }
+                onClicked: profileMenu.open()
+            }
+        }
+
+        NavigationTabs {
+            visible: window.compactNavigation
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 8
+            height: 34
+        }
+    }
+
+    Popup {
+        id: profileMenu
+        parent: profileButton
+        x: profileButton.width - width
+        y: profileButton.height + 7
+        width: 256
+        padding: 0
+        background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: window.dark ? "#1fffffff" : "#29000000" }
+        contentItem: ColumnLayout {
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 16
+                spacing: 12
+                Rectangle {
+                    Layout.preferredWidth: 36; Layout.preferredHeight: 36
+                    radius: 18; color: window.palette.button; border.color: window.edge
+                    Label { anchors.centerIn: parent; text: "A"; font.pixelSize: 13 }
+                }
+                Column {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Label { text: qsTr("Local workspace"); font.pixelSize: 13; font.weight: Font.Medium }
+                    Label { text: qsTr("Aion"); font.pixelSize: 11; color: window.faint }
+                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.edge }
+            Repeater {
+                model: [
+                    {icon: "gear", label: qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+                    {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
+                    {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
+                    {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
+                ]
+                delegate: ItemDelegate {
+                    id: row
+                    required property var modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 6
+                    Layout.rightMargin: 6
+                    Layout.topMargin: index === 0 ? 6 : 0
+                    Layout.bottomMargin: index === 3 ? 6 : 0
+                    implicitHeight: 34
+                    horizontalPadding: 10
+                    verticalPadding: 0
+                    background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? window.palette.button : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
+                    contentItem: RowLayout {
+                        spacing: 12
+                        LineIcon { name: row.modelData.icon; ink: window.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
+                        Label { Layout.fillWidth: true; text: row.modelData.label; font.pixelSize: 13; color: window.ink }
+                        Label { visible: !!row.modelData.key; text: row.modelData.key; font.family: "monospace"; font.pixelSize: 10; color: window.faint }
+                    }
+                    onClicked: {
+                        profileMenu.close()
+                        if (modelData.act === "theme") window.toggleTheme()
+                        else if (modelData.act === "shortcuts") shortcuts.open()
+                        else window.navigate(modelData.act)
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        anchors.fill: parent
+        TapHandler {
+            acceptedButtons: Qt.LeftButton
+            gesturePolicy: TapHandler.DragThreshold
+            onTapped: point => {
+                const focused = window.activeFocusItem
+                if (focused && focused !== window.contentItem) {
+                    const local = focused.mapFromItem(null, point.scenePosition.x, point.scenePosition.y)
+                    if (local.x >= 0 && local.y >= 0 && local.x <= focused.width && local.y <= focused.height) return
+                }
+                window.contentItem.forceActiveFocus()
+            }
+        }
+
+        Item {
+            id: content
+            anchors.fill: parent
+            ColumnLayout {
+                id: outerColumn
+                anchors.fill: parent
+                anchors.leftMargin: window.page === "plan" ? 0 : window.width < 620 ? 20 : 32
+                anchors.rightMargin: window.page === "plan" ? 0 : window.width < 620 ? 20 : 32
+                anchors.topMargin: ["plan", "calendar"].includes(window.page) ? 41 : 0
+                anchors.bottomMargin: window.page === "plan" ? 0 : 24
+                spacing: 17
+                Component {
+                    id: headerComp
+                    GridLayout {
+                        width: parent ? parent.width : 0
+                        readonly property bool compactCalendar: window.page === "calendar" && width < 740
+                        columns: compactCalendar ? 2 : 16
+                        columnSpacing: 12
+                        rowSpacing: 6
+
+                        ColumnLayout {
+                            Layout.fillWidth: window.page !== "plan" && window.page !== "calendar"
+                            spacing: 8
+                            Label {
+                                Layout.fillWidth: true
+                                text: window.page === "home" ? planner.localDayLabel(planner.localeRevision, planner.today, "dddd, MMMM d")
+                                    : window.page === "plan" ? qsTr("Plan the week")
+                                    : window.menu.find(item => item.page === window.page).label
+                                color: window.ink
+                                font.pixelSize: window.page === "plan" || window.page === "calendar" ? 23 : 31
+                                font.weight: ["plan", "calendar", "settings"].includes(window.page) ? Font.Medium : Font.Normal
+                                font.letterSpacing: window.page === "plan" || window.page === "calendar" ? -0.322 : -0.434
+                                wrapMode: window.page === "home" ? Text.WordWrap : Text.NoWrap
+                            }
+                            Label {
+                                visible: window.page === "review" || window.page === "goals"
+                                Layout.fillWidth: true
+                                wrapMode: Text.WordWrap
+                                text: window.page === "review" ? qsTr("How much of the week moved your goals forward.")
+                                    : qsTr("Give your time a purpose. Make room for what comes next.")
+                                color: window.faint
+                                font.pixelSize: 13
+                            }
+                        }
+
+                        Item { visible: ["home", "review", "goals"].includes(window.page); Layout.fillWidth: true }
+
+                        PlannerButton {
+                            id: filterButton
+                            visible: window.page === "plan"
+                            iconName: "filter"
+                            padding: 7
+                            Accessible.name: qsTr("Filter by goal")
+                            onClicked: { goalFilters.parent = filterButton; goalFilters.open() }
+                        }
+                        Item { visible: window.page === "plan"; Layout.fillWidth: true }
+                        Label {
+                            visible: window.page === "plan"
+                            text: planner.localDayLabel(planner.localeRevision, weekBoard.centerDay, "MMMM yyyy")
+                            color: window.muted
+                            font.pixelSize: 15
+                            font.weight: Font.Medium
+                        }
+                        PlannerButton {
+                            visible: window.page === "plan"
+                            text: qsTr("Today")
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            onClicked: jumpToToday.restart()
+                        }
+                        PlannerButton {
+                            id: repeatButton
+                            visible: window.page === "plan"
+                            quiet: true
+                            iconName: "repeat"
+                            text: window.compactNavigation ? "" : qsTr("Recurring tasks")
+                            Accessible.name: qsTr("Recurring tasks")
+                            ToolTip.visible: !text && hovered
+                            ToolTip.delay: 350
+                            ToolTip.text: repeatButton.Accessible.name
+                            font.pixelSize: 13
+                            font.weight: Font.Medium
+                            onClicked: recurring.open()
+                        }
+                        PlannerButton {
+                            visible: window.page === "plan"
+                            iconName: window.showOther ? "eye" : "eye-off"
+                            padding: 7
+                            Accessible.name: window.showOther ? qsTr("Hide other work") : qsTr("Show other work")
+                            onClicked: window.showOther = !window.showOther
+                        }
+
+                        RowLayout {
+                            visible: window.page === "calendar" || window.page === "review"
+                            Layout.alignment: parent.compactCalendar ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignBottom
+                            spacing: 8
+                            readonly property string week: window.page === "calendar" ? window.calendarDay : window.reviewWeek
+                            function shift(days) {
+                                if (window.page === "calendar") window.calendarDay = planner.shiftDay(week, days)
+                                else window.reviewWeek = planner.shiftDay(week, days)
+                            }
+                            PlannerButton {
+                                quiet: true
+                                iconName: "chevron-left"
+                                Accessible.name: qsTr("Previous week")
+                                onClicked: parent.shift(-7)
+                            }
+                            Label {
+                                Layout.preferredWidth: 83
+                                horizontalAlignment: Text.AlignHCenter
+                                color: window.muted
+                                font.pixelSize: 13
+                                text: qsTr("%1 – %2").arg(planner.localDayLabel(planner.localeRevision, parent.week, "MMM d"))
+                                    .arg(planner.localDayLabel(planner.localeRevision, planner.shiftDay(parent.week, 6), "d"))
+                            }
+                            PlannerButton {
+                                quiet: true
+                                iconName: "chevron-right"
+                                Accessible.name: qsTr("Next week")
+                                onClicked: parent.shift(7)
+                            }
+                            PlannerButton {
+                                pill: true
+                                iconName: "calendar"
+                                leftPadding: 12
+                                rightPadding: 12
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                text: qsTr("This week")
+                                enabled: parent.week !== planner.weekStart(planner.today)
+                                onClicked: {
+                                    if (window.page === "calendar") window.calendarDay = planner.weekStart(planner.today)
+                                    else window.reviewWeek = planner.weekStart(planner.today)
+                                }
+                            }
+                            PlannerButton {
+                                visible: window.page === "calendar"
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
+                                text: qsTr("Log work")
+                                enabled: window.calendarDay <= planner.today
+                                onClicked: timeEditor.edit({}, window.calendarDay === planner.weekStart(planner.today) ? planner.today : window.calendarDay)
+                            }
+                        }
+                        Item { visible: window.page === "calendar"; Layout.fillWidth: true }
+
+                        RowLayout {
+                            visible: window.page === "home" || window.page === "calendar"
+                            Layout.alignment: parent.compactCalendar ? Qt.AlignRight : Qt.AlignVCenter
+                            spacing: 10
+                            Label {
+                                text: window.page === "home" ? window.clockHours(window.todaySeconds).replace(/h$/, "") : window.clockHours(window.weekGoalSeconds)
+                                color: window.ink
+                                font.pixelSize: window.page === "calendar" ? 24 : 22
+                                font.weight: Font.Medium
+                                font.letterSpacing: -0.336
+                                Layout.alignment: Qt.AlignBaseline
+                                Layout.rightMargin: window.page === "home" ? -8 : 0
+                            }
+                            Label {
+                                text: window.page === "home" ? qsTr("h today") : qsTr("/ %1h goal").arg(window.weeklyTarget)
+                                color: window.faint
+                                font.pixelSize: 12
+                            }
+                            Column {
+                                spacing: 4
+                                Rectangle {
+                                    width: 112
+                                    height: 5
+                                    radius: 3
+                                    color: window.dark ? "#1b1b1e" : "#e4e1db"
+                                    Rectangle {
+                                        width: parent.width * Math.min(1, window.weekGoalSeconds / (window.weeklyTarget * 3600))
+                                        height: parent.height
+                                        radius: 3
+                                        color: window.accent
+                                    }
+                                }
+                                Label {
+                                    visible: window.page === "home"
+                                    text: qsTr("%1 this week").arg(window.clockHours(window.weekGoalSeconds))
+                                    color: window.faint
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+
+                        PlannerButton {
+                            visible: window.page === "goals"
+                            iconName: "plus"
+                            ink: window.dark ? "#100c04" : "#fffaf0"
+                            font.pixelSize: 14
+                            font.weight: Font.Medium
+                            text: qsTr("New goal")
+                            primary: true
+                            implicitHeight: 36
+                            onClicked: goalEditor.edit({})
+                        }
+                    }
+                }
+                Loader {
+                    active: !window.headerScrolls && window.page !== "focus"
+                    visible: active
+                    Layout.fillWidth: true
+                    Layout.leftMargin: window.page === "plan" ? 32 : 0
+                    Layout.rightMargin: window.page === "plan" ? 32 : 0
+                    Layout.bottomMargin: 9
+                    Layout.preferredHeight: item ? item.implicitHeight : 0
+                    sourceComponent: headerComp
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    visible: text.length > 0 && !taskEditor.visible && !goalEditor.visible
+                    text: preferences.error || planner.error
+                    color: "#ffab91"
+                    wrapMode: Text.WordWrap
+                }
+
+                WeekBoard {
+                    id: weekBoard
+                    visible: window.page === "plan"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    shell: window
+                    onEditTask: (task, source) => taskEditor.showTask(task, "", source)
+                }
+
+                QuickCapture {
+                    visible: window.page === "backlog"
+                    Layout.fillWidth: true
+                    dark: window.dark
+                    day: ""
+                    hint: qsTr("Add an unscheduled task")
+                }
+
+                AgendaTimeline {
+                    visible: window.page === "calendar"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    shell: window
+                    weekView: true
+                    editable: true
+                    firstDay: window.calendarDay
+                    onEditEntry: entry => timeEditor.edit(entry, calendarDay)
+                    onAddEntry: (day, time, minutes) => timeEditor.edit({}, day, time, minutes)
+                    onChangeEntry: (entry, start, minutes) => timeEditor.reschedule(entry, start, minutes)
+                }
+
+                ScrollView {
+                    id: scroll
+                    visible: window.page !== "plan" && window.page !== "calendar"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    contentWidth: availableWidth
+                    ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+                    clip: true
+                    Connections {
+                        target: window
+                        function onPageChanged() {
+                            scroll.contentItem.contentY = 0
+                            Qt.callLater(() => { scroll.contentItem.contentY = 0 })
+                        }
+                    }
+
+                    ColumnLayout {
+                        id: scrollColumn
+                        width: scroll.availableWidth
+                        spacing: 8
+                        Loader {
+                            active: window.headerScrolls
+                            visible: active
+                            Layout.fillWidth: true
+                            Layout.topMargin: 45
+                            Layout.bottomMargin: window.page === "home" ? 12 : 9
+                            Layout.preferredHeight: item ? item.implicitHeight : 0
+                            sourceComponent: headerComp
+                        }
+
+                        GoalOverview {
+                            id: goalOverview
+                            visible: window.page === "goals"
+                            Layout.fillWidth: true
+                            shell: window
+                            completed: window.completedGoals
+                            onTabChanged: completed => { window.completedGoals = completed; window.goalFilter = 0 }
+                            onEditGoal: goal => goalEditor.edit(goal)
+                        }
+
+                        GridLayout {
+                            Layout.fillWidth: true
+                            columns: window.page === "home" && !window.stackedHome ? 2 : 1
+                            columnSpacing: 36
+                            rowSpacing: 32
+                            visible: ["home", "backlog", "goals"].includes(window.page)
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignTop
+                                Layout.preferredWidth: 550
+                                spacing: 8
+
+                                Repeater {
+                                    model: window.page === "home" ? ["goal", "other"] : ["all"]
+                                    delegate: ColumnLayout {
+                                        id: taskSection
+                                        visible: modelData !== "other" || !window.visibleGoals.length
+                                        required property string modelData
+                                        Layout.fillWidth: true
+                                        spacing: 9
+                                        readonly property var tasks: window.shownTasks.filter(task =>
+                                            modelData === "all" || (modelData === "goal" ? !!task.goal : !task.goal))
+                                        readonly property var completed: modelData === "all" ? [] : tasks.filter(task => task.done)
+                                        property bool completedExpanded: false
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            Layout.topMargin: modelData === "other" ? 16 : 0
+                                            visible: modelData !== "all"
+                                            Label {
+                                                Layout.fillWidth: modelData === "goal"
+                                                text: modelData === "goal" ? qsTr("GOAL WORK") : qsTr("OTHER")
+                                                color: window.faint
+                                                font.pixelSize: 11
+                                                font.letterSpacing: 1.1
+                                                font.weight: Font.Medium
+                                            }
+                                            Rectangle {
+                                                visible: modelData === "other"
+                                                Layout.fillWidth: true
+                                                Layout.preferredHeight: 1
+                                                color: window.edge
+                                            }
+                                            PlannerButton {
+                                                id: sectionAction
+                                                iconName: modelData === "goal" ? "filter" : window.showOther ? "eye-off" : "eye"
+                                                padding: 7
+                                                implicitHeight: 32
+                                                Accessible.name: modelData === "goal" ? qsTr("Filter by goal") : qsTr("Show or hide other work")
+                                                onClicked: {
+                                                    if (modelData === "goal") {
+                                                        goalFilters.parent = sectionAction
+                                                        goalFilters.open()
+                                                    } else window.showOther = !window.showOther
+                                                }
+                                            }
+                                        }
+                                        QuickCapture {
+                                            Component.onCompleted: if (modelData === "goal") window.goalCaptureField = field
+                                            visible: modelData === "goal" || (modelData === "other" && window.showOther)
+                                            Layout.fillWidth: true
+                                            day: planner.today
+                                            dark: window.dark
+                                            goalWork: modelData === "goal"
+                                            goal: goalWork ? window.captureGoal() : 0
+                                            hint: goalWork ? qsTr("Add goal work…") : qsTr("Add a task…")
+                                            dropTarget: window.page === "home"
+                                            onTaskDropped: moved => window.homeDrop(moved, null, modelData)
+                                        }
+                                        Repeater {
+                                            model: window.page === "goals" && !window.goalFilter ? [] : tasks
+                                            delegate: TaskCard {
+                                                required property var modelData
+                                                Layout.fillWidth: true
+                                                Layout.bottomMargin: stackDepth * 6
+                                                task: modelData
+                                                shell: window
+                                                homeDrag: window.page === "home"
+                                                reorderEnabled: homeDrag
+                                                completedStackCount: taskSection.completed[0]?.id === task.id ? taskSection.completed.length : 0
+                                                completedStackExpanded: taskSection.completedExpanded
+                                                visible: !homeDrag || !task.done || completedStackCount > 0 || completedStackExpanded
+                                                onToggleCompleted: taskSection.completedExpanded = !taskSection.completedExpanded
+                                                onEditRequested: taskEditor.showTask(task, "")
+                                            }
+                                        }
+                                        Label {
+                                            visible: !tasks.length && window.page === "backlog"
+                                            text: window.page === "backlog" ? qsTr("No unscheduled tasks.")
+                                                : qsTr("No tasks in this section.")
+                                            color: window.muted
+                                        }
+                                    }
+                                }
+                            }
+
+                            AgendaTimeline {
+                                visible: window.page === "home"
+                                Layout.alignment: Qt.AlignTop
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 384
+                                Layout.preferredHeight: Math.max(window.stackedHome ? 560 : 300, scroll.height)
+                                shell: window
+                                firstDay: planner.today
+                                editable: true
+                                onEditEntry: entry => timeEditor.edit(entry, planner.today)
+                                onAddEntry: (day, time, minutes) => timeEditor.edit({}, day, time, minutes)
+                    onChangeEntry: (entry, start, minutes) => timeEditor.reschedule(entry, start, minutes)
+                            }
+                        }
+
+                        Rectangle {
+                            visible: window.page === "focus"
+                            Layout.fillWidth: true
+                            implicitHeight: Math.max(scroll.height - 4, focusCard.implicitHeight + 50)
+                            color: "transparent"
+
+                            ColumnLayout {
+                                id: focusCard
+                                x: (parent.width - width) / 2
+                                y: Math.max(20, (parent.height - height) * 0.45)
+                                width: Math.min(475, parent.width - 36)
+                                spacing: 0
+
+                                Rectangle {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.preferredWidth: focusGoalText.implicitWidth + 28 + 8 + 8
+                                    Layout.preferredHeight: 32
+                                    visible: !!window.focusedTask.goalTitle
+                                    radius: 16
+                                    color: "transparent"
+                                    border.color: Qt.alpha(window.focusedTask.goalColor || "#9b9ba3", 0.4)
+                                    RowLayout {
+                                        anchors.centerIn: parent
+                                        spacing: 8
+                                        Rectangle { width: 8; height: 8; radius: 4; color: window.focusedTask.goalColor || window.accent }
+                                        Label {
+                                            id: focusGoalText
+                                            text: window.focusedTask.goalTitle || ""
+                                            textFormat: Text.PlainText
+                                            color: window.muted
+                                            font.pixelSize: 12
+                                            font.weight: Font.Medium
+                                        }
+                                    }
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    Layout.topMargin: 26
+                                    visible: !!window.focusedTask.id
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: window.focusedTask.title || ""
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    maximumLineCount: 4
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 23
+                                    color: window.ink
+                                    TapHandler { onTapped: if (window.focusedTask.id) taskEditor.showTask(window.focusedTask, "") }
+                                }
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    visible: !!window.focusedTask.id
+                                    text: window.taskElapsed(window.focusedTask)
+                                    Layout.topMargin: 28
+                                    font.pixelSize: 140
+                                    font.letterSpacing: -3.5
+                                    font.weight: Font.Medium
+                                    font.features: { "tnum": 1, "cv01": 1 }
+                                    color: window.ink
+                                }
+                                Label {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    visible: !!window.focusedTask.id
+                                    text: window.hasFocus ? qsTr("RUNNING") : qsTr("PAUSED")
+                                    Layout.topMargin: 0
+                                    font.pixelSize: 12
+                                    font.letterSpacing: 1.2
+                                    color: window.muted
+                                }
+                                RowLayout {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.topMargin: 30
+                                    spacing: 12
+                                    visible: !!window.focusedTask.id
+                                    PlannerButton {
+                                        primary: !window.hasFocus
+                                        ink: primary ? (window.dark ? "#100c04" : "#fffaf0") : window.ink
+                                        iconName: window.hasFocus ? "pause" : "play"
+                                        leftPadding: 18
+                                        rightPadding: 18
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        implicitHeight: 44
+                                        text: window.hasFocus ? qsTr("Pause") : qsTr("Resume")
+                                        onClicked: {
+                                            if (window.hasFocus) planner.stopFocus(false)
+                                            else window.startTask(window.focusedTask.id)
+                                        }
+                                    }
+                                    PlannerButton {
+                                        iconName: "check"
+                                        text: qsTr("Complete")
+                                        leftPadding: 18
+                                        rightPadding: 18
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        implicitHeight: 44
+                                        quiet: true
+                                        onClicked: window.completeFocused()
+                                    }
+                                }
+                                ColumnLayout {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    visible: !window.focusedTask.id
+                                    spacing: 8
+                                    Label {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        text: window.tasksToday ? qsTr("All caught up") : qsTr("Nothing to focus on")
+                                        font.pixelSize: 26
+                                        color: window.ink
+                                    }
+                                    Label {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        text: window.tasksToday ? qsTr("Everything planned for today is done.") : qsTr("Add a task for today to start a timer.")
+                                        color: window.muted
+                                    }
+                                    PlannerButton {
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.topMargin: 10
+                                        text: qsTr("Back home")
+                                        primary: true
+                                        onClicked: window.navigate("home")
+                                    }
+                                }
+                            }
+                        }
+
+                        PreferencesView {
+                            visible: window.page === "settings"
+                            Layout.fillWidth: true
+                            settings: preferences
+                            shell: window
+                        }
+
+                        WeeklyReview {
+                            visible: window.page === "review"
+                            Layout.fillWidth: true
+                            shell: window
+                            week: window.reviewWeek
+                        }
+
+                    }
+                }
+            }
+        }
+    }
+
+    Item {
+        visible: window.page === "focus"
+        anchors.fill: parent
+        z: 5
+        PlannerButton {
+            x: 24
+            y: 20
+            quiet: true
+            iconName: "arrow-left"
+            Accessible.name: qsTr("Back to home")
+            onClicked: window.navigate(window.previousPage === "focus" ? "home" : window.previousPage)
+        }
+        PlannerButton {
+            id: compactFocus
+            objectName: "compactFocus"
+            anchors.right: parent.right
+            anchors.rightMargin: 20
+            y: 20
+            quiet: true
+            iconName: "picture-in-picture"
+            Accessible.name: qsTr("Show Focus Timer")
+            ToolTip.visible: hovered
+            ToolTip.delay: 350
+            ToolTip.text: Accessible.name
+            onClicked: window.showFocusTimer()
+        }
+        Row {
+            anchors.right: compactFocus.left
+            anchors.rightMargin: 10
+            y: 28
+            spacing: 9
+            visible: !!window.focusedTask.id
+            Rectangle {
+                id: eyebrowDot
+                readonly property bool live: window.active.task === window.focusedTask.id
+                width: 7; height: 7; radius: 4
+                color: live ? window.accent : (window.dark ? "#45454b" : "#948f8a")
+                anchors.verticalCenter: parent.verticalCenter
+                SequentialAnimation on opacity {
+                    running: eyebrowDot.live && !window.reduceMotion
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 0.35; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                }
+            }
+            Label {
+                text: qsTr("FOCUS · %1").arg((window.focusedTask.goalTitle || qsTr("No goal")).toUpperCase())
+                textFormat: Text.PlainText
+                color: window.faint
+                font.pixelSize: 11
+                font.letterSpacing: 1.4
+                font.weight: Font.Medium
+            }
+        }
+    }
+
+    Rectangle {
+        id: undoToast
+        visible: false
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 26
+        width: undoContent.implicitWidth + 22
+        height: 45
+        radius: 23
+        color: "#f5f4f2"
+        border.color: "#dedde0"
+        z: 3
+        RowLayout {
+            id: undoContent
+            anchors.centerIn: parent
+            spacing: 13
+            Label { text: planner.undoLabel; color: "#1b1b1d"; font.pixelSize: 13 }
+            Button {
+                text: qsTr("Undo   Ctrl+Z")
+                font.pixelSize: 12
+                padding: 5
+                contentItem: Label { text: parent.text; color: "#1b1b1d"; font: parent.font }
+                background: Rectangle { color: parent.hovered ? "#e5e4e5" : "transparent"; border.color: "#d3d2d4"; radius: 13 }
+                onClicked: if (planner.undo()) undoToast.visible = false
+            }
+        }
+        Timer { id: hideToast; interval: 8000; onTriggered: undoToast.visible = false }
+        Connections {
+            target: planner
+            function onUndoPushed() {
+                undoToast.visible = true
+                hideToast.restart()
+            }
+        }
+    }
+
+    PlannerButton {
+        id: helpButton
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 20
+        width: 40
+        height: 40
+        iconName: "feedback"
+        quiet: true
+        Accessible.name: qsTr("Help")
+        background: Rectangle { radius: 20; color: "#151517"; border.color: "#303035" }
+        onClicked: helpMenu.open()
+    }
+
+    Popup {
+        id: helpMenu
+        parent: helpButton
+        x: helpButton.width - width
+        y: -height - 7
+        width: 200
+        padding: 8
+        background: Rectangle { radius: 7; color: window.palette.alternateBase; border.color: window.edge }
+        contentItem: ColumnLayout {
+            PlannerButton { Layout.fillWidth: true; text: qsTr("Keyboard shortcuts"); quiet: true; onClicked: { helpMenu.close(); shortcuts.open() } }
+        }
+    }
+
+    PlannerDialog {
+        id: taskScopeDialog
+        anchors.centerIn: parent
+        width: Math.min(390, parent.width - 24)
+        title: qsTr("Choose which occurrences to update.")
+        property var availability: ({})
+        property var apply: null
+        property var cancel: null
+        property bool cancelled: false
+        standardButtons: Dialog.Cancel
+        onRejected: cancelled = true
+        onClosed: {
+            const dismissed = cancelled ? cancel : null
+            apply = null
+            cancel = null
+            cancelled = false
+            if (dismissed) dismissed()
+        }
+        contentItem: ColumnLayout {
+            Repeater {
+                model: [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")]
+                delegate: PlannerButton {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    text: modelData
+                    enabled: index === 0 || (index === 1 ? !!taskScopeDialog.availability.future : !!taskScopeDialog.availability.all)
+                    onClicked: if (taskScopeDialog.apply(index)) taskScopeDialog.close()
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !!text
+                wrapMode: Text.Wrap
+                text: planner.error
+                color: window.ink
+            }
+        }
+    }
+
+    PlannerDialog {
+        id: runningOnClose
+        anchors.centerIn: parent
+        width: Math.min(440, parent.width - 24)
+        title: qsTr("Your timer is still running")
+        property bool failed: false
+        property int sessionId: 0
+        onAboutToShow: {
+            failed = false
+            sessionId = window.active.sessionId || 0
+            remember.checked = false
+            preferences.error = ""
+        }
+        function choose(stop) {
+            if (sessionId !== (window.active.sessionId || 0) || (stop && sessionId && !planner.stopCurrentFocus(sessionId))) {
+                failed = true
+                return
+            }
+            if (stop) sessionId = 0
+            if (remember.checked && !preferences.save("timerCloseAction", stop ? 2 : 1)) return
+            window.closingConfirmed = true
+            window.close()
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            Label { text: qsTr("Choose what happens to your timer when this window closes."); color: window.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Repeater {
+                model: [{stop: false, title: qsTr("Keep timer running"), detail: qsTr("Close the window and keep tracking in the background.")},
+                        {stop: true, title: qsTr("Stop timer"), detail: qsTr("Save your tracked time, then close the window.")}]
+                delegate: ItemDelegate {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    implicitHeight: 58
+                    onClicked: runningOnClose.choose(modelData.stop)
+                    contentItem: Column {
+                        spacing: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        Label { text: modelData.title; font.pixelSize: 14; font.weight: Font.Medium; color: runningOnClose.palette.windowText }
+                        Label { text: modelData.detail; font.pixelSize: 12; color: window.muted }
+                    }
+                }
+            }
+            CheckBox { id: remember; text: qsTr("Remember my choice") }
+            Label { Layout.leftMargin: 28; text: qsTr("You can change this later in Settings."); color: window.muted; font.pixelSize: 12 }
+            Label { Layout.fillWidth: true; visible: !!text; text: preferences.error; color: window.ink; wrapMode: Text.Wrap }
+            Label {
+                visible: runningOnClose.failed
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: "#ffab91"
+                text: qsTr("The window stayed open. Please check your timer and try again.")
+            }
+        }
+    }
+
+    function homeDrop(moved, target, section, after = false) {
+        const to = target ? (target.goal ? "goal" : "other") : section
+        const from = moved.goal ? "goal" : "other"
+        const anchor = target ? target.id : 0
+        if (from === to) {
+            if (moved.id !== anchor) planner.moveTask(moved.id, planner.today, anchor, after)
+        } else if (to === "other") {
+            homeMove.task = moved
+            homeMove.anchor = anchor
+            homeMove.after = after
+            homeMove.open()
+        } else {
+            assignGoal.task = moved
+            assignGoal.anchor = anchor
+            assignGoal.after = after
+            assignGoal.open()
+        }
+    }
+
+    PlannerDialog {
+        id: homeMove
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 24)
+        property var task: ({})
+        property int anchor: 0
+        property bool after: false
+        title: qsTr("Move to Other?")
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onAboutToShow: standardButton(Dialog.Ok).text = qsTr("Remove goal")
+        contentItem: ColumnLayout {
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("%1 will move out of Goal work and lose its goal. Time already logged to it stays, but stops counting toward that goal.").arg(homeMove.task.title || "")
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: homeMove.palette.midlight
+            }
+        }
+        onAccepted: window.assignTaskGoal(task, 0, () => planner.moveTask(task.id, planner.today, anchor, after))
+    }
+
+    PlannerDialog {
+        id: assignGoal
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 24)
+        property var task: ({})
+        property int anchor: 0
+        property bool after: false
+        readonly property var choices: planner.goals.filter(goal => !goal.archived)
+        title: qsTr("Assign a goal")
+        standardButtons: Dialog.Cancel
+        ColumnLayout {
+            width: parent.width
+            spacing: 4
+            Label { text: qsTr("Choose a goal for %1.").arg(assignGoal.task.title || ""); color: window.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Label { visible: !assignGoal.choices.length; text: qsTr("No active goals — create one on the Goals screen."); color: window.muted; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Repeater {
+                model: assignGoal.choices
+                delegate: ItemDelegate {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.title
+                    onClicked: {
+                        const task = assignGoal.task
+                        const anchor = assignGoal.anchor
+                        const after = assignGoal.after
+                        assignGoal.close()
+                        window.assignTaskGoal(task, modelData.id, () => planner.moveTask(task.id, planner.today, anchor, after))
+                    }
+                }
+            }
+        }
+    }
+
+    function askRecurringOrder(task, anchor, after) {
+        recurringOrder.task = task
+        recurringOrder.anchor = anchor
+        recurringOrder.after = after
+        recurringOrder.phase = task.repeat_pin ? "unpin" : "scope"
+        recurringOrder.open()
+    }
+
+    PlannerDialog {
+        id: recurringOrder
+        anchors.centerIn: parent
+        width: Math.min(390, parent.width - 24)
+        property var task: ({})
+        property int anchor: 0
+        property bool after: false
+        property string phase: "scope"
+        title: phase === "unpin" ? qsTr("Do you want to unpin this task?") : qsTr("Update recurring order")
+        function apply(scope) {
+            const unpin = !!task.repeat_pin
+            if (planner.moveTask(task.id, task.day, anchor, after)) planner.applyOrderScope(task.id, scope, unpin)
+            close()
+        }
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
+            Label { text: recurringOrder.task.title || ""; color: window.muted; elide: Text.ElideRight; Layout.fillWidth: true }
+            Label { visible: recurringOrder.phase === "scope"; text: qsTr("Apply this change to:"); color: window.muted }
+            Repeater {
+                model: recurringOrder.phase === "scope" ? [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")] : []
+                delegate: ItemDelegate {
+                    required property string modelData
+                    required property int index
+                    Layout.fillWidth: true
+                    text: modelData
+                    onClicked: recurringOrder.apply(index)
+                }
+            }
+            RowLayout {
+                visible: recurringOrder.phase === "unpin"
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: recurringOrder.close() }
+                PlannerButton { text: qsTr("Yes"); primary: true; onClicked: recurringOrder.phase = "scope" }
+            }
+        }
+    }
+
+    PlannerDialog {
+        id: shortcuts
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 24)
+        title: qsTr("Keyboard shortcuts")
+        standardButtons: Dialog.Close
+        ColumnLayout {
+            Label { text: qsTr("N   New task") }
+            Label { text: qsTr("F   Focus") }
+            Label { text: qsTr("V   Show or hide other work") }
+            Label { text: qsTr("Ctrl+Enter   Complete focused task") }
+            Label { text: qsTr("Ctrl+K   Search commands or tasks") }
+            Label { text: qsTr("Ctrl+,   Settings") }
+        }
+    }
+
+    PlannerDialog {
+        id: recurring
+        anchors.centerIn: parent
+        width: Math.min(500, parent.width - 24)
+        title: qsTr("Recurring tasks")
+        standardButtons: Dialog.Close
+        readonly property var scheduled: {
+            const series = new Set()
+            return window.allTasks.filter(task => {
+                if (!task.repeat || task.done || task.day < planner.today || series.has(task.seriesId))
+                    return false
+                series.add(task.seriesId)
+                return true
+            })
+        }
+        ColumnLayout {
+            Label { visible: !recurring.scheduled.length; text: qsTr("No recurring tasks"); color: window.muted }
+            Repeater {
+                model: recurring.scheduled
+                delegate: ItemDelegate {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: qsTr("%1 · %2").arg(modelData.title).arg(qsTr("Every %1 %2").arg(modelData.repeat).arg(modelData.repeat_unit))
+                    onClicked: {
+                        recurring.close()
+                        taskEditor.showTask(modelData, "")
+                    }
+                }
+            }
+        }
+    }
+
+    TimeEditor {
+        id: timeEditor
+        shell: window
+        onOpenTaskRequested: task => taskEditor.showTask(task, "")
+    }
+
+    TaskEditor {
+        id: taskEditor
+        shell: window
+        onFocusRequested: taskId => window.startTask(taskId)
+        onLogRequested: task => timeEditor.edit({task: task.id, goal: task.goal}, planner.today)
+    }
+
+    GoalEditor {
+        id: goalEditor
+        onShowTasks: goalId => window.goalFilter = goalId
+        onClosed: Qt.callLater(() => goalOverview.restoreFocus())
+    }
+
+    PlannerDialog {
+        id: commands
+        parent: Overlay.overlay
+        x: (parent.width - width) / 2
+        y: Math.max(12, Math.min(92, parent.height - height - 12))
+        modal: true
+        padding: 0
+        width: Math.min(600, parent.width - 28)
+        header: null
+        property bool planLayoutMode: false
+        readonly property var actions: [
+            {group: qsTr("ACTIONS"), label: qsTr("New task"), icon: "plus", key: "N", run: () => {
+                window.navigate("home")
+                Qt.callLater(() => { if (window.goalCaptureField) window.goalCaptureField.forceActiveFocus() })
+            }},
+            {group: qsTr("ACTIONS"), label: qsTr("Recurring tasks"), icon: "repeat", run: () => recurring.open()},
+            {group: qsTr("ACTIONS"), label: qsTr("Show Focus Timer"), icon: "picture-in-picture", run: () => window.showFocusTimer()},
+            {group: qsTr("ACTIONS"), label: qsTr("Show / hide non-goal tasks"), icon: "filter", key: "V", run: () => window.showOther = !window.showOther},
+            {group: qsTr("ACTIONS"), label: qsTr("New goal"), icon: "target", run: () => goalEditor.edit({})},
+            {group: qsTr("ACTIONS"), label: qsTr("Keyboard shortcuts"), icon: "keyboard", key: "?", run: () => shortcuts.open()},
+            {group: qsTr("ACTIONS"), label: qsTr("Toggle theme"), icon: window.dark ? "sun" : "moon", run: () => window.toggleTheme()},
+            {group: qsTr("ACTIONS"), label: qsTr("Change Plan layout"), icon: "columns", chevron: true, run: () => {}}
+        ]
+        readonly property var destinations: [
+            {page: "home", label: qsTr("Home"), key: "H"},
+            {page: "plan", label: qsTr("Plan"), key: "P"},
+            {page: "calendar", label: qsTr("Calendar"), key: "C"},
+            {page: "focus", label: qsTr("Focus"), key: "F"},
+            {page: "goals", label: qsTr("Goals"), key: "G"},
+            {page: "review", label: qsTr("Weekly review"), key: "R"},
+            {page: "settings", label: qsTr("Settings"), key: "Ctrl+,"}
+        ]
+        readonly property var results: {
+            const query = commandQuery.text.trim().toLocaleLowerCase()
+            const layouts = [160, 210, 260, 310, 360].map((width, index) => ({
+                label: [qsTr("Compact"), qsTr("Standard"), qsTr("Comfortable"), qsTr("Wide"), qsTr("Extra wide")][index],
+                group: qsTr("PLAN LAYOUT"), icon: "columns", key: preferences.columnWidth === width ? "✓" : "", plain: true,
+                run: () => { if (preferences.save("columnWidth", width)) { window.navigate("plan"); jumpToToday.restart() } }
+            }))
+            if (planLayoutMode) return layouts
+            return actions
+                .concat(destinations.map(item => ({group: qsTr("GO TO"), label: item.label, icon: "arrow-up-right", key: item.key, run: () => window.navigate(item.page)})))
+                .concat(query ? window.allTasks.filter(task => task.title.toLocaleLowerCase().includes(query)
+                        || (task.notes || "").toLocaleLowerCase().includes(query)).slice(0, 6)
+                    .map(task => ({group: qsTr("TASKS"), label: task.title, icon: "check",
+                    key: task.day || qsTr("Unscheduled"), plain: true,
+                    notes: task.notes, run: () => taskEditor.showTask(task, "")})) : [])
+                .concat(planner.goals.filter(goal => !goal.archived).map(goal => ({group: qsTr("GOALS"), label: goal.title, icon: "target",
+                    notes: goal.noteSummary, run: () => window.navigate("goals")})))
+                .filter(item => !query || item.label.toLocaleLowerCase().includes(query)
+                    || (item.notes || "").toLocaleLowerCase().includes(query))
+        }
+
+        function run(index) {
+            const result = results[index]
+            if (!result) return
+            if (result === actions[actions.length - 1]) {
+                planLayoutMode = true
+                commandQuery.clear()
+                commandList.currentIndex = 0
+                return
+            }
+            close()
+            result.run()
+        }
+
+        onOpened: {
+            planLayoutMode = false
+            commandQuery.clear()
+            commandList.currentIndex = 0
+            commandQuery.forceActiveFocus()
+        }
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 15
+                Layout.rightMargin: 15
+                Layout.preferredHeight: 55
+                LineIcon { name: "search"; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
+                GoalField {
+                    id: commandQuery
+                    Layout.fillWidth: true
+                    bordered: false
+                    background: null
+                    placeholderText: commands.planLayoutMode ? qsTr("Change Plan layout") : qsTr("Type a command or search…")
+                    Accessible.name: placeholderText
+                    onTextChanged: commandList.currentIndex = 0
+                    onAccepted: commands.run(commandList.currentIndex)
+                    Keys.onEscapePressed: event => {
+                        if (commands.planLayoutMode) { commands.planLayoutMode = false; commandQuery.clear(); event.accepted = true }
+                        else event.accepted = false
+                    }
+                    Keys.onPressed: event => {
+                        if (event.key === Qt.Key_Backspace && commands.planLayoutMode && !text.length) {
+                            commands.planLayoutMode = false
+                            event.accepted = true
+                        }
+                    }
+                    Keys.onDownPressed: commandList.incrementCurrentIndex()
+                    Keys.onUpPressed: commandList.decrementCurrentIndex()
+                }
+                PlannerButton {
+                    text: "esc"; quiet: true
+                    font.family: "monospace"; font.pixelSize: 10
+                    implicitHeight: 24
+                    onClicked: commands.close()
+                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.dark ? "#323238" : "#14000000" }
+            ListView {
+                id: commandList
+                Label {
+                    anchors.centerIn: parent
+                    visible: commands.results.length === 0
+                    text: qsTr("No results.")
+                    color: window.muted
+                    font.pixelSize: 13
+                }
+                Layout.fillWidth: true
+                Layout.preferredHeight: 405
+                Layout.leftMargin: 7
+                Layout.rightMargin: 7
+                Layout.bottomMargin: 7
+                model: commands.results
+                clip: true
+                ScrollBar.vertical: ScrollBar {}
+                section.property: "group"
+                section.delegate: Label {
+                    required property string section
+                    leftPadding: 9
+                    topPadding: 12
+                    bottomPadding: 5
+                    text: section
+                    color: window.dark ? "#45454b" : "#948f8a"
+                    font.pixelSize: 11
+                    font.letterSpacing: 1.2
+                    font.weight: Font.Medium
+                }
+                delegate: ItemDelegate {
+                    id: command
+                    required property var modelData
+                    required property int index
+                    width: ListView.view.width
+                    height: 36
+                    horizontalPadding: 12
+                    verticalPadding: 0
+                    text: modelData.label
+                    readonly property bool current: command.hovered || commandList.currentIndex === command.index
+                    background: Rectangle {
+                        radius: 6
+                        color: command.current ? (window.dark ? "#1c1c20" : "#f1f0ee") : "transparent"
+                    }
+                    contentItem: RowLayout {
+                        spacing: 12
+                        LineIcon { Layout.preferredWidth: 16; Layout.preferredHeight: 16; name: command.modelData.icon || ""; ink: command.current ? window.ink : window.faint }
+                        Label { Layout.fillWidth: true; text: command.text; textFormat: Text.PlainText; elide: Text.ElideRight; color: command.current ? window.ink : window.muted; font.pixelSize: 13 }
+                        LineIcon { visible: !!command.modelData.chevron; name: "chevron-right"; Layout.preferredWidth: 14; Layout.preferredHeight: 14; ink: window.faint }
+                        Label { visible: !!command.modelData.key && !!command.modelData.plain; text: command.modelData.key || ""; color: window.dark ? "#45454b" : "#948f8a"; font.pixelSize: 11 }
+                        Rectangle {
+                            visible: !!command.modelData.key && !command.modelData.plain
+                            Layout.preferredWidth: Math.max(20, chipText.implicitWidth + 10)
+                            Layout.preferredHeight: 20
+                            radius: 4
+                            color: window.dark ? "#151517" : "#ffffff"
+                            border.color: window.edge
+                            Label { id: chipText; anchors.centerIn: parent; text: command.modelData.key || ""; color: window.muted; font.pixelSize: 10; font.family: "monospace" }
+                        }
+                    }
+                    onClicked: commands.run(index)
+                }
+            }
+        }
+    }
+}

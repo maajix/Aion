@@ -1,0 +1,27 @@
+pkgname=aion
+pkgver=0.1.0
+pkgrel=3
+pkgdesc='Local desktop planner and focus timer'
+arch=('x86_64' 'aarch64')
+license=('MIT' 'OFL-1.1')
+depends=('qt6-base' 'qt6-declarative')
+optdepends=('qt6-wayland: native Wayland support')
+makedepends=('gcc' 'make')
+
+build() {
+    cd "$srcdir"
+    qmake6 "$startdir/../aion.pro"
+    make
+}
+
+package() {
+    install -Dm755 "$srcdir/aion" "$pkgdir/usr/bin/aion"
+    install -Dm644 "$startdir/aion.desktop" "$pkgdir/usr/share/applications/aion.desktop"
+    install -Dm644 "$startdir/aion.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/aion.png"
+    local size
+    for size in 16 24 32 48 64 128; do
+        install -Dm644 "$startdir/icons/$size.png" "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/aion.png"
+    done
+    install -Dm644 "$startdir/../LICENSE" "$pkgdir/usr/share/licenses/aion/LICENSE"
+    install -Dm644 "$startdir/../src/fonts/OFL.txt" "$pkgdir/usr/share/licenses/aion/Inter-OFL.txt"
+}

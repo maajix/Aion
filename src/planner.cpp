@@ -1,0 +1,1197 @@
+#include "planner.h"
+
+#include <QColor>
+#include <QRegularExpression>
+#include <algorithm>
+#include <QDateTime>
+#include <QLocale>
+#include <QQuickTextDocument>
+#include <QSqlError>
+#include <QSqlQuery>
+#include <QSqlRecord>
+#include <QTextBlock>
+#include <QTextBoundaryFinder>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextListFormat>
+#include <QTimer>
+#include <QUuid>
+
+namespace {
+QDate occurrenceDate(const QVariantMap &rule, int index)
+{
+    const auto anchor = QDate::fromString(rule.value("repeat_anchor").toString(), Qt::ISODate);
+    const auto unit = rule.value("repeat_unit").toString();
+    const int offset = (index - 1) * rule.value("repeat").toInt();
+    if (unit.startsWith("week:")) {
+        QList<int> days;
+        for (const auto ch : unit.mid(5))
+            if (ch >= '1' && ch <= '7' && !days.contains(ch.digitValue()))
+                days.append(ch.digitValue());
+        std::sort(days.begin(), days.end());
+        if (days.isEmpty() || !anchor.isValid())
+            return anchor.addDays(offset * 7);
+        const auto monday = anchor.addDays(1 - anchor.dayOfWeek());
+        QList<QDate> first;
+        for (const int d : days)
+            if (monday.addDays(d - 1) >= anchor)
+                first.append(monday.addDays(d - 1));
+        if (index <= first.size())
+            return first.at(index - 1);
+        const int j = index - first.size() - 1;
+        const int step = rule.value("repeat").toInt();
+        return monday.addDays(7 * step * (1 + j / days.size()) + days.at(j % days.size()) - 1);
+    }
+    if (unit == "week") return anchor.addDays(offset * 7);
+    if (unit.startsWith("month:") && anchor.isValid()) {
+        const auto base = anchor.addMonths(offset).addDays(1 - anchor.addMonths(offset).day());
+        QDate date;
+        if (unit == "month:last") {
+            date = base.addDays(base.daysInMonth() - 1);
+        } else {
+            const auto parts = unit.split(':');
+            const int weekday = parts.value(2).toInt();
+            const int shift = (weekday - base.dayOfWeek() + 7) % 7;
+            int day = 1 + shift + (parts.value(1) == "L" ? 28 : 7 * (parts.value(1).toInt() - 1));
+            while (day > base.daysInMonth())
+                day -= 7;
+            date = base.addDays(day - 1);
+        }
+        return index == 1 && date < anchor ? anchor : date;
+    }
+    if (unit == "month") return anchor.addMonths(offset);
+    if (unit == "year") return anchor.addYears(offset);
+    return anchor.addDays(offset);
+}
+
+bool occurrenceAllowed(const QVariantMap &rule, const QDate &date, int index)
+{
+    const auto until = rule.value("repeat_until").toString();
+    const auto limit = rule.value("repeat_limit").toInt();
+    return date.isValid() && (!limit || index <= limit)
+        && (until.isEmpty() || date.toString(Qt::ISODate) <= until);
+}
+
+QPair<QDate, int> nextOccurrence(const QVariantMap &rule, const QDate &earliest)
+{
+    int index = rule.value("repeat_index").toInt() + 1;
+    auto date = occurrenceDate(rule, index);
+    if (date.isValid() && date < earliest) {
+        int last = index + static_cast<int>(date.daysTo(earliest));
+        while (index < last) {
+            const int middle = index + (last - index) / 2;
+            if (occurrenceDate(rule, middle) < earliest) index = middle + 1;
+            else last = middle;
+        }
+        date = occurrenceDate(rule, index);
+    }
+    return {date, index};
+}
+
+QSqlQuery query(const QSqlDatabase &db, const QString &sql, const QVariantList &values)
+{
+    QSqlQuery result(db);
+    result.prepare(sql);
+    for (const auto &value : values)
+        result.addBindValue(value);
+    result.exec();
+    return result;
+}
+}
+
+Planner::Planner(const QString &path)
+    : db(QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString()))
+{
+    db.setDatabaseName(path);
+    db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=5000");
+    if (!db.open()) {
+        fail(db.lastError().text());
+        return;
+    }
+    if (!write("PRAGMA foreign_keys = ON") || !write("BEGIN IMMEDIATE"))
+        return;
+    const bool schemaReady =
+        write("CREATE TABLE IF NOT EXISTS goals (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
+              "notes TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0)") &&
+        write("CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
+              "notes TEXT NOT NULL, goal INTEGER REFERENCES goals(id), day TEXT, clock TEXT, "
+              "estimate INTEGER NOT NULL, priority INTEGER NOT NULL, repeat INTEGER NOT NULL, "
+              "done INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, "
+              "previous INTEGER UNIQUE REFERENCES tasks(id))") &&
+        write("CREATE TABLE IF NOT EXISTS sessions (id INTEGER PRIMARY KEY, task INTEGER NOT NULL "
+              "REFERENCES tasks(id), goal INTEGER REFERENCES goals(id), started INTEGER NOT NULL, "
+              "ended INTEGER, CHECK(ended IS NULL OR ended >= started))") &&
+        write("CREATE TABLE IF NOT EXISTS focus_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+              "task INTEGER REFERENCES tasks(id))") &&
+        write("CREATE TABLE IF NOT EXISTS color_tags (color TEXT PRIMARY KEY, name TEXT NOT NULL)") &&
+        write("CREATE UNIQUE INDEX IF NOT EXISTS one_focus ON sessions ((1)) WHERE ended IS NULL");
+    const int version = rows("PRAGMA user_version").value(0).toMap().value("user_version").toInt();
+    const bool layoutReady = schemaReady && (version >= 1 ||
+        (write("ALTER TABLE tasks ADD COLUMN rank INTEGER NOT NULL DEFAULT 0") &&
+         write("ALTER TABLE goals ADD COLUMN color TEXT NOT NULL DEFAULT '#80aaff'") &&
+         write("PRAGMA user_version = 1")));
+    const bool repeatReady = layoutReady && (version >= 2 ||
+        (write("ALTER TABLE tasks ADD COLUMN repeat_unit TEXT NOT NULL DEFAULT 'day'") &&
+         write("ALTER TABLE tasks ADD COLUMN repeat_until TEXT") &&
+         write("ALTER TABLE tasks ADD COLUMN repeat_limit INTEGER NOT NULL DEFAULT 0") &&
+         write("ALTER TABLE tasks ADD COLUMN repeat_index INTEGER NOT NULL DEFAULT 1") &&
+         write("ALTER TABLE tasks ADD COLUMN repeat_anchor TEXT") &&
+         write("ALTER TABLE tasks ADD COLUMN repeat_pin INTEGER NOT NULL DEFAULT 0") &&
+         write("UPDATE tasks SET repeat=1, repeat_unit='week' WHERE repeat=7") &&
+         write("UPDATE tasks SET repeat_anchor=day WHERE repeat>0") &&
+         write("PRAGMA user_version = 2")));
+    const bool iconReady = repeatReady && (version >= 3 ||
+        (write("ALTER TABLE goals ADD COLUMN icon TEXT NOT NULL DEFAULT ''") &&
+         write("PRAGMA user_version = 3")));
+    const bool rankReady = iconReady && (version >= 4 ||
+        (write("ALTER TABLE goals ADD COLUMN rank INTEGER NOT NULL DEFAULT 0") &&
+         write("UPDATE goals SET rank=id") &&
+         write("PRAGMA user_version = 4")));
+    initialized = finish(rankReady && (version >= 5 ||
+        (write("ALTER TABLE tasks ADD COLUMN completed_at INTEGER") &&
+         write("PRAGMA user_version = 5"))));
+
+    auto *clock = new QTimer(this);
+    connect(clock, &QTimer::timeout, this, [this] {
+        const QDate day = QDateTime::currentDateTimeUtc().toTimeZone(displayZone).date();
+        if (day != currentDay) {
+            currentDay = day;
+            emit dayChanged();
+        }
+    });
+    clock->start(1000);
+}
+
+Planner::~Planner()
+{
+    const auto name = db.connectionName();
+    db = {};
+    QSqlDatabase::removeDatabase(name);
+}
+
+bool Planner::write(const QString &sql, const QVariantList &values)
+{
+    const auto result = query(db, sql, values);
+    return result.isActive() || fail(result.lastError().text());
+}
+
+QVariantList Planner::rows(const QString &sql, const QVariantList &values) const
+{
+    auto result = query(db, sql, values);
+    const auto record = result.record();
+    QVariantList items;
+    while (result.next()) {
+        QVariantMap item;
+        for (int i = 0; i < record.count(); ++i)
+            item.insert(record.fieldName(i), result.value(i));
+        items.append(item);
+    }
+    return items;
+}
+
+bool Planner::fail(const QString &message)
+{
+    lastError = message;
+    emit errorChanged();
+    return false;
+}
+
+void Planner::clearError()
+{
+    if (lastError.isEmpty())
+        return;
+    lastError.clear();
+    emit errorChanged();
+}
+
+bool Planner::finish(bool success)
+{
+    if (!success || !write("COMMIT")) {
+        query(db, "ROLLBACK", {});
+        return false;
+    }
+    clearError();
+    emit changed();
+    return true;
+}
+
+bool Planner::change(const QString &sql, const QVariantList &values)
+{
+    if (!write(sql, values))
+        return false;
+    clearError();
+    emit changed();
+    return true;
+}
+
+QVariantList Planner::tasks() const
+{
+    auto tasks = rows("WITH RECURSIVE series(id,root) AS (SELECT id,id FROM tasks WHERE previous IS NULL "
+                "UNION ALL SELECT t.id,s.root FROM tasks t JOIN series s ON t.previous=s.id) "
+                "SELECT t.*, series.root AS seriesId, g.title AS goalTitle, g.color AS goalColor, "
+                "COALESCE((SELECT SUM(ended - started) FROM sessions WHERE task = t.id), 0) AS seconds "
+                "FROM tasks t LEFT JOIN series ON series.id=t.id LEFT JOIN goals g ON g.id = t.goal WHERE t.deleted = 0 "
+                "ORDER BY t.done, t.day, t.repeat_pin, t.rank, t.clock IS NULL, t.clock, t.priority DESC, t.id");
+    for (auto &entry : tasks) {
+        auto task = entry.toMap();
+        const int next = task.value("repeat_index").toInt() + 1;
+        task.insert("hasNextOccurrence", task.value("repeat").toInt() > 0 &&
+                    occurrenceAllowed(task, occurrenceDate(task, next), next));
+        entry = task;
+    }
+    return tasks;
+}
+
+QVariantList Planner::goals() const
+{
+    const auto monday = currentDay.addDays(1 - currentDay.dayOfWeek());
+    const auto from = monday.startOfDay(displayZone).toSecsSinceEpoch();
+    const auto to = monday.addDays(7).startOfDay(displayZone).toSecsSinceEpoch();
+    auto goals = rows("WITH spans AS (SELECT goal,started,COALESCE(ended,?) AS ended FROM sessions) "
+                "SELECT g.*, COALESCE(SUM(MAX(0,s.ended-s.started)),0) AS seconds, "
+                "COALESCE(SUM(MAX(0,MIN(s.ended,?)-MAX(s.started,?))),0) AS weekSeconds FROM goals g "
+                "LEFT JOIN spans s ON s.goal=g.id GROUP BY g.id ORDER BY g.archived,g.rank,g.id",
+                {QDateTime::currentSecsSinceEpoch(), to, from});
+    for (auto &item : goals) {
+        auto goal = item.toMap();
+        QTextDocument doc;
+        doc.setHtml(noteHtml(goal.value("notes").toString()));
+        goal.insert("noteSummary", doc.toPlainText().simplified());
+        item = goal;
+    }
+    return goals;
+}
+
+QVariantMap Planner::active() const
+{
+    return rows("SELECT s.id AS sessionId, s.started, s.task, t.title, g.title AS goalTitle FROM sessions s "
+                "JOIN tasks t ON t.id = s.task LEFT JOIN goals g ON g.id = s.goal "
+                "WHERE s.ended IS NULL").value(0).toMap();
+}
+
+int Planner::focusTask() const
+{
+    return rows("SELECT t.id FROM focus_state f JOIN tasks t ON t.id = f.task "
+                "WHERE t.done=0 AND t.deleted=0").value(0).toMap().value("id").toInt();
+}
+
+QVariantMap Planner::exportData() const
+{
+    return {{"version", 1}, {"goals", rows("SELECT * FROM goals ORDER BY id")},
+            {"tasks", rows("SELECT * FROM tasks ORDER BY id")},
+            {"sessions", rows("SELECT * FROM sessions ORDER BY id")}};
+}
+
+QString Planner::shiftDay(const QString &day, int offset) const
+{
+    return QDate::fromString(day, Qt::ISODate).addDays(offset).toString(Qt::ISODate);
+}
+
+bool Planner::hasPastTime(int taskId, int scope) const
+{
+    const auto cutoff = currentDay.addDays(1 - currentDay.dayOfWeek()).startOfDay(displayZone).toSecsSinceEpoch();
+    for (const auto &task : scopedTasks(taskId, scope)) {
+        if (!rows("SELECT 1 FROM sessions WHERE task=? AND started<? LIMIT 1",
+                  {task.toMap().value("id"), cutoff}).isEmpty())
+            return true;
+    }
+    return false;
+}
+
+QString Planner::weekStart(const QString &day) const
+{
+    const auto date = QDate::fromString(day, Qt::ISODate);
+    return date.addDays(1 - date.dayOfWeek()).toString(Qt::ISODate);
+}
+
+QStringList Planner::timeZones() const
+{
+    QStringList zones;
+    for (const auto &id : QTimeZone::availableTimeZoneIds())
+        zones.append(QString::fromUtf8(id));
+    return zones;
+}
+
+bool Planner::setDisplayTimeZone(const QString &zone)
+{
+    const QTimeZone next = zone.isEmpty() ? QTimeZone::systemTimeZone() : QTimeZone(zone.toUtf8());
+    if (!next.isValid())
+        return fail(tr("Choose a valid display timezone."));
+    if (next == displayZone)
+        return true;
+    displayZone = next;
+    const auto day = QDateTime::currentDateTimeUtc().toTimeZone(displayZone).date();
+    const bool dayMoved = day != currentDay;
+    currentDay = day;
+    emit timeZoneChanged();
+    if (dayMoved)
+        emit dayChanged();
+    emit changed();
+    return true;
+}
+
+int Planner::localMinute(qint64 seconds) const
+{
+    return QDateTime::fromSecsSinceEpoch(seconds, displayZone).time().msecsSinceStartOfDay() / 60000;
+}
+
+QString Planner::dayLabel(const QString &day, const QString &format) const
+{
+    return QLocale().toString(QDate::fromString(day, Qt::ISODate), format);
+}
+
+QVariantList Planner::review(const QString &week) const
+{
+    const auto day = QDate::fromString(week, Qt::ISODate);
+    if (!day.isValid())
+        return {};
+    const auto from = day.startOfDay(displayZone).toSecsSinceEpoch();
+    const auto to = day.addDays(7).startOfDay(displayZone).toSecsSinceEpoch();
+    return rows("WITH spans AS (SELECT goal, started, COALESCE(ended, ?) AS ended FROM sessions) "
+                "SELECT COALESCE(g.title, '') AS title, s.goal, g.color, "
+                "SUM(MIN(s.ended, ?) - MAX(s.started, ?)) AS seconds "
+                "FROM spans s LEFT JOIN goals g ON g.id = s.goal "
+                "WHERE s.ended > s.started AND s.ended > ? AND s.started < ? "
+                "GROUP BY s.goal ORDER BY seconds DESC",
+                {QDateTime::currentSecsSinceEpoch(), to, from, from, to});
+}
+
+QVariantList Planner::timeEntries(const QString &day) const
+{
+    const auto date = QDate::fromString(day, Qt::ISODate);
+    if (!date.isValid())
+        return {};
+    const auto from = date.startOfDay(displayZone).toSecsSinceEpoch();
+    const auto to = date.addDays(1).startOfDay(displayZone).toSecsSinceEpoch();
+    auto entries = rows("WITH spans AS (SELECT *, COALESCE(ended, ?) AS endTime FROM sessions) "
+                        "SELECT s.id, s.task, s.started, s.ended, t.title, s.goal, g.title AS goalTitle, g.color AS goalColor, "
+                        "MAX(s.started, ?) AS startTime, "
+                        "MIN(s.endTime, ?) AS endTime FROM spans s JOIN tasks t ON t.id = s.task "
+                        "LEFT JOIN goals g ON g.id = s.goal WHERE s.endTime > s.started "
+                        "AND s.endTime > ? AND s.started < ? ORDER BY s.started",
+                        {QDateTime::currentSecsSinceEpoch(), from, to, from, to});
+    for (auto &entry : entries) {
+        auto row = entry.toMap();
+        const auto start = row.value("startTime").toLongLong();
+        const auto end = row.value("endTime").toLongLong();
+        const auto started = QDateTime::fromSecsSinceEpoch(row.value("started").toLongLong(), displayZone);
+        const auto ended = row.value("ended").isNull() ? QDateTime() :
+            QDateTime::fromSecsSinceEpoch(row.value("ended").toLongLong(), displayZone);
+        const auto visibleStart = QDateTime::fromSecsSinceEpoch(start, displayZone).time();
+        const auto visibleEnd = QDateTime::fromSecsSinceEpoch(end, displayZone).time();
+        row.insert("startLabel", QLocale().toString(visibleStart, QLocale::ShortFormat));
+        row.insert("startMinute", visibleStart.msecsSinceStartOfDay() / 60000.0);
+        row.insert("endMinute", end == to ? 1440 : visibleEnd.msecsSinceStartOfDay() / 60000.0);
+        row.insert("seconds", end - start);
+        row.insert("entryDay", started.date().toString(Qt::ISODate));
+        row.insert("entryClock", started.time().toString("HH:mm"));
+        row.insert("entryEnd", ended.time().toString("HH:mm"));
+        row.insert("endsNextDay", ended.isValid() && ended.date() > started.date());
+        entry = row;
+    }
+    return entries;
+}
+
+QVariantList Planner::taskCompletions(const QString &firstDay, int days) const
+{
+    const auto first = QDate::fromString(firstDay, Qt::ISODate);
+    const auto end = first.addDays(days);
+    if (days < 1 || !first.isValid() || !end.isValid())
+        return {};
+    const auto from = first.startOfDay(displayZone).toSecsSinceEpoch();
+    const auto to = end.startOfDay(displayZone).toSecsSinceEpoch();
+    auto completions = rows("SELECT t.title, t.day, t.completed_at, g.color AS goalColor "
+                            "FROM tasks t LEFT JOIN goals g ON g.id=t.goal "
+                            "WHERE t.done=1 AND t.deleted=0 AND "
+                            "((t.completed_at>=? AND t.completed_at<?) OR "
+                            "(t.completed_at IS NULL AND t.day>=? AND t.day<?)) "
+                            "ORDER BY t.completed_at, t.id",
+                            {from, to, firstDay, end.toString(Qt::ISODate)});
+    for (auto &entry : completions) {
+        auto row = entry.toMap();
+        const auto timestamp = row.value("completed_at");
+        if (timestamp.isNull())
+            continue;
+        const auto completed = QDateTime::fromSecsSinceEpoch(timestamp.toLongLong(), displayZone);
+        row.insert("day", completed.date().toString(Qt::ISODate));
+        row.insert("minute", completed.time().msecsSinceStartOfDay() / 60000.0);
+        row.insert("timeLabel", QLocale().toString(completed.time(), QLocale::ShortFormat));
+        entry = row;
+    }
+    return completions;
+}
+
+QVariantList Planner::dailyGoalTime(const QString &week, int goalId) const
+{
+    const auto monday = QDate::fromString(week, Qt::ISODate);
+    if (!monday.isValid())
+        return {};
+    QVariantList days;
+    for (int index = 0; index < 7; ++index) {
+        const auto date = monday.addDays(index);
+        const auto start = date.startOfDay(displayZone).toSecsSinceEpoch();
+        const auto end = date.addDays(1).startOfDay(displayZone).toSecsSinceEpoch();
+        const auto matches = rows("WITH spans AS (SELECT started, COALESCE(ended, ?) AS ended "
+                                  "FROM sessions WHERE goal IS NOT NULL AND (?=0 OR goal=?)) "
+                                  "SELECT COALESCE(SUM(MIN(ended, ?) - MAX(started, ?)),0) AS seconds "
+                                  "FROM spans WHERE ended > started AND ended > ? AND started < ?",
+                                  {QDateTime::currentSecsSinceEpoch(), goalId, goalId, end, start, start, end});
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        const auto overlap = rows("SELECT 1 FROM sessions a JOIN sessions b ON a.id<b.id "
+                                  "AND a.started<COALESCE(b.ended,?) AND b.started<COALESCE(a.ended,?) "
+                                  "WHERE a.started<? AND COALESCE(a.ended,?)>? AND b.started<? "
+                                  "AND COALESCE(b.ended,?)>? LIMIT 1",
+                                  {now, now, end, now, start, end, now, start});
+        days.append(QVariantMap{{"day", date.toString(Qt::ISODate)},
+                                {"seconds", matches.value(0).toMap().value("seconds")},
+                                {"overlap", !overlap.isEmpty()}});
+    }
+    return days;
+}
+
+QVariantList Planner::loggedSessions(int taskId) const
+{
+    auto entries = rows("SELECT started, ended FROM sessions WHERE task=? AND ended IS NOT NULL "
+                        "ORDER BY started DESC", {taskId});
+    for (auto &entry : entries) {
+        auto row = entry.toMap();
+        const auto from = QDateTime::fromSecsSinceEpoch(row.value("started").toLongLong(), displayZone);
+        const auto to = QDateTime::fromSecsSinceEpoch(row.value("ended").toLongLong(), displayZone);
+        row.insert("day", QLocale().toString(from.date(), "MMM d, yyyy"));
+        row.insert("label", from.time().toString("HH:mm:ss") + " – " + to.time().toString("HH:mm:ss"));
+        entry = row;
+    }
+    return entries;
+}
+
+bool Planner::saveTask(int id, const QVariantMap &task)
+{
+    const auto title = task.value("title").toString().trimmed();
+    const auto day = task.value("day").toString().trimmed();
+    const auto clock = task.value("clock").toString().trimmed();
+    const int estimate = task.value("estimate").toInt();
+    const int goal = task.value("goal").toInt();
+    const int repeat = task.value("repeat").toInt();
+    const auto repeatUnit = task.value("repeat_unit", "day").toString();
+    const auto repeatUntil = task.value("repeat_until").toString();
+    const int repeatLimit = task.value("repeat_limit").toInt();
+    const int repeatPin = task.value("repeat_pin").toInt();
+    if (title.isEmpty())
+        return fail(tr("Enter a task title."));
+    if (!day.isEmpty() && QDate::fromString(day, Qt::ISODate).toString(Qt::ISODate) != day)
+        return fail(tr("Enter a date in YYYY-MM-DD format."));
+    if (!clock.isEmpty() && (day.isEmpty() || QTime::fromString(clock, "HH:mm").toString("HH:mm") != clock))
+        return fail(tr("Enter a date and a start time in HH:MM format."));
+    if (repeat < 0 || repeat > 365 || (repeat && day.isEmpty()))
+        return fail(tr("Choose a date and a repeat interval between 1 and 365."));
+    static const QRegularExpression weekdays("^(week:[1-7]{1,7}|month:last|month:([1-5]|L):[1-7])$");
+    if (repeat && (!(QStringList{"day", "week", "month", "year"}.contains(repeatUnit)
+                     || weekdays.match(repeatUnit).hasMatch()) ||
+                   repeatLimit < 0 || repeatLimit > 3650 || qAbs(repeatPin) > 1))
+        return fail(tr("Choose a valid repeat schedule."));
+    if (repeat && !repeatUntil.isEmpty() &&
+        (QDate::fromString(repeatUntil, Qt::ISODate).toString(Qt::ISODate) != repeatUntil || repeatUntil < day))
+        return fail(tr("The repeat end date must be on or after the first date."));
+    if (estimate < 0 || estimate > 1440)
+        return fail(tr("An estimate must be between 0 and 1440 minutes."));
+
+    QVariantList values{title, task.value("notes", "").toString(),
+                        goal > 0 ? QVariant(goal) : QVariant(), day.isEmpty() ? QVariant() : QVariant(day),
+                        clock.isEmpty() ? QVariant() : QVariant(clock),
+                        estimate, task.value("priority").toBool(), repeat, repeatUnit,
+                        repeatUntil.isEmpty() ? QVariant() : QVariant(repeatUntil),
+                        repeatLimit, repeatPin};
+    if (id <= 0) {
+        const bool first = task.value("first").toBool();
+        values.append(values.value(3));
+        values.append(values.value(3));
+        values.append(first ? -1 : 1);
+        const bool saved = change(first
+            ? "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_anchor,rank) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(MIN(rank),0) FROM tasks WHERE day IS ?) + ?)"
+            : "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_anchor,rank) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(MAX(rank),0) FROM tasks WHERE day IS ?) + ?)", values);
+        if (saved && repeat)
+            scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
+        return saved;
+    }
+    const bool replaceFuture = task.value("replace_future").toBool();
+    const int detailScope = task.value("detail_scope").toInt();
+    if (detailScope < 0 || detailScope > 2)
+        return fail(tr("Choose which occurrences to update."));
+    values << replaceFuture << (day.isEmpty() ? QVariant() : QVariant(day)) << replaceFuture << id;
+    const QString update = "UPDATE tasks SET title=?,notes=?,goal=?,day=?,clock=?,estimate=?,"
+        "priority=?,repeat=?,repeat_unit=?,repeat_until=?,repeat_limit=?,repeat_pin=?,"
+        "repeat_anchor=CASE WHEN ? OR repeat=0 OR repeat_index=1 THEN ? ELSE repeat_anchor END,"
+        "repeat_index=CASE WHEN ? THEN 1 ELSE repeat_index END WHERE id=? AND deleted=0";
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto original = rows("SELECT title,goal FROM tasks WHERE id=? AND deleted=0", {id}).value(0).toMap();
+    if (original.isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    QVariantMap details;
+    if (title != original.value("title").toString())
+        details.insert("title", title);
+    if (goal != original.value("goal").toInt())
+        details.insert("goal", goal);
+    if ((!details.isEmpty() && !replaceFuture && !prepareTaskDetailEdit(id, detailScope)) || !write(update, values))
+        return finish(false);
+    if (replaceFuture &&
+            (!write("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
+                    "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+                    "UPDATE tasks SET repeat=0,deleted=CASE WHEN done=0 AND "
+                    "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END "
+                    "WHERE id IN(SELECT id FROM successors)", {id}) ||
+             !write("UPDATE tasks SET previous=NULL WHERE previous=?", {id})))
+        return finish(false);
+    const bool saved = finish(details.isEmpty() || writeTaskDetails(scopedTasks(id, detailScope), details));
+    if (saved && repeat)
+        scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
+    return saved;
+}
+
+bool Planner::setDone(int id, bool done)
+{
+    return write("BEGIN IMMEDIATE") && finish(updateDone(id, done));
+}
+
+bool Planner::updateDone(int id, bool done, bool rehome)
+{
+    const auto task = rows("SELECT id,repeat,done,day,repeat_unit,repeat_until,repeat_limit,"
+                           "repeat_index,repeat_anchor FROM tasks WHERE id=? AND deleted=0", {id})
+                          .value(0).toMap();
+    if (task.isEmpty())
+        return fail(tr("This task is unavailable."));
+    if (task.value("done").toBool() == done)
+        return true;
+    if (done && active().value("task").toInt() == id && !closeFocus())
+        return false;
+    const int index = task.value("repeat_index").toInt() + 1;
+    const auto next = occurrenceDate(task, index);
+    if (done && task.value("repeat").toInt() && next >= currentDay &&
+        occurrenceAllowed(task, next, index) && !appendOccurrence(task, next, index))
+        return false;
+    const QString today = currentDay.toString(Qt::ISODate);
+    const QString day = task.value("day").toString();
+    const bool moveToToday = rehome && !day.isEmpty() && day != today && (done || day < today);
+    const QVariant completedAt = done ? QVariant(QDateTime::currentSecsSinceEpoch()) : QVariant();
+    if (moveToToday)
+        return write("UPDATE tasks SET done=?,completed_at=?,day=?,rank=(SELECT COALESCE(MAX(rank),0)+1 FROM tasks "
+                     "WHERE day=? AND deleted=0) WHERE id=?", {done, completedAt, today, today, id});
+    return write("UPDATE tasks SET done=?,completed_at=? WHERE id=?", {done, completedAt, id});
+}
+
+bool Planner::appendOccurrence(const QVariantMap &source, const QDate &date, int index)
+{
+    return write("INSERT INTO tasks(title,notes,goal,day,clock,estimate,priority,repeat,previous,"
+                 "repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_index,repeat_anchor) "
+                 "SELECT title,notes,goal,?,clock,estimate,priority,repeat,id,repeat_unit,repeat_until,"
+                 "repeat_limit,repeat_pin,?,repeat_anchor FROM tasks WHERE id=? "
+                 "ON CONFLICT(previous) DO NOTHING",
+                 {date.toString(Qt::ISODate), index, source.value("id")});
+}
+
+bool Planner::scheduleRepeats(const QString &through)
+{
+    const auto end = qMin(QDate::fromString(through, Qt::ISODate), currentDay.addDays(366));
+    if (!end.isValid() || end < currentDay)
+        return true;
+    auto tails = rows("SELECT t.* FROM tasks t WHERE t.repeat>0 AND NOT EXISTS "
+                      "(SELECT 1 FROM tasks future WHERE future.previous=t.id)");
+    bool writing = false;
+    for (auto item : tails) {
+        auto tail = item.toMap();
+        auto [next, index] = nextOccurrence(tail, currentDay);
+        while (occurrenceAllowed(tail, next, index) && next <= end) {
+            if (!writing) {
+                if (!write("BEGIN IMMEDIATE"))
+                    return false;
+                writing = true;
+            }
+            if (!appendOccurrence(tail, next, index))
+                return finish(false);
+            tail["id"] = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id");
+            next = occurrenceDate(tail, ++index);
+        }
+    }
+    return !writing || finish(true);
+}
+
+bool Planner::removeTask(int id, int scope)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto affected = scopedTasks(id, scope);
+    if (affected.isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    const auto activeId = active().value("task").toInt();
+    QVariantList removedSessions;
+    for (const auto &item : affected) {
+        const int taskId = item.toMap().value("id").toInt();
+        if (taskId == activeId && !closeFocus())
+            return finish(false);
+        if (!scope)
+            removedSessions = rows("SELECT task,goal,started,ended FROM sessions WHERE task=?", {id});
+        if (!write(scope ? "UPDATE tasks SET deleted=1,repeat=0 WHERE id=?"
+                         : "UPDATE tasks SET deleted=1 WHERE id=?", {taskId})
+                || !write("DELETE FROM sessions WHERE task=?", {taskId}))
+            return finish(false);
+    }
+    const bool deleted = finish(true);
+    if (deleted && !scope)
+        pushUndo(tr("Task deleted"), [this, id, removedSessions] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            if (!write("UPDATE tasks SET deleted=0 WHERE id=?", {id}))
+                return finish(false);
+            for (const auto &item : removedSessions) {
+                const auto s = item.toMap();
+                if (!write("INSERT INTO sessions(task,goal,started,ended) VALUES(?,?,?,?)",
+                           {s.value("task"), s.value("goal"), s.value("started"), s.value("ended")}))
+                    return finish(false);
+            }
+            return finish(true);
+        });
+    return deleted;
+}
+
+int Planner::seriesRoot(int id) const
+{
+    return rows("WITH RECURSIVE parents(id,previous) AS (SELECT id,previous FROM tasks WHERE id=? "
+                "UNION ALL SELECT t.id,t.previous FROM tasks t JOIN parents p ON t.id=p.previous) "
+                "SELECT id FROM parents WHERE previous IS NULL", {id}).value(0).toMap().value("id").toInt();
+}
+
+QVariantList Planner::scopedTasks(int id, int scope) const
+{
+    if (scope == 0)
+        return rows("SELECT id FROM tasks WHERE id=? AND deleted=0", {id});
+    if (scope < 1 || scope > 2)
+        return {};
+    const int first = scope == 2 ? seriesRoot(id) : id;
+    return rows("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
+                "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+                "SELECT id FROM tasks WHERE id IN(SELECT id FROM successors) AND deleted=0", {first});
+}
+
+QVariantMap Planner::seriesTail(int id) const
+{
+    return rows("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
+                "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+                "SELECT t.* FROM tasks t WHERE t.id IN(SELECT id FROM successors) "
+                "AND NOT EXISTS(SELECT 1 FROM tasks later WHERE later.previous=t.id)", {id}).value(0).toMap();
+}
+
+QVariantMap Planner::taskEditScopes(int id) const
+{
+    const auto future = scopedTasks(id, 1).size();
+    const auto all = scopedTasks(id, 2).size();
+    const auto tail = seriesTail(id);
+    const auto [date, index] = nextOccurrence(tail, currentDay);
+    const bool scheduled = tail.value("repeat").toInt() > 0 && occurrenceAllowed(tail, date, index);
+    return {{"future", future > 1 || scheduled}, {"all", all > 1 || scheduled}};
+}
+
+bool Planner::prepareTaskDetailEdit(int id, int scope)
+{
+    const auto tail = seriesTail(id);
+    // Materialize an occurrence when editing the row the scheduler would copy, or a deleted template.
+    if (tail.value("repeat").toInt() <= 0 ||
+        (scope ? !tail.value("deleted").toBool() : tail.value("id").toInt() != id))
+        return true;
+    const auto [date, index] = nextOccurrence(tail, currentDay);
+    return !occurrenceAllowed(tail, date, index) || appendOccurrence(tail, date, index);
+}
+
+bool Planner::stopRepeating(int id)
+{
+    return change("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
+                  "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+                  "UPDATE tasks SET repeat=0,deleted=CASE WHEN id<>? AND done=0 AND "
+                  "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END "
+                  "WHERE id IN(SELECT id FROM successors)", {id, id});
+}
+
+bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
+{
+    if (QDate::fromString(day, Qt::ISODate).toString(Qt::ISODate) != day || day.isEmpty())
+        return fail(tr("Choose a valid date."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto original = rows("SELECT day,rank,done,completed_at FROM tasks WHERE id=?", {id}).value(0).toMap();
+    auto ordered = rows("SELECT id,rank FROM tasks WHERE day=? AND deleted=0 AND id<>? "
+                        "ORDER BY done, repeat_pin, rank, clock IS NULL, clock, priority DESC, id",
+                        {day, id});
+    int position = ordered.size();
+    for (int index = 0; index < ordered.size(); ++index)
+        if (ordered[index].toMap().value("id").toInt() == anchor) {
+            position = index + (after ? 1 : 0);
+            break;
+        }
+    ordered.insert(position, QVariantMap{{"id", id}});
+    for (int index = 0; index < ordered.size(); ++index)
+        if (!write("UPDATE tasks SET day=?,rank=? WHERE id=?",
+                   {day, index, ordered[index].toMap().value("id")}))
+            return finish(false);
+    const QString today = currentDay.toString(Qt::ISODate);
+    if (day < today && !updateDone(id, true, false))
+        return finish(false);
+    if (day > today && !updateDone(id, false, false))
+        return finish(false);
+    const bool moved = finish(true);
+    if (moved && !original.isEmpty())
+        pushUndo(tr("Moved to %1").arg(QLocale().toString(QDate::fromString(day, Qt::ISODate), tr("MMM d"))),
+                 [this, id, day, original, ordered] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            for (int index = 0; index < ordered.size(); ++index) {
+                const auto peer = ordered[index].toMap();
+                if (peer.value("id").toInt() == id || peer.value("rank").toInt() == index)
+                    continue;
+                if (!write("UPDATE tasks SET rank=? WHERE id=? AND day=? AND rank=? AND deleted=0",
+                           {peer.value("rank"), peer.value("id"), day, index}))
+                    return finish(false);
+            }
+            return finish(write("UPDATE tasks SET day=?,rank=?,done=?,completed_at=? WHERE id=?",
+                                {original.value("day"), original.value("rank"), original.value("done"),
+                                 original.value("completed_at"), id}));
+        });
+    return moved;
+}
+
+bool Planner::writeTaskDetails(const QVariantList &tasks, const QVariantMap &details)
+{
+    const bool rename = details.contains("title");
+    const bool reassign = details.contains("goal");
+    const auto title = details.value("title").toString().trimmed();
+    const int goal = details.value("goal").toInt();
+    const QVariant assignedGoal = goal > 0 ? QVariant(goal) : QVariant();
+    for (const auto &task : tasks) {
+        const auto id = task.toMap().value("id");
+        if (rename && !write("UPDATE tasks SET title=? WHERE id=?", {title, id}))
+            return false;
+        if (reassign &&
+            (!write("UPDATE tasks SET goal=? WHERE id=?", {assignedGoal, id}) ||
+             !write("UPDATE sessions SET goal=? WHERE task=?", {assignedGoal, id})))
+            return false;
+    }
+    return true;
+}
+
+bool Planner::updateTaskDetails(int id, const QVariantMap &details, int scope)
+{
+    if (details.contains("title") && details.value("title").toString().trimmed().isEmpty())
+        return fail(tr("Enter a task title."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto tasks = scopedTasks(id, scope);
+    if (tasks.isEmpty() || scopedTasks(id, 0).isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    if (!prepareTaskDetailEdit(id, scope))
+        return finish(false);
+    return finish(writeTaskDetails(scope ? scopedTasks(id, scope) : tasks, details));
+}
+
+bool Planner::setRepeatPin(int id, int pin)
+{
+    if (pin < -1 || pin > 1)
+        return fail(tr("Choose a valid repeat schedule."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto rule = rows("SELECT repeat_pin FROM tasks WHERE id=? AND repeat>0", {id}).value(0).toMap();
+    if (rule.isEmpty())
+        return finish(fail(tr("This recurring task is unavailable.")));
+    const auto tail = seriesTail(id);
+    const auto tailId = tail.value("id");
+    const auto series = "WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
+                        "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) ";
+    const auto affected = rows(QString(series) + "SELECT id,repeat_pin FROM tasks "
+                               "WHERE id IN(SELECT id FROM successors) AND repeat>0 AND (id IN (?,?) OR done=0)",
+                               {id, id, tailId});
+    for (const auto &entry : affected)
+        if (!write("UPDATE tasks SET repeat_pin=? WHERE id=?", {pin, entry.toMap().value("id")}))
+            return finish(false);
+    if (!finish(true))
+        return false;
+    pushUndo(tr("Repeat pin changed"), [this, tailId, pin, affected, previous = tail.value("repeat_pin")] {
+        if (!write("BEGIN IMMEDIATE"))
+            return false;
+        for (const auto &entry : affected) {
+            const auto row = entry.toMap();
+            if (!write("UPDATE tasks SET repeat_pin=? WHERE id=? AND repeat_pin=?",
+                       {row.value("repeat_pin"), row.value("id"), pin}))
+                return finish(false);
+        }
+        return finish(write("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
+                            "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+                            "UPDATE tasks SET repeat_pin=? WHERE id IN(SELECT id FROM successors) "
+                            "AND repeat_pin=?", {tailId, previous, pin}));
+    });
+    return true;
+}
+
+bool Planner::applyOrderScope(int id, int scope, bool unpin)
+{
+    const auto self = rows("SELECT day,repeat_pin FROM tasks WHERE id=? AND deleted=0", {id}).value(0).toMap();
+    if (self.isEmpty())
+        return false;
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    if (unpin && !write("UPDATE tasks SET repeat_pin=0 WHERE id=?", {id}))
+        return finish(false);
+    if (scope > 0) {
+        const auto day = self.value("day").toString();
+        const auto peers = rows("SELECT id FROM tasks WHERE day=? AND deleted=0 ORDER BY done, repeat_pin, rank, id", {day});
+        int index = 0;
+        for (int i = 0; i < peers.size(); ++i)
+            if (peers[i].toMap().value("id").toInt() == id)
+                index = i;
+        const int root = scope == 2 ? seriesRoot(id) : id;
+        const auto members = rows("WITH RECURSIVE s(id) AS (SELECT id FROM tasks WHERE id=? "
+                                  "UNION ALL SELECT t.id FROM tasks t JOIN s ON t.previous=s.id) "
+                                  "SELECT t.id,t.day FROM tasks t WHERE t.id IN (SELECT id FROM s) "
+                                  "AND t.id<>? AND t.deleted=0 AND t.done=0 AND t.day>=?", {root, id, day});
+        for (const auto &entry : members) {
+            const auto member = entry.toMap();
+            if (unpin && !write("UPDATE tasks SET repeat_pin=0 WHERE id=?", {member.value("id")}))
+                return finish(false);
+            auto ordered = rows("SELECT id FROM tasks WHERE day=? AND deleted=0 AND id<>? "
+                                "ORDER BY done, repeat_pin, rank, id", {member.value("day"), member.value("id")});
+            ordered.insert(qMin<int>(index, ordered.size()), QVariantMap{{"id", member.value("id")}});
+            for (int i = 0; i < ordered.size(); ++i)
+                if (!write("UPDATE tasks SET rank=? WHERE id=?", {i, ordered[i].toMap().value("id")}))
+                    return finish(false);
+        }
+    }
+    return finish(true);
+}
+
+bool Planner::moveGoal(int id, int before)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    auto ordered = rows("SELECT id FROM goals WHERE archived=0 AND id<>? ORDER BY rank,id", {id});
+    int position = ordered.size();
+    for (int index = 0; index < ordered.size(); ++index)
+        if (ordered[index].toMap().value("id").toInt() == before) {
+            position = index;
+            break;
+        }
+    ordered.insert(position, QVariantMap{{"id", id}});
+    for (int index = 0; index < ordered.size(); ++index)
+        if (!write("UPDATE goals SET rank=? WHERE id=?", {index + 1, ordered[index].toMap().value("id")}))
+            return finish(false);
+    return finish(true);
+}
+
+bool Planner::saveGoal(int id, const QString &title, const QString &notes, const QString &color,
+                       const QString &icon)
+{
+    if (title.trimmed().isEmpty())
+        return fail(tr("Enter a goal name."));
+    if (!QColor::isValidColorName(color))
+        return fail(tr("Choose a valid goal color."));
+    if (id <= 0)
+        return change("INSERT INTO goals (title,notes,color,icon) VALUES (?,?,?,?)", {title.trimmed(), notes, color, icon});
+    return change("UPDATE goals SET title=?, notes=?, color=?, icon=? WHERE id=?", {title.trimmed(), notes, color, icon, id});
+}
+
+QVariantMap Planner::colorTags() const
+{
+    QVariantMap tags;
+    for (const auto &row : rows("SELECT color,name FROM color_tags"))
+        tags.insert(row.toMap().value("color").toString().toLower(), row.toMap().value("name"));
+    return tags;
+}
+
+bool Planner::setColorTag(const QString &color, const QString &name)
+{
+    const QString key = color.toLower();
+    const QString clean = name.trimmed();
+    if (!QColor::isValidColorName(key))
+        return fail(tr("Choose a valid goal color."));
+    if (clean.isEmpty())
+        return change("DELETE FROM color_tags WHERE color=?", {key});
+    if (clean.size() > 40 || clean.contains('\n'))
+        return fail(tr("Use a name with 1–40 characters and no line breaks."));
+    return change("INSERT INTO color_tags (color,name) VALUES (?,?) ON CONFLICT(color) DO UPDATE SET name=excluded.name", {key, clean});
+}
+
+bool Planner::archiveGoal(int id, bool archived)
+{
+    if (!change("UPDATE goals SET archived=? WHERE id=?", {archived, id}))
+        return false;
+    if (archived)
+        pushUndo(tr("Goal completed"), [this, id] {
+            return change("UPDATE goals SET archived=0 WHERE id=?", {id});
+        });
+    return true;
+}
+
+bool Planner::removeGoal(int id, int destination, bool updatePastWeeks)
+{
+    if (destination == id)
+        return fail(tr("Choose another goal."));
+    if (destination > 0 && rows("SELECT id FROM goals WHERE id=? AND archived=0", {destination}).isEmpty())
+        return fail(tr("That destination is no longer active. Choose another goal or leave tasks unassigned."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto weekStartDay = currentDay.addDays(1 - currentDay.dayOfWeek());
+    const auto weekStartSecs = weekStartDay.startOfDay(displayZone).toSecsSinceEpoch();
+    const QVariant target = destination > 0 ? QVariant(destination) : QVariant();
+    return finish(write("UPDATE tasks SET goal=? WHERE goal=?", {target, id}) &&
+                  write("UPDATE sessions SET goal=? WHERE goal=? AND (? OR started >= ?)",
+                        {target, id, updatePastWeeks, weekStartSecs}) &&
+                  write("UPDATE sessions SET goal=NULL WHERE goal=?", {id}) &&
+                  write("DELETE FROM goals WHERE id=?", {id}));
+}
+
+int Planner::pastWeekSeconds(int id) const
+{
+    const auto weekStartDay = currentDay.addDays(1 - currentDay.dayOfWeek());
+    const auto weekStartSecs = weekStartDay.startOfDay(displayZone).toSecsSinceEpoch();
+    return rows("SELECT COALESCE(SUM(MIN(COALESCE(ended, ?), ?) - started), 0) AS seconds FROM sessions "
+                "WHERE goal=? AND started < ?",
+                {QDateTime::currentSecsSinceEpoch(), weekStartSecs, id, weekStartSecs})
+        .value(0).toMap().value("seconds").toInt();
+}
+
+QString Planner::noteHtml(const QString &notes) const
+{
+    if (notes.startsWith("<!DOCTYPE HTML") || notes.startsWith("<html"))
+        return notes;
+    return notes.toHtmlEscaped().replace('\n', "<br>");
+}
+
+QString Planner::lastIconGrapheme(const QString &input) const
+{
+    const auto text = input.trimmed();
+    QTextBoundaryFinder boundary(QTextBoundaryFinder::Grapheme, text);
+    boundary.toEnd();
+    return text.mid(qMax(0, boundary.toPreviousBoundary()));
+}
+
+void Planner::formatNote(QObject *document, int start, int end, const QString &style)
+{
+    auto *quick = qobject_cast<QQuickTextDocument *>(document);
+    if (!quick || !quick->textDocument())
+        return;
+    auto *doc = quick->textDocument();
+    QTextCursor cursor(doc);
+    cursor.setPosition(qBound(0, start, doc->characterCount() - 1));
+    cursor.setPosition(qBound(0, end, doc->characterCount() - 1), QTextCursor::KeepAnchor);
+    if (style == "divider") {
+        cursor.setPosition(qBound(0, end, doc->characterCount() - 1));
+        cursor.insertHtml(QStringLiteral("<hr/>"));
+        return;
+    }
+    if (style == "checklist") {
+        const int first = doc->findBlock(cursor.selectionStart()).blockNumber();
+        const int last = doc->findBlock(cursor.selectionEnd()).blockNumber();
+        cursor.beginEditBlock();
+        for (int number = first; number <= last; ++number) {
+            const auto block = doc->findBlockByNumber(number);
+            const auto text = block.text();
+            if (text.startsWith(QChar(0x2610)) || text.startsWith(QChar(0x2611)))
+                continue;
+            QTextCursor line(block);
+            line.insertText(QString(QChar(0x2610)) + QLatin1Char(' '));
+        }
+        cursor.endEditBlock();
+        return;
+    }
+    if (style.startsWith("link:")) {
+        if (!cursor.hasSelection())
+            cursor.select(QTextCursor::WordUnderCursor);
+        QTextCharFormat anchor;
+        anchor.setAnchor(true);
+        anchor.setAnchorHref(style.mid(5));
+        anchor.setFontUnderline(true);
+        anchor.setForeground(QColor("#7ea6f0"));
+        cursor.mergeCharFormat(anchor);
+        return;
+    }
+    if (style == "bullets" || style == "numbers") {
+        QTextListFormat list;
+        list.setStyle(style == "bullets" ? QTextListFormat::ListDisc : QTextListFormat::ListDecimal);
+        cursor.createList(list);
+        return;
+    }
+    if (!cursor.hasSelection())
+        cursor.select(QTextCursor::WordUnderCursor);
+    const auto current = cursor.charFormat();
+    QTextCharFormat format;
+    if (style == "bold")
+        format.setFontWeight(current.fontWeight() == QFont::Bold ? QFont::Normal : QFont::Bold);
+    else if (style == "italic")
+        format.setFontItalic(!current.fontItalic());
+    else if (style == "strike")
+        format.setFontStrikeOut(!current.fontStrikeOut());
+    else if (style == "mono")
+        format.setFontFamilies({"monospace"});
+    else
+        return;
+    cursor.mergeCharFormat(format);
+}
+
+void Planner::toggleCheck(QObject *document, int position)
+{
+    auto *quick = qobject_cast<QQuickTextDocument *>(document);
+    if (!quick || !quick->textDocument())
+        return;
+    auto *doc = quick->textDocument();
+    const auto block = doc->findBlock(qBound(0, position, doc->characterCount() - 1));
+    const auto text = block.text();
+    if (position > block.position() + 1 || (!text.startsWith(QChar(0x2610)) && !text.startsWith(QChar(0x2611))))
+        return;
+    QTextCursor cursor(block);
+    cursor.setPosition(block.position() + 1, QTextCursor::KeepAnchor);
+    cursor.insertText(QString(text.startsWith(QChar(0x2610)) ? QChar(0x2611) : QChar(0x2610)));
+}
+
+bool Planner::closeFocus()
+{
+    return write("UPDATE sessions SET ended=MAX(started,?) WHERE ended IS NULL",
+                 {QDateTime::currentSecsSinceEpoch()});
+}
+
+bool Planner::startFocus(int id)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    if (rows("SELECT id FROM tasks WHERE id=? AND done=0 AND deleted=0", {id}).isEmpty())
+        return finish(fail(tr("Choose an open task to focus on.")));
+    const auto current = active();
+    if (current.value("task").toInt() == id)
+        return finish(true);
+    return finish(closeFocus() &&
+                  write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END "
+                        "WHERE id=?", {today(), today(), id}) &&
+                  write("INSERT INTO sessions (task,goal,started) SELECT id,goal,? FROM tasks WHERE id=?",
+                        {QDateTime::currentSecsSinceEpoch(), id}) &&
+                  write("INSERT INTO focus_state VALUES (1,?) "
+                        "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}));
+}
+
+bool Planner::stopFocus(bool complete)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const int id = active().value("task").toInt();
+    return finish(id && complete ? updateDone(id, true) : closeFocus());
+}
+
+bool Planner::stopCurrentFocus(int sessionId)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto current = active();
+    if (!sessionId || current.value("sessionId").toInt() != sessionId)
+        return finish(fail(tr("The timer changed. Check the current timer and try again.")));
+    return finish(closeFocus());
+}
+
+bool Planner::saveTime(int id, int taskId, const QString &newTitle, const QString &day,
+                       const QString &start, int minutes, int goal, bool preserveTime, int goalScope)
+{
+    const auto date = QDate::fromString(day, Qt::ISODate);
+    const auto time = QTime::fromString(start, "HH:mm");
+    if (!date.isValid() || date > currentDay || !time.isValid() ||
+        (!preserveTime && (minutes < 1 || minutes > 1440)))
+        return fail(tr("Enter a date through today, a start time in HH:MM and 1–1440 minutes."));
+    const QDateTime started(date, time, displayZone);
+    if (!preserveTime && (!started.isValid() || started.time() != time))
+        return fail(tr("That time does not exist on the selected date."));
+    if (taskId <= 0 && newTitle.trimmed().isEmpty())
+        return fail(tr("Choose a task or enter a title for a new one."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto previous = rows("SELECT task,goal,started,ended FROM sessions WHERE id=? "
+                               "AND ended IS NOT NULL", {id}).value(0).toMap();
+    if ((id > 0 || preserveTime) && previous.isEmpty())
+        return finish(fail(tr("This time entry is unavailable.")));
+    if (taskId <= 0) {
+        if (!write("INSERT INTO tasks(title,notes,day,goal,estimate,priority,repeat,done) "
+                   "VALUES (?,'',?,?,0,0,0,1)", {newTitle.trimmed(), day, goal > 0 ? QVariant(goal) : QVariant()}))
+            return finish(false);
+        taskId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
+    }
+    const auto task = rows("SELECT goal, deleted FROM tasks WHERE id=?", {taskId}).value(0).toMap();
+    const bool sameTask = !previous.isEmpty() && taskId == previous.value("task").toInt();
+    if (task.isEmpty() || (task.value("deleted").toBool() && !sameTask))
+        return finish(fail(tr("This task is unavailable.")));
+    const qint64 from = preserveTime ? previous.value("started").toLongLong() : started.toSecsSinceEpoch();
+    const qint64 ended = preserveTime ? previous.value("ended").toLongLong() : from + minutes * 60;
+    if (ended > QDateTime::currentSecsSinceEpoch())
+        return finish(fail(tr("A time entry cannot end in the future.")));
+    const QVariant assignedGoal = goal < 0 ? task.value("goal") : goal ? QVariant(goal) : QVariant();
+    if (goal >= 0 && assignedGoal != task.value("goal")) {
+        if (goalScope < 0 || goalScope > 2)
+            return finish(fail(tr("Choose which occurrences to update.")));
+        const bool deleted = task.value("deleted").toBool();
+        if (!deleted && !prepareTaskDetailEdit(taskId, goalScope))
+            return finish(false);
+        const auto targets = deleted ? QVariantList{QVariantMap{{"id", taskId}}} : scopedTasks(taskId, goalScope);
+        if (!writeTaskDetails(targets, {{"goal", goal}}))
+            return finish(false);
+    }
+    if (id > 0)
+        return finish(write("UPDATE sessions SET task=?,goal=?,started=?,ended=? WHERE id=?",
+                            {taskId, assignedGoal, from, ended, id}));
+    return finish(write("INSERT INTO sessions(task,goal,started,ended) VALUES(?,?,?,?)",
+                         {taskId, assignedGoal, from, ended}));
+}
+
+bool Planner::removeTime(int id)
+{
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto entry = rows("SELECT task,goal,started,ended FROM sessions WHERE id=? "
+                            "AND ended IS NOT NULL", {id}).value(0).toMap();
+    if (entry.isEmpty())
+        return finish(fail(tr("This time entry is unavailable.")));
+    if (!finish(write("DELETE FROM sessions WHERE id=?", {id})))
+        return false;
+    if (deletedLogs.size() >= 20)
+        deletedLogs.removeFirst();
+    deletedLogs.append(entry);
+    pushUndo(tr("Log deleted"), [this] { return undoLogDeletion(); });
+    emit logDeleted();
+    return true;
+}
+
+void Planner::pushUndo(const QString &label, std::function<bool()> run)
+{
+    if (undoStack.size() >= 20)
+        undoStack.removeFirst();
+    undoStack.append({label, std::move(run)});
+    emit undoLogChanged();
+    emit undoPushed();
+}
+
+bool Planner::undo()
+{
+    if (undoStack.isEmpty())
+        return false;
+    const auto entry = undoStack.takeLast();
+    const bool restored = entry.second();
+    if (!restored)
+        undoStack.append(entry);
+    emit undoLogChanged();
+    return restored;
+}
+
+bool Planner::undoLogDeletion()
+{
+    if (deletedLogs.isEmpty())
+        return false;
+    const auto entry = deletedLogs.last();
+    if (!change("INSERT INTO sessions(task,goal,started,ended) "
+                "VALUES (?,(SELECT id FROM goals WHERE id=?),?,?)",
+                {entry.value("task"), entry.value("goal"), entry.value("started"), entry.value("ended")}))
+        return false;
+    deletedLogs.removeLast();
+    emit undoLogChanged();
+    return true;
+}

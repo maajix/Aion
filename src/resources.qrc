@@ -1,0 +1,31 @@
+<RCC>
+  <qresource prefix="/">
+    <file>Main.qml</file>
+    <file>FocusTimer.qml</file>
+    <file>StartupError.qml</file>
+    <file alias="aion.png">../pkgbuild/aion.png</file>
+    <file>aion-mark.png</file>
+    <file>GoalToken.js</file>
+    <file>de.json</file>
+    <file>DateField.qml</file>
+    <file>LineIcon.qml</file>
+    <file>IconPaths.js</file>
+    <file>PlannerButton.qml</file>
+    <file>GoalSelect.qml</file>
+    <file>IntervalStepper.qml</file>
+    <file>GoalField.qml</file>
+    <file>fonts/InterVariable.ttf</file>
+    <file>PlannerDialog.qml</file>
+    <file>TaskEditor.qml</file>
+    <file>TaskCard.qml</file>
+    <file>WeekBoard.qml</file>
+    <file>QuickCapture.qml</file>
+    <file>GoalOverview.qml</file>
+    <file>GoalEditor.qml</file>
+    <file>RichNotes.qml</file>
+    <file>PreferencesView.qml</file>
+    <file>AgendaTimeline.qml</file>
+    <file>TimeEditor.qml</file>
+    <file>WeeklyReview.qml</file>
+  </qresource>
+</RCC>

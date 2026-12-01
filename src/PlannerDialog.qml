@@ -1,0 +1,44 @@
+import QtQuick
+import QtQuick.Controls
+
+Dialog {
+    id: dialog
+    modal: true
+    padding: 20
+
+    background: Rectangle {
+        color: dialog.palette.window.hslLightness < 0.5 ? dialog.palette.alternateBase : "#ffffff"
+        border.color: dialog.palette.window.hslLightness < 0.5 ? dialog.palette.mid : "#14000000"
+        radius: 12
+    }
+
+    readonly property bool animate: !(Overlay.overlay && Overlay.overlay.Window.window
+        && Overlay.overlay.Window.window.reduceMotion)
+
+    Overlay.modal: Rectangle {
+        color: "#a0000000"
+        Behavior on opacity { enabled: dialog.animate; NumberAnimation { duration: 140 } }
+    }
+
+    enter: Transition {
+        enabled: dialog.animate
+        ParallelAnimation {
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 170; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0, 0, 1, 1, 1] }
+            NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: 170; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0, 0, 1, 1, 1] }
+        }
+    }
+    exit: Transition {
+        enabled: dialog.animate
+        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 }
+    }
+
+    header: Label {
+        text: dialog.title
+        color: dialog.palette.windowText
+        font.pixelSize: 23
+        font.weight: Font.DemiBold
+        padding: 20
+        bottomPadding: 5
+        wrapMode: Text.WordWrap
+    }
+}
