@@ -41,11 +41,18 @@ Group related tasks under color-coded **Goals**, each with its own notes and tim
 
 ## Install
 
-**Arch Linux and Omarchy** · From a checkout of this repository, build and install the desktop package, then start Aion from your app launcher or run `aion`.
+**Arch Linux and Omarchy (x86-64)** · [Download the ready-to-install package](https://github.com/maajix/Aion/releases/latest/download/aion-x86_64.pkg.tar.zst). In your download folder, run:
 
 ```sh
-./bin/install
+sudo pacman -U ./aion-x86_64.pkg.tar.zst
 ```
+
+Open **Aion** from your app launcher or run `aion`. To upgrade, download the latest package and run the same command.
+
+<details>
+<summary>Build from source</summary>
+
+On Arch Linux or Omarchy, run `./bin/install` from a checkout to build and install the desktop package.
 
 **Other Linux distributions** · Install a C++17 compiler, Make, qmake6, Qt 6.8 or newer with Qt Quick and Qt Widgets, and Qt’s SQLite driver. Then run:
 
@@ -53,6 +60,8 @@ Group related tasks under color-coded **Goals**, each with its own notes and tim
 ./bin/build
 ./build/aion
 ```
+
+</details>
 
 <details>
 <summary>Pin the floating timer on Omarchy</summary>
