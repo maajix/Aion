@@ -114,7 +114,9 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Updates
 
-Aion checks GitHub Releases when it starts. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. The check sends no planner data.
+Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. The check sends no planner data.
+
+Choose **Skip this version** in Settings to hide the update notice until a newer release appears. Releases whose title contains "security" cannot be skipped and show a **Security update** notice.
 
 Switching from Experimental to Stable keeps the current build installed. Aion offers a stable update when a newer stable release is available.
 
@@ -122,7 +124,9 @@ On Arch or Omarchy, choose **Install update**, authorize the installation in the
 
 To enable direct installation for an Arch release, attach the package and its detached signature with matching names, for example `aion-x86_64.pkg.tar.zst` and `aion-x86_64.pkg.tar.zst.sig`. Pacman verifies the signature against the system keyring.
 
-Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Set `VERSION` to the tag without the leading `v` before building. Use an Arch prerelease version such as `0.1.3rc1` in the PKGBUILD so pacman can upgrade it to `0.1.3`.
+Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Run `bin/release X.Y.Z` or `bin/release X.Y.Z-experimental.N` to set `VERSION` and the PKGBUILD version together (prereleases become `rcN` so pacman can upgrade them) and create the tag.
+
+Stable releases carry fixes only; new features go through `experimental` first. A tag is what triggers the update notice, so fixes that users would not notice (docs, internal cleanup, polish) get no tag and are bundled into the next release. Give a security fix a release title containing "security".
 
 ## License
 
