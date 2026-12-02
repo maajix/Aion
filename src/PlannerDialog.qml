@@ -23,13 +23,13 @@ Dialog {
     enter: Transition {
         enabled: dialog.animate
         ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 170; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0, 0, 1, 1, 1] }
-            NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: 170; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.2, 0, 0, 1, 1, 1] }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
         }
     }
     exit: Transition {
         enabled: dialog.animate
-        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100 }
+        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
     }
 
     header: Label {

@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 
 Button {
     id: control
@@ -12,6 +13,11 @@ Button {
     property string trailingIcon: ""
     property color ink: "#73737a"
     padding: 10
+    readonly property bool motion: !(Window.window && Window.window.reduceMotion)
+    scale: control.down && motion ? 0.97 : 1
+    Behavior on scale { enabled: control.motion; NumberAnimation { duration: 140; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+    Accessible.role: Accessible.Button
+    Accessible.name: control.text !== "" ? control.text : control.iconName
     topPadding: 5
     bottomPadding: 5
     spacing: 5
@@ -55,8 +61,8 @@ Button {
         }
     }
     background: Rectangle {
-        Behavior on color { ColorAnimation { duration: 130 } }
-        Behavior on border.color { ColorAnimation { duration: 130 } }
+        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Behavior on border.color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
         Rectangle {
             visible: control.visualFocus
             anchors.fill: parent
