@@ -454,7 +454,7 @@ Rectangle {
                             transformOrigin: Item.Top
                             scale: 1
                             Component.onCompleted: if (!timeline.shell.reduceMotion && !timeline.settled) blockIn.start()
-                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.6; to: 1; duration: 170; easing.type: Easing.OutCubic }
+                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: 170; easing.type: Easing.OutCubic }
                             color: timeline.shell.dark ? (entry.goal ? "#3c2829" : "#29292d") : Qt.alpha(entry.goalColor || "#948f8a", 0.22)
                             border.color: entry.goalColor || "#5a5a61"
                             Canvas {

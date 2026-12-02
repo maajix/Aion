@@ -78,7 +78,7 @@ ColumnLayout {
                     suffix: qsTr("/ %1h").arg(review.shell.weeklyTarget),
                     note: qsTr("%1% of target").arg(Math.round(review.goalSeconds / (review.shell.weeklyTarget * 36)))},
                 {label: qsTr("DAILY AVERAGE"), value: review.elapsedDays > 0 ? review.compactTime(review.goalSeconds / review.elapsedDays) : "—"},
-                {label: qsTr("GOAL WORK VS OTHER"), value: review.totalSeconds > 0 ? Math.round(review.share * 100) : "—", suffix: "%"}
+                {label: qsTr("GOAL WORK VS OTHER"), value: review.totalSeconds > 0 ? Math.round(review.share * 100) : "—", suffix: review.totalSeconds > 0 ? "%" : ""}
             ]
             delegate: ReviewPanel {
                 required property var modelData
@@ -197,6 +197,14 @@ ColumnLayout {
                     anchors.margins: 23
                     spacing: 10
                     SectionLabel { text: qsTr("HOURS BY GOAL") }
+                    Label {
+                        visible: review.goalSeconds <= 0
+                        Layout.fillWidth: true
+                        text: qsTr("No goal work logged this week.")
+                        wrapMode: Text.WordWrap
+                        color: review.shell.faint
+                        font.pixelSize: 12
+                    }
                     Repeater {
                         model: review.totals.filter(row => !!row.goal)
                         delegate: RowLayout {
