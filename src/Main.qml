@@ -864,7 +864,7 @@ ApplicationWindow {
                         }
 
                         PlannerButton {
-                            visible: window.page === "goals"
+                            visible: window.page === "goals" && (goalOverview.completed || goalOverview.activeCount > 0)
                             iconName: "plus"
                             ink: window.palette.highlightedText
                             font.pixelSize: 14
