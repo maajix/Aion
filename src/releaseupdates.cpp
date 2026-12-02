@@ -59,6 +59,7 @@ ReleaseUpdates::ReleaseUpdates(const QString &version)
         if (installed) {
             tag.clear();
             packageUrl.clear();
+            security = false;
         }
         state = installed ? "installed" : "install-incomplete";
         emit changed();
@@ -93,6 +94,16 @@ QString ReleaseUpdates::selectUpdate(const QJsonArray &releases, const QString &
         result = candidate;
     }
     return result;
+}
+
+bool ReleaseUpdates::isSecurityRelease(const QJsonArray &releases, const QString &tag)
+{
+    for (const auto &entry : releases) {
+        const auto release = entry.toObject();
+        if (release.value("tag_name").toString() == tag)
+            return release.value("name").toString().contains("security", Qt::CaseInsensitive);
+    }
+    return false;
 }
 
 QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag, const QString &architecture)
@@ -200,6 +211,7 @@ void ReleaseUpdates::check(bool experimental)
     }
     tag.clear();
     packageUrl.clear();
+    security = false;
     state = "checking";
     emit changed();
 
@@ -231,6 +243,7 @@ void ReleaseUpdates::check(bool experimental)
         if (valid) {
             const auto releases = experimental ? document.array() : QJsonArray{document.object()};
             tag = selectUpdate(releases, installedVersion, experimental);
+            security = isSecurityRelease(releases, tag);
             if (archInstallerAvailable)
                 packageUrl = signedPackageUrl(releases, tag, QSysInfo::buildCpuArchitecture());
         }

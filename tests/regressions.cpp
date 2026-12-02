@@ -141,6 +141,13 @@ void Regressions::updateChannels()
     QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", false), QString("v0.1.10"));
     QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", true), QString("v0.1.10"));
     QVERIFY(ReleaseUpdates::selectUpdate(promoted, "0.1.10", true).isEmpty());
+
+    const QJsonArray titled{
+        QJsonObject{{"tag_name", "v0.1.11"}, {"name", "v0.1.11 Security: fix path handling"}},
+        QJsonObject{{"tag_name", "v0.1.10"}, {"name", "v0.1.10"}}};
+    QVERIFY(ReleaseUpdates::isSecurityRelease(titled, "v0.1.11"));
+    QVERIFY(!ReleaseUpdates::isSecurityRelease(titled, "v0.1.10"));
+    QVERIFY(!ReleaseUpdates::isSecurityRelease(titled, "v9.9.9"));
 }
 
 void Regressions::updateChannelSetting()

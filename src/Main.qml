@@ -57,7 +57,8 @@ ApplicationWindow {
         navigate("goals")
     }
     readonly property bool headerScrolls: !["plan", "calendar", "focus"].includes(page)
-    readonly property bool updateAvailable: !!releaseUpdates?.availableTag
+    readonly property bool updateAvailable: !!releaseUpdates?.availableTag && (releaseUpdates.securityUpdate
+        || releaseUpdates.availableTag !== preferences.skippedUpdate)
     readonly property bool compactNavigation: width < (updateAvailable ? 900 : 768)
     readonly property bool compactSearch: width < (updateAvailable ? 1120 : 1024)
     readonly property bool stackedHome: width < 1024
@@ -132,6 +133,7 @@ ApplicationWindow {
         property string language: devicePreferences.value("language", "en")
         property bool addFirst: devicePreferences.value("addFirst", false)
         property bool experimentalUpdates: devicePreferences.value("experimentalUpdates", false)
+        property string skippedUpdate: devicePreferences.value("skippedUpdate", "")
         onLanguageChanged: { localizer.setLanguage(language); planner.refresh() }
         property int interfaceSize: devicePreferences.value("interfaceSize", 100)
         onDisplayZoneChanged: planner.setDisplayTimeZone(displayZone)
@@ -168,6 +170,12 @@ ApplicationWindow {
         planner.setDisplayTimeZone(preferences.displayZone)
         planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
         window.releaseUpdates?.check(preferences.experimentalUpdates)
+    }
+    Timer {
+        interval: 24 * 60 * 60 * 1000
+        repeat: true
+        running: !!window.releaseUpdates
+        onTriggered: window.releaseUpdates.check(preferences.experimentalUpdates)
     }
     Connections {
         target: planner
@@ -553,6 +561,7 @@ ApplicationWindow {
                 enabled: window.releaseUpdates?.status !== "installing"
                 text: !enabled ? qsTr("Installing update…")
                     : window.releaseUpdates?.status === "install-incomplete" ? qsTr("Retry update")
+                    : window.releaseUpdates?.securityUpdate ? qsTr("Security update")
                     : qsTr("Update available")
                 iconName: "arrow-down-to-line"
                 primary: true

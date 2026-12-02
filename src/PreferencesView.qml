@@ -218,6 +218,8 @@ GridLayout {
                 if (updates.status === "installing") return qsTr("Confirm the update in the terminal. Aion will reopen after installation.")
                 if (updates.status === "install-incomplete") return qsTr("The update wasn’t installed. You can try again.")
                 if (updates.status === "installed") return qsTr("Update installed. Aion will reopen when you finish your focus session or editing.")
+                if (updates.availableTag && updates.securityUpdate) return qsTr("%1 is a security update. Installing it is recommended.").arg(updates.availableTag)
+                if (updates.availableTag && updates.availableTag === preferences.settings.skippedUpdate) return qsTr("%1 is available and skipped.").arg(updates.availableTag)
                 if (updates.availableTag) return qsTr("%1 is available.").arg(updates.availableTag)
                 if (updates.status === "checking") return qsTr("Checking for updates…")
                 if (updates.status === "unavailable") return qsTr("GitHub releases are unavailable. Sign in on GitHub if this repository is private.")
@@ -225,7 +227,16 @@ GridLayout {
                 if (updates.status === "ready") return qsTr("You’re up to date.")
                 return ""
             }
-            PlannerButton {
+            RowLayout {
+              spacing: 8
+              PlannerButton {
+                readonly property var updates: preferences.shell.releaseUpdates
+                visible: !!updates?.availableTag && !updates.securityUpdate && updates.status !== "installed"
+                    && updates.status !== "installing" && updates.availableTag !== preferences.settings.skippedUpdate
+                text: qsTr("Skip this version")
+                onClicked: preferences.settings.save("skippedUpdate", updates.availableTag)
+              }
+              PlannerButton {
                 readonly property var updates: preferences.shell.releaseUpdates
                 visible: updates?.status !== "installed"
                 text: updates?.status === "installing" ? qsTr("Installing update…")
@@ -239,6 +250,7 @@ GridLayout {
                     else if (updates.status === "unavailable") Qt.openUrlExternally("https://github.com/maajix/Aion/releases")
                     else updates.check(preferences.settings.experimentalUpdates)
                 }
+              }
             }
         }
     }
