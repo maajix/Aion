@@ -198,6 +198,7 @@ GridLayout {
                     : qsTr("Stable channel active. Aion checks for stable releases.")
             Segmented {
                 radio: true
+                enabled: preferences.shell.releaseUpdates?.status !== "installing"
                 options: [qsTr("Stable"), qsTr("Experimental")]
                 current: preferences.settings.experimentalUpdates ? 1 : 0
                 onPicked: index => {
@@ -214,6 +215,8 @@ GridLayout {
             description: {
                 const updates = preferences.shell.releaseUpdates
                 if (!updates) return ""
+                if (updates.status === "installing") return qsTr("Confirm the update in the terminal. Aion will reopen after installation.")
+                if (updates.status === "install-incomplete") return qsTr("The update wasn’t installed. You can try again.")
                 if (updates.status === "installed") return qsTr("Update installed. Aion will reopen when you finish your focus session or editing.")
                 if (updates.availableTag) return qsTr("%1 is available.").arg(updates.availableTag)
                 if (updates.status === "checking") return qsTr("Checking for updates…")
@@ -225,11 +228,14 @@ GridLayout {
             PlannerButton {
                 readonly property var updates: preferences.shell.releaseUpdates
                 visible: updates?.status !== "installed"
-                text: updates?.availableTag ? (updates.canInstall ? qsTr("Install update") : qsTr("Download update"))
+                text: updates?.status === "installing" ? qsTr("Installing update…")
+                    : updates?.status === "install-incomplete" ? qsTr("Retry update")
+                    : updates?.availableTag ? (updates.canInstall ? qsTr("Install update") : qsTr("Download update"))
                     : updates?.status === "unavailable" ? qsTr("View releases") : qsTr("Check for updates")
-                enabled: !!updates && updates.status !== "checking"
+                enabled: !!updates && updates.status !== "checking" && updates.status !== "installing"
                 onClicked: {
-                    if (updates.availableTag) preferences.shell.openUpdate()
+                    if (updates.availableTag && updates.canInstall) preferences.shell.openUpdate()
+                    else if (updates.availableTag) Qt.openUrlExternally(updates.releaseUrl)
                     else if (updates.status === "unavailable") Qt.openUrlExternally("https://github.com/maajix/Aion/releases")
                     else updates.check(preferences.settings.experimentalUpdates)
                 }

@@ -221,6 +221,10 @@ void Regressions::updateChannelSetting()
     QDesktopServices::setUrlHandler("https", this, "captureUpdateUrl");
     const auto resetUrlHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("https"); });
     QVERIFY(QMetaObject::invokeMethod(notice, "clicked"));
+    QTRY_COMPARE(window->property("page").toString(), QString("settings"));
+    QVERIFY(openedUpdateUrl.isEmpty());
+    QTRY_VERIFY(radio("Download update"));
+    QVERIFY(QMetaObject::invokeMethod(radio("Download update"), "clicked"));
     QCOMPARE(openedUpdateUrl, releaseUrl);
 }
 

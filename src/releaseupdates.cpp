@@ -8,6 +8,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSysInfo>
+#include <QTimer>
 #include <QVersionNumber>
 #include <limits>
 #include <optional>
@@ -50,17 +51,16 @@ ReleaseUpdates::ReleaseUpdates(const QString &version)
           && requiresTrustedRemotePackages())
 {
     connect(&installWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &directory) {
-        if (!QFileInfo::exists(directory + "/installed"))
+        const bool installed = QFileInfo::exists(directory + "/installed");
+        if (!installed && !QFileInfo::exists(directory + "/incomplete"))
             return;
         installWatcher.removePath(directory);
-        if (pending) {
-            auto *reply = pending.data();
-            pending.clear();
-            reply->abort();
+        installResult.reset();
+        if (installed) {
+            tag.clear();
+            packageUrl.clear();
         }
-        tag.clear();
-        packageUrl.clear();
-        state = "installed";
+        state = installed ? "installed" : "install-incomplete";
         emit changed();
     });
 }
@@ -131,27 +131,67 @@ QUrl ReleaseUpdates::releaseUrl() const
 
 bool ReleaseUpdates::installUpdate()
 {
-    if (!canInstall() || !requiresTrustedRemotePackages())
+    if (state == "installing")
+        return true;
+    if (!canInstall())
         return false;
-    if (!installResult) {
-        auto result = std::make_unique<QTemporaryDir>();
-        if (!result->isValid() || !installWatcher.addPath(result->path()))
-            return false;
-        installResult = std::move(result);
+    const auto failToLaunch = [this] {
+        state = "install-incomplete";
+        emit changed();
+        return false;
+    };
+    if (!requiresTrustedRemotePackages())
+        return failToLaunch();
+    auto result = std::make_unique<QTemporaryDir>();
+    if (!result->isValid() || !installWatcher.addPath(result->path()))
+        return failToLaunch();
+
+    // Pacman reuses cached downloads by filename, and each release has the same asset name.
+    const auto cacheDirectory = "/var/cache/pacman/pkg/aion-" + tag;
+    const auto directory = result->path();
+    const bool launched = QProcess::startDetached("/usr/bin/xdg-terminal-exec",
+        {"--title=Aion Update", "--", "/usr/bin/sh", "-c", QStringLiteral(R"SH(
+            : > "$4/started" || exit 1
+            trap ': > "$4/incomplete"' EXIT
+            trap 'exit 1' HUP INT TERM
+            if ! /usr/bin/sudo /usr/bin/sh -c '
+                /usr/bin/install -d -- "$1" &&
+                exec /usr/bin/pacman --cachedir "$1" -U --needed -- "$2"
+            ' aion-pacman "$5" "$1"; then
+                trap - EXIT
+                : > "$4/incomplete"
+                printf '\n%s\n' "$6"
+                read -r response
+            elif [ -x "$2" ] && ! [ "$2" -ef "$3" ]; then
+                trap - EXIT
+                : > "$4/installed"
+            fi
+         )SH"),
+         "aion-update", packageUrl.toString(QUrl::FullyEncoded), QCoreApplication::applicationFilePath(),
+         QString("/proc/%1/exe").arg(QCoreApplication::applicationPid()), directory,
+         cacheDirectory, tr("Press Enter to close this terminal.")});
+    if (!launched) {
+        installWatcher.removePath(directory);
+        return failToLaunch();
     }
 
-    // Pacman can exit successfully when the user declines. Require a replaced executable too.
-    return QProcess::startDetached("/usr/bin/xdg-terminal-exec",
-        {"--title=Aion Update", "--hold", "--", "/usr/bin/sh", "-c",
-         "if /usr/bin/sudo /usr/bin/pacman -U -- \"$1\" && [ -x \"$2\" ] && ! [ \"$2\" -ef \"$3\" ]; then"
-         " : > \"$4\"; fi",
-         "aion-update", packageUrl.toString(QUrl::FullyEncoded), QCoreApplication::applicationFilePath(),
-         QString("/proc/%1/exe").arg(QCoreApplication::applicationPid()), installResult->filePath("installed")});
+    installResult = std::move(result);
+    state = "installing";
+    emit changed();
+    QTimer::singleShot(10000, this, [this, directory] {
+        if (!installResult || installResult->path() != directory || QFileInfo::exists(directory + "/started"))
+            return;
+        installWatcher.removePath(directory);
+        installResult.reset();
+        state = "install-incomplete";
+        emit changed();
+    });
+    return true;
 }
 
 void ReleaseUpdates::check(bool experimental)
 {
-    if (state == "installed")
+    if (state == "installed" || state == "installing")
         return;
     if (pending) {
         auto *previous = pending.data();

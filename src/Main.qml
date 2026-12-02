@@ -37,7 +37,7 @@ ApplicationWindow {
     property var releaseUpdates: null
     function openUpdate() {
         if (!releaseUpdates.canInstall || !releaseUpdates.installUpdate())
-            Qt.openUrlExternally(releaseUpdates.releaseUrl)
+            navigate("settings")
     }
     property bool restartingForUpdate: false
     readonly property bool restartReady: releaseUpdates?.status === "installed" && !hasFocus && keysFree
@@ -550,7 +550,10 @@ ApplicationWindow {
             PlannerButton {
                 id: updateNotice
                 visible: window.updateAvailable
-                text: qsTr("Update available")
+                enabled: window.releaseUpdates?.status !== "installing"
+                text: !enabled ? qsTr("Installing update…")
+                    : window.releaseUpdates?.status === "install-incomplete" ? qsTr("Retry update")
+                    : qsTr("Update available")
                 iconName: "arrow-down-to-line"
                 primary: true
                 ink: window.palette.highlightedText
@@ -908,7 +911,7 @@ ApplicationWindow {
                         }
 
                         PlannerButton {
-                            visible: window.page === "goals"
+                            visible: window.page === "goals" && (goalOverview.completed || goalOverview.activeCount > 0)
                             iconName: "plus"
                             ink: window.palette.highlightedText
                             font.pixelSize: 14
