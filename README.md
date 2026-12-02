@@ -114,7 +114,13 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Updates
 
-Aion checks GitHub Releases when it starts. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. **Download update** opens the newer version’s release page when one is available. The check sends no planner data.
+Aion checks GitHub Releases when it starts. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. The check sends no planner data.
+
+Switching from Experimental to Stable keeps the current build installed. Aion offers a stable update when a newer stable release is available.
+
+On Arch or Omarchy, **Install update** opens a terminal for pacman to install a signed package and ask for confirmation. This requires `xdg-terminal-exec`, `sudo`, and a trusted package signature. After installation, Aion restarts once any active focus session or editor is closed. When direct installation is unavailable, Aion opens the release page for a manual download.
+
+To enable direct installation for an Arch release, attach the package and its detached signature with matching names, for example `aion-x86_64.pkg.tar.zst` and `aion-x86_64.pkg.tar.zst.sig`. Pacman verifies the signature against the system keyring.
 
 Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Set `VERSION` to the tag without the leading `v` before building. Use an Arch prerelease version such as `0.1.3rc1` in the PKGBUILD so pacman can upgrade it to `0.1.3`.
 

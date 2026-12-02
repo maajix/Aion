@@ -35,6 +35,19 @@ ApplicationWindow {
     palette.highlightedText: dark ? "#170b2a" : "#fffaff"
     property string page: "home"
     property var releaseUpdates: null
+    function openUpdate() {
+        if (!releaseUpdates.canInstall || !releaseUpdates.installUpdate())
+            Qt.openUrlExternally(releaseUpdates.releaseUrl)
+    }
+    property bool restartingForUpdate: false
+    readonly property bool restartReady: releaseUpdates?.status === "installed" && !hasFocus && keysFree
+    onRestartReadyChanged: if (restartReady) Qt.callLater(window.restartAfterUpdate)
+    function restartAfterUpdate() {
+        if (!restartReady || restartingForUpdate) return
+        restartingForUpdate = true
+        if (focusTimer.visible) restoreMainWindow()
+        window.close()
+    }
     property var celebration: null
     function celebrate(goalId) {
         const goal = planner.goals.find(item => item.id === goalId)
@@ -44,8 +57,9 @@ ApplicationWindow {
         navigate("goals")
     }
     readonly property bool headerScrolls: !["plan", "calendar", "focus"].includes(page)
-    readonly property bool compactNavigation: width < 768
-    readonly property bool compactSearch: width < 1024
+    readonly property bool updateAvailable: !!releaseUpdates?.availableTag
+    readonly property bool compactNavigation: width < (updateAvailable ? 900 : 768)
+    readonly property bool compactSearch: width < (updateAvailable ? 1120 : 1024)
     readonly property bool stackedHome: width < 1024
     readonly property bool reduceMotion: preferences.reduceMotion
     readonly property bool namedColors: preferences.namedColors
@@ -115,7 +129,7 @@ ApplicationWindow {
         property string displayZone: devicePreferences.value("displayZone", "")
         property bool reduceMotion: devicePreferences.value("reduceMotion", false)
         property bool namedColors: devicePreferences.value("namedColors", false)
-        property string language: devicePreferences.value("language", localizer.deviceLanguage())
+        property string language: devicePreferences.value("language", "en")
         property bool addFirst: devicePreferences.value("addFirst", false)
         property bool experimentalUpdates: devicePreferences.value("experimentalUpdates", false)
         onLanguageChanged: { localizer.setLanguage(language); planner.refresh() }
@@ -533,7 +547,28 @@ ApplicationWindow {
 
             Item { Layout.fillWidth: true }
 
+            PlannerButton {
+                id: updateNotice
+                visible: window.updateAvailable
+                text: qsTr("Update available")
+                iconName: "arrow-down-to-line"
+                primary: true
+                ink: window.palette.highlightedText
+                padding: 10
+                font.pixelSize: 13
+                font.weight: Font.DemiBold
+                Layout.rightMargin: 8
+                Layout.minimumWidth: implicitWidth
+                Layout.preferredHeight: 34
+                Accessible.name: text
+                ToolTip.visible: hovered
+                ToolTip.delay: 350
+                ToolTip.text: qsTr("%1 is available.").arg(window.releaseUpdates?.availableTag || "")
+                onClicked: window.openUpdate()
+            }
+
             Rectangle {
+                id: headerSearch
                 Layout.preferredWidth: window.compactSearch ? 34 : Math.min(218, Math.max(128, window.width - 610))
                 Layout.preferredHeight: 34
                 color: window.dark ? "#141416" : window.panel
@@ -582,22 +617,11 @@ ApplicationWindow {
                 Layout.preferredHeight: 32
                 iconName: "menu"
                 ink: window.ink
-                Accessible.name: window.releaseUpdates?.availableTag
-                    ? qsTr("App menu, update available") : qsTr("App menu")
+                Accessible.name: qsTr("App menu")
                 background: Rectangle {
                     radius: 6
                     color: appMenuButton.hovered || appMenuButton.down ? window.palette.button : "transparent"
                     border.color: appMenuButton.visualFocus ? window.accent : window.edge
-                    Rectangle {
-                        visible: !!window.releaseUpdates?.availableTag
-                        anchors.right: parent.right
-                        anchors.top: parent.top
-                        width: 8
-                        height: 8
-                        radius: 4
-                        color: window.accent
-                        Accessible.ignored: true
-                    }
                 }
                 onClicked: appMenu.open()
             }
@@ -625,12 +649,12 @@ ApplicationWindow {
             spacing: 0
             Repeater {
                 model: [
-                    {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
-                        label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+                    {icon: "gear", label: qsTr("Settings"), key: "Ctrl+,", act: "settings"},
                     {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
                     {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
                     {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
-                ]
+                ].concat(window.releaseUpdates
+                    ? [{icon: "arrow-down-to-line", label: qsTr("Check for updates"), key: "", act: "updates"}] : [])
                 delegate: ItemDelegate {
                     id: row
                     required property var modelData
@@ -639,7 +663,6 @@ ApplicationWindow {
                     Layout.leftMargin: 6
                     Layout.rightMargin: 6
                     Layout.topMargin: index === 0 ? 6 : 0
-                    Layout.bottomMargin: index === 3 ? 6 : 0
                     implicitHeight: 34
                     horizontalPadding: 10
                     verticalPadding: 0
@@ -654,9 +677,30 @@ ApplicationWindow {
                         appMenu.close()
                         if (modelData.act === "theme") window.toggleTheme()
                         else if (modelData.act === "shortcuts") shortcuts.open()
+                        else if (modelData.act === "updates") {
+                            window.releaseUpdates.check(preferences.experimentalUpdates)
+                            window.navigate("settings")
+                        }
                         else window.navigate(modelData.act)
                     }
                 }
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.topMargin: 5
+                Layout.preferredHeight: 1
+                color: window.edge
+                visible: versionLabel.visible
+            }
+            Label {
+                id: versionLabel
+                visible: Qt.application.version.length > 0
+                Layout.fillWidth: true
+                Layout.margins: 12
+                text: qsTr("Aion %1").arg(Qt.application.version)
+                textFormat: Text.PlainText
+                font.pixelSize: 11
+                color: window.muted
             }
         }
     }
@@ -685,7 +729,7 @@ ApplicationWindow {
                 anchors.leftMargin: window.page === "plan" ? 0 : window.width < 620 ? 20 : 32
                 anchors.rightMargin: window.page === "plan" ? 0 : window.width < 620 ? 20 : 32
                 anchors.topMargin: ["plan", "calendar"].includes(window.page) ? 41 : 0
-                anchors.bottomMargin: window.page === "plan" ? 0 : 24
+                anchors.bottomMargin: ["plan", "focus"].includes(window.page) ? 0 : 24
                 spacing: 17
                 Component {
                     id: headerComp
@@ -1080,13 +1124,12 @@ ApplicationWindow {
                         Rectangle {
                             visible: window.page === "focus"
                             Layout.fillWidth: true
-                            implicitHeight: Math.max(scroll.height - 4, focusCard.implicitHeight + 50)
+                            implicitHeight: Math.max(scroll.height, focusCard.implicitHeight + 50)
                             color: "transparent"
 
                             ColumnLayout {
                                 id: focusCard
-                                x: (parent.width - width) / 2
-                                y: Math.max(20, (parent.height - height) * 0.45)
+                                anchors.centerIn: parent
                                 width: Math.min(475, parent.width - 36)
                                 spacing: 0
 
@@ -1313,33 +1356,6 @@ ApplicationWindow {
                 undoToast.visible = true
                 hideToast.restart()
             }
-        }
-    }
-
-    PlannerButton {
-        id: helpButton
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.margins: 20
-        width: 40
-        height: 40
-        iconName: "feedback"
-        quiet: true
-        Accessible.name: qsTr("Help")
-        background: Rectangle { radius: 20; color: "#151517"; border.color: "#303035" }
-        onClicked: helpMenu.open()
-    }
-
-    Popup {
-        id: helpMenu
-        parent: helpButton
-        x: helpButton.width - width
-        y: -height - 7
-        width: 200
-        padding: 8
-        background: Rectangle { radius: 7; color: window.palette.alternateBase; border.color: window.edge }
-        contentItem: ColumnLayout {
-            PlannerButton { Layout.fillWidth: true; text: qsTr("Keyboard shortcuts"); quiet: true; onClicked: { helpMenu.close(); shortcuts.open() } }
         }
     }
 

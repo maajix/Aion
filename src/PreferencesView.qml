@@ -7,16 +7,52 @@ GridLayout {
     required property var settings
     required property var shell
     readonly property var widths: [160, 210, 260, 310, 360]
-    columns: width >= 900 ? 2 : 1
-    columnSpacing: 40
-    rowSpacing: 32
+    columns: width >= 1020 ? 2 : 1
+    columnSpacing: 20
+    rowSpacing: 20
 
-    component GroupTitle: Label {
+    component Section: Rectangle {
+        required property string title
+        required property string icon
+        default property alias rows: sectionContent.data
         Layout.fillWidth: true
-        color: preferences.shell.faint
-        font.pixelSize: 11
-        font.letterSpacing: 1
-        font.weight: Font.Medium
+        Layout.fillHeight: preferences.columns === 2
+        Layout.preferredWidth: 1
+        implicitHeight: sectionContent.implicitHeight + 32
+        radius: 12
+        color: preferences.shell.panel
+        border.color: preferences.shell.edge
+
+        ColumnLayout {
+            id: sectionContent
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.margins: 16
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.bottomMargin: 14
+                spacing: 9
+                LineIcon {
+                    name: icon
+                    ink: preferences.shell.accent
+                    Layout.preferredWidth: 17
+                    Layout.preferredHeight: 17
+                    Accessible.ignored: true
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: title
+                    color: preferences.shell.ink
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                    wrapMode: Text.WordWrap
+                    Accessible.role: Accessible.Heading
+                }
+            }
+        }
     }
 
     component Setting: ColumnLayout {
@@ -27,27 +63,46 @@ GridLayout {
         Layout.fillWidth: true
         spacing: 0
 
-        RowLayout {
+        Rectangle {
             Layout.fillWidth: true
-            Layout.topMargin: 18
-            Layout.bottomMargin: 18
-            spacing: 12
+            Layout.preferredHeight: 1
+            color: preferences.shell.edge
+        }
+
+        GridLayout {
+            id: row
+            Layout.fillWidth: true
+            Layout.topMargin: 10
+            Layout.bottomMargin: 10
+            columns: width >= 405 ? 2 : 1
+            columnSpacing: 14
+            rowSpacing: 8
             ColumnLayout {
                 Layout.fillWidth: true
                 spacing: 5
-                Label { Layout.fillWidth: true; text: setting.label; color: preferences.shell.ink; font.pixelSize: 14 }
+                Layout.minimumWidth: 0
+                Label {
+                    Layout.fillWidth: true
+                    text: setting.label
+                    color: preferences.shell.ink
+                    font.pixelSize: 14
+                    wrapMode: Text.WordWrap
+                }
                 Label {
                     visible: !!text
                     Layout.fillWidth: true
                     text: setting.description
-                    color: preferences.shell.faint
+                    color: preferences.shell.muted
                     wrapMode: Text.WordWrap
                     font.pixelSize: 12
                 }
             }
-            RowLayout { id: slot; spacing: 2 }
+            RowLayout {
+                id: slot
+                Layout.alignment: row.columns === 1 ? Qt.AlignLeft : Qt.AlignRight | Qt.AlignVCenter
+                spacing: 2
+            }
         }
-        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: preferences.shell.dark ? "#0affffff" : "#12000000" }
     }
 
     component Segmented: Rectangle {
@@ -129,42 +184,18 @@ GridLayout {
         Accessible.onPressAction: toggled()
     }
 
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.preferredWidth: 485
-        Layout.alignment: Qt.AlignTop
-        spacing: 18
+    Section {
+        title: qsTr("Updates")
+        icon: "arrow-down-to-line"
+        visible: !!preferences.shell.releaseUpdates
 
-        GroupTitle { text: qsTr("WORKSPACE"); Layout.topMargin: 21 }
-        Rectangle {
-            Layout.fillWidth: true
-            implicitHeight: 92
-            color: preferences.shell.panel
-            border.color: preferences.shell.edge
-            radius: 10
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.margins: 20
-                spacing: 14
-                Rectangle {
-                    Layout.preferredWidth: 45; Layout.maximumWidth: 45; Layout.preferredHeight: 45; radius: 23
-                    color: preferences.shell.palette.button
-                    border.color: preferences.shell.edge
-                    Label { anchors.centerIn: parent; text: "A"; font.pixelSize: 20; color: preferences.shell.muted }
-                }
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; text: qsTr("Local workspace"); color: preferences.shell.ink; font.pixelSize: 16 }
-                    Label { Layout.fillWidth: true; text: qsTr("Aion"); color: preferences.shell.faint; font.pixelSize: 12 }
-                }
-            }
-        }
-        GroupTitle { visible: !!preferences.shell.releaseUpdates; text: qsTr("UPDATES"); Layout.topMargin: 24 }
         Setting {
-            visible: !!preferences.shell.releaseUpdates
             label: qsTr("Update channel")
-            description: qsTr("Opt in to experimental releases to try new features early.")
+            description: preferences.settings.experimentalUpdates
+                ? qsTr("Experimental channel active. Aion checks for prereleases and stable releases.")
+                : Qt.application.version.includes("-experimental.")
+                    ? qsTr("Stable channel active. This experimental build stays installed until a newer stable release is available.")
+                    : qsTr("Stable channel active. Aion checks for stable releases.")
             Segmented {
                 radio: true
                 options: [qsTr("Stable"), qsTr("Experimental")]
@@ -177,80 +208,48 @@ GridLayout {
                 }
             }
         }
+
         Setting {
-            visible: !!preferences.shell.releaseUpdates
             label: qsTr("Aion %1").arg(Qt.application.version)
             description: {
                 const updates = preferences.shell.releaseUpdates
                 if (!updates) return ""
+                if (updates.status === "installed") return qsTr("Update installed. Aion will reopen when you finish your focus session or editing.")
                 if (updates.availableTag) return qsTr("%1 is available.").arg(updates.availableTag)
                 if (updates.status === "checking") return qsTr("Checking for updates…")
+                if (updates.status === "unavailable") return qsTr("GitHub releases are unavailable. Sign in on GitHub if this repository is private.")
                 if (updates.status === "error") return qsTr("Could not check GitHub for updates.")
                 if (updates.status === "ready") return qsTr("You’re up to date.")
                 return ""
             }
             PlannerButton {
                 readonly property var updates: preferences.shell.releaseUpdates
-                text: updates?.availableTag ? qsTr("Download update") : qsTr("Check for updates")
+                visible: updates?.status !== "installed"
+                text: updates?.availableTag ? (updates.canInstall ? qsTr("Install update") : qsTr("Download update"))
+                    : updates?.status === "unavailable" ? qsTr("View releases") : qsTr("Check for updates")
                 enabled: !!updates && updates.status !== "checking"
                 onClicked: {
-                    if (updates.availableTag) Qt.openUrlExternally(updates.releaseUrl)
+                    if (updates.availableTag) preferences.shell.openUpdate()
+                    else if (updates.status === "unavailable") Qt.openUrlExternally("https://github.com/maajix/Aion/releases")
                     else updates.check(preferences.settings.experimentalUpdates)
                 }
             }
         }
-        GroupTitle { text: qsTr("ACCESSIBILITY"); Layout.topMargin: 24 }
-        Setting {
-            label: qsTr("Reduce motion")
-            description: qsTr("Turn off animations and smooth scrolling on this device. Your system’s reduced-motion preference is always respected.")
-            Toggle {
-                checked: preferences.settings.reduceMotion
-                Accessible.name: qsTr("Reduce motion")
-                onToggled: preferences.settings.save("reduceMotion", !preferences.settings.reduceMotion)
-            }
-        }
     }
 
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.preferredWidth: 487
-        Layout.alignment: Qt.AlignTop
-        spacing: 0
-
-        GroupTitle { text: qsTr("PREFERENCES"); Layout.topMargin: 21; Layout.bottomMargin: 0 }
-        Setting {
-            label: qsTr("Language")
-            description: qsTr("Saved on this device. Changes take effect immediately.")
-            GoalSelect {
-                Layout.preferredWidth: 117
-                model: ["English", "Deutsch"]
-                desiredIndex: preferences.settings.language === "de" ? 1 : 0
-                Accessible.name: qsTr("Language")
-                onActivated: i => { if (!preferences.settings.save("language", i === 1 ? "de" : "en")) currentIndex = desiredIndex }
-            }
-        }
-
-        Setting {
-            label: qsTr("When closing a running timer")
-            description: qsTr("Choose what happens when you close the window with an active timer. Saved on this device.")
-            GoalSelect {
-                Layout.preferredWidth: 164
-                model: [qsTr("Ask every time"), qsTr("Keep running"), qsTr("Pause timer")]
-                desiredIndex: preferences.settings.timerCloseAction
-                Accessible.name: qsTr("Running timer on close")
-                onActivated: i => { if (!preferences.settings.save("timerCloseAction", i)) currentIndex = desiredIndex }
-            }
-        }
+    Section {
+        title: qsTr("Planning")
+        icon: "target"
 
         Setting {
             label: qsTr("Weekly target")
-            description: qsTr("The Goal-hours goal you’re pacing against.")
+            description: qsTr("Set a weekly target for time spent on goals.")
             Rectangle {
                 implicitWidth: 66
                 implicitHeight: 36
                 radius: 5
-                color: "transparent"
-                border.color: weeklyInput.activeFocus ? preferences.shell.accent : (weeklyArea.containsMouse ? preferences.shell.edge : "transparent")
+                color: preferences.shell.palette.button
+                border.color: weeklyInput.activeFocus ? preferences.shell.accent : preferences.shell.edge
                 Row {
                     anchors.centerIn: parent
                     TextInput {
@@ -263,8 +262,7 @@ GridLayout {
                         selectByMouse: true
                         Accessible.name: qsTr("Weekly target in hours")
                         onEditingFinished: {
-                            const hours = parseInt(text)
-                            if (hours < 1 || hours > 168 || !preferences.settings.save("weeklyHours", hours))
+                            if (!acceptableInput || !preferences.settings.save("weeklyHours", Number(text)))
                                 text = String(preferences.settings.weeklyHours)
                         }
                     }
@@ -277,21 +275,15 @@ GridLayout {
         }
 
         Setting {
-            label: qsTr("Hour format")
-            Segmented {
-                options: [qsTr("1.5h"), qsTr("1h 30m")]
-                current: preferences.settings.decimalDuration ? 0 : 1
-                onPicked: index => preferences.settings.save("decimalDuration", index === 0)
-            }
-        }
-
-        Setting {
-            label: qsTr("Time format")
-            description: qsTr("1:00 PM or 13:00. Saved on this device.")
-            Segmented {
-                options: [qsTr("12-hour"), qsTr("24-hour")]
-                current: preferences.settings.time24 ? 1 : 0
-                onPicked: index => preferences.settings.save("time24", index === 1)
+            label: qsTr("Plan layout")
+            description: qsTr("Choose the width of day columns.")
+            GoalSelect {
+                Layout.preferredWidth: 117
+                model: [qsTr("Compact"), qsTr("Standard"), qsTr("Comfortable"), qsTr("Wide"), qsTr("Extra wide")]
+                desiredIndex: preferences.widths.includes(preferences.settings.columnWidth)
+                    ? preferences.widths.indexOf(preferences.settings.columnWidth) : 1
+                Accessible.name: qsTr("Plan column width")
+                onActivated: i => { if (!preferences.settings.save("columnWidth", preferences.widths[i])) currentIndex = desiredIndex }
             }
         }
 
@@ -304,6 +296,11 @@ GridLayout {
                 onToggled: preferences.settings.save("namedColors", !preferences.settings.namedColors)
             }
         }
+    }
+
+    Section {
+        title: qsTr("Appearance & accessibility")
+        icon: "sun"
 
         Setting {
             label: qsTr("Appearance")
@@ -312,6 +309,54 @@ GridLayout {
                 options: [qsTr("Dark"), qsTr("Light"), qsTr("System")]
                 current: preferences.settings.appearance
                 onPicked: index => preferences.settings.save("appearance", index)
+            }
+        }
+
+        Setting {
+            label: qsTr("Interface size")
+            Segmented {
+                options: ["100%", "110%", "125%", "150%"]
+                current: Math.max(0, [100, 110, 125, 150].indexOf(preferences.settings.interfaceSize))
+                onPicked: index => preferences.settings.save("interfaceSize", [100, 110, 125, 150][index])
+            }
+        }
+
+        Setting {
+            label: qsTr("Reduce motion")
+            description: qsTr("Turn off animations and smooth scrolling on this device. Your system’s reduced-motion preference is always respected.")
+            Toggle {
+                checked: preferences.settings.reduceMotion
+                Accessible.name: qsTr("Reduce motion")
+                onToggled: preferences.settings.save("reduceMotion", !preferences.settings.reduceMotion)
+            }
+        }
+
+        Setting {
+            label: qsTr("Language")
+            description: qsTr("Choose the language used throughout Aion.")
+            GoalSelect {
+                Layout.preferredWidth: 117
+                model: ["English", "Deutsch"]
+                desiredIndex: preferences.settings.language === "de" ? 1 : 0
+                Accessible.name: qsTr("Language")
+                onActivated: i => { if (!preferences.settings.save("language", i === 1 ? "de" : "en")) currentIndex = desiredIndex }
+            }
+        }
+    }
+
+    Section {
+        title: qsTr("Time & focus")
+        icon: "clock"
+
+        Setting {
+            label: qsTr("When closing a running timer")
+            description: qsTr("Choose what happens when you close the window with an active timer. Saved on this device.")
+            GoalSelect {
+                Layout.preferredWidth: 164
+                model: [qsTr("Ask every time"), qsTr("Keep running"), qsTr("Pause timer")]
+                desiredIndex: preferences.settings.timerCloseAction
+                Accessible.name: qsTr("Running timer on close")
+                onActivated: i => { if (!preferences.settings.save("timerCloseAction", i)) currentIndex = desiredIndex }
             }
         }
 
@@ -331,23 +376,21 @@ GridLayout {
         }
 
         Setting {
-            label: qsTr("Plan layout")
-            description: qsTr("Choose the width of day columns. Saved on this device.")
-            GoalSelect {
-                Layout.preferredWidth: 117
-                model: [qsTr("Compact"), qsTr("Standard"), qsTr("Comfortable"), qsTr("Wide"), qsTr("Extra wide")]
-                desiredIndex: Math.max(1, preferences.widths.indexOf(preferences.settings.columnWidth))
-                Accessible.name: qsTr("Plan column width")
-                onActivated: i => { if (!preferences.settings.save("columnWidth", preferences.widths[i])) currentIndex = desiredIndex }
+            label: qsTr("Time format")
+            description: qsTr("Show times as 1:00 PM or 13:00.")
+            Segmented {
+                options: [qsTr("12-hour"), qsTr("24-hour")]
+                current: preferences.settings.time24 ? 1 : 0
+                onPicked: index => preferences.settings.save("time24", index === 1)
             }
         }
 
         Setting {
-            label: qsTr("Interface size")
+            label: qsTr("Hour format")
             Segmented {
-                options: ["100%", "110%", "125%", "150%"]
-                current: Math.max(0, [100, 110, 125, 150].indexOf(preferences.settings.interfaceSize))
-                onPicked: index => preferences.settings.save("interfaceSize", [100, 110, 125, 150][index])
+                options: [qsTr("1.5h"), qsTr("1h 30m")]
+                current: preferences.settings.decimalDuration ? 0 : 1
+                onPicked: index => preferences.settings.save("decimalDuration", index === 0)
             }
         }
     }

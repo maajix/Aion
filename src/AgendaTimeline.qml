@@ -22,7 +22,7 @@ Rectangle {
     readonly property int days: weekView ? 7 : 1
     readonly property real hourHeight: 44
     readonly property real gutter: 52
-    readonly property real columnWidth: (width - gutter - 8) / days
+    readonly property real columnWidth: (grid.width - gutter - (weekView ? 0 : 6)) / days
     readonly property int completionSize: 13
     readonly property int completionGap: 2
     readonly property var completions: {
@@ -184,7 +184,18 @@ Rectangle {
                     width: timeline.columnWidth
                     height: 57
                     color: day === planner.today ? (timeline.shell.dark ? "#1c1c20" : "#ececea") : "transparent"
-                    border.color: timeline.shell.dark ? "#0affffff" : "#12000000"
+                    topRightRadius: index === timeline.days - 1 ? timeline.radius - 1 : 0
+                    Rectangle {
+                        width: 1
+                        height: parent.height
+                        color: timeline.shell.edge
+                    }
+                    Rectangle {
+                        anchors.bottom: parent.bottom
+                        width: parent.width
+                        height: 1
+                        color: timeline.shell.edge
+                    }
                     Column {
                         anchors.centerIn: parent
                         spacing: 4
@@ -248,7 +259,7 @@ Rectangle {
                     height: timeline.hourHeight
                     Rectangle {
                         x: timeline.gutter
-                        width: parent.width - x - 8
+                        width: timeline.days * timeline.columnWidth
                         height: 1
                         color: timeline.shell.dark ? "#0affffff" : "#12000000"
                     }
@@ -297,8 +308,7 @@ Rectangle {
                     Rectangle {
                         visible: dayColumn.day === planner.today
                         anchors.fill: parent
-                        color: timeline.shell.dark ? "#362c20" : "#ececea"
-                        opacity: timeline.shell.dark ? .78 : 1
+                        color: Qt.alpha(timeline.shell.accent, timeline.shell.dark ? 0.10 : 0.07)
                     }
                     Rectangle {
                         height: parent.height
@@ -312,7 +322,7 @@ Rectangle {
                             y: index * timeline.hourHeight
                             width: dayColumn.width
                             height: 1
-                            color: dayColumn.day === planner.today && timeline.shell.dark ? (dayColumn.day === planner.today ? "#3a3127" : "#0affffff") : "#12000000"
+                            color: timeline.shell.edge
                         }
                     }
                     TapHandler {

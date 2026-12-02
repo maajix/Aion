@@ -39,12 +39,6 @@ class Localizer : public QObject
 public:
     explicit Localizer(QQmlEngine *engine) : QObject(engine), engine(engine) {}
 
-    Q_INVOKABLE QString deviceLanguage() const
-    {
-        const auto language = QLocale::system().uiLanguages().value(0);
-        return QLocale(language).language() == QLocale::German ? "de" : "en";
-    }
-
     Q_INVOKABLE void setLanguage(const QString &code)
     {
         if (code == current)

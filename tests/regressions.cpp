@@ -3,12 +3,14 @@
 #include "planner.h"
 #include "releaseupdates.h"
 
+#include <QDesktopServices>
 #include <QFile>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -65,6 +67,12 @@ class Regressions : public QObject
 {
     Q_OBJECT
 
+public:
+    Q_INVOKABLE void captureUpdateUrl(const QUrl &url) { openedUpdateUrl = url; }
+
+private:
+    QUrl openedUpdateUrl;
+
 private slots:
     void initTestCase() { QQuickStyle::setStyle("Basic"); }
     void timeEdit();
@@ -73,10 +81,43 @@ private slots:
     void staleTimer();
     void preferences();
     void updateChannels();
+    void signedReleaseAssets();
     void updateChannelSetting();
+    void restartAfterUpdate();
     void desktopFlows();
     void focusTimer();
 };
+
+void Regressions::signedReleaseAssets()
+{
+    const QByteArray defaultPolicy = "SigLevel = PackageRequired\nSigLevel = PackageTrustedOnly\n";
+    QVERIFY(ReleaseUpdates::requiresTrustedSignatures(defaultPolicy));
+    QVERIFY(ReleaseUpdates::requiresTrustedSignatures(
+        "RemoteFileSigLevel = PackageRequired\nRemoteFileSigLevel = PackageTrustedOnly\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures(
+        defaultPolicy + "RemoteFileSigLevel = PackageOptional\nRemoteFileSigLevel = PackageTrustedOnly\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures(
+        defaultPolicy + "RemoteFileSigLevel = PackageRequired\nRemoteFileSigLevel = PackageTrustAll\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures({}));
+    const QString tag = "v0.1.3-experimental.1";
+    const QString package = "aion-x86_64.pkg.tar.zst";
+    const auto asset = [](const QString &name, const QString &state = "uploaded", int size = 100) {
+        return QJsonObject{{"name", name}, {"state", state}, {"size", size}};
+    };
+    const auto release = [&tag](const QJsonArray &assets) {
+        return QJsonArray{QJsonObject{{"tag_name", tag}, {"assets", assets}}};
+    };
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package)}), tag, "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "starter")}),
+        tag, "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "uploaded", 0)}),
+        tag, "x86_64").isEmpty());
+    const auto signedRelease = release({asset(package), asset(package + ".sig")});
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "x86_64"),
+        QUrl("https://github.com/maajix/Aion/releases/download/" + tag + "/" + package));
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "arm64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, "../other", "x86_64").isEmpty());
+}
 
 void Regressions::updateChannels()
 {
@@ -104,6 +145,7 @@ void Regressions::updateChannels()
 
 void Regressions::updateChannelSetting()
 {
+    QCoreApplication::setApplicationVersion("1.2.3-experimental.2");
     QTemporaryDir directory;
     Planner planner(directory.filePath("planner.sqlite3"));
     QVERIFY(planner.ready());
@@ -121,6 +163,7 @@ void Regressions::updateChannelSetting()
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
     QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
     QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("settings")));
     const auto radio = [window](const QString &text) {
         return visibleItem(window->contentItem(), [text](QQuickItem *item) {
@@ -128,15 +171,100 @@ void Regressions::updateChannelSetting()
         });
     };
     QTRY_VERIFY(radio("Experimental"));
+    QTRY_VERIFY(radio("Stable channel active. This experimental build stays installed until a newer stable release is available."));
+    QTest::qWait(60);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(radio("Experimental")));
     QTRY_VERIFY(preferences.value("experimentalUpdates", false).toBool());
+    QTRY_VERIFY(radio("Experimental channel active. Aion checks for prereleases and stable releases."));
     QCOMPARE(updates.property("calls").property(0).toBool(), false);
     QCOMPARE(updates.property("calls").property(1).toBool(), true);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("home")));
+    auto *menu = qmlContext(window)->objectForName("appMenu");
+    QVERIFY(menu);
+    QVERIFY(QMetaObject::invokeMethod(menu, "open"));
+    auto *popupContent = menu->property("contentItem").value<QQuickItem *>();
+    QVERIFY(popupContent);
+    const auto menuLabel = [popupContent](const QString &text) {
+        return visibleItem(popupContent, [text](QQuickItem *item) {
+            return item->property("text").toString() == text;
+        });
+    };
+    QTRY_VERIFY(menuLabel("Aion 1.2.3-experimental.2"));
+    QTRY_VERIFY(menuLabel("Check for updates"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(menuLabel("Check for updates")));
+    QTRY_COMPARE(window->property("page").toString(), QString("settings"));
+    QCOMPARE(updates.property("calls").property(2).toBool(), true);
     QVERIFY(radio("Stable"));
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(radio("Stable")));
     QTRY_VERIFY(!preferences.value("experimentalUpdates", true).toBool());
-    QCOMPARE(updates.property("calls").property("length").toInt(), 3);
-    QCOMPARE(updates.property("calls").property(2).toBool(), false);
+    QTRY_VERIFY(radio("Stable channel active. This experimental build stays installed until a newer stable release is available."));
+    QCOMPARE(updates.property("calls").property("length").toInt(), 4);
+    QCOMPARE(updates.property("calls").property(3).toBool(), false);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("home")));
+    auto *notice = qobject_cast<QQuickItem *>(qmlContext(window)->objectForName("updateNotice"));
+    QVERIFY(notice && !notice->isVisible());
+    const QUrl releaseUrl("https://github.com/maajix/Aion/releases/tag/v1.2.4");
+    const auto available = engine.evaluate(
+        "({status: 'ready', availableTag: 'v1.2.4', releaseUrl: 'https://github.com/maajix/Aion/releases/tag/v1.2.4'})");
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(available)));
+    QTRY_VERIFY(notice->isVisible());
+    auto *search = qobject_cast<QQuickItem *>(qmlContext(window)->objectForName("headerSearch"));
+    QVERIFY(search);
+    for (const int width : {560, 980, 1150}) {
+        window->setWidth(width);
+        QTRY_COMPARE(notice->property("text").toString(), QString("Update available"));
+        QTRY_VERIFY(notice->width() >= notice->implicitWidth());
+        QTRY_VERIFY(notice->mapToScene(QPointF(notice->width(), 0)).x() < search->mapToScene(QPointF()).x());
+    }
+    openedUpdateUrl.clear();
+    QDesktopServices::setUrlHandler("https", this, "captureUpdateUrl");
+    const auto resetUrlHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("https"); });
+    QVERIFY(QMetaObject::invokeMethod(notice, "clicked"));
+    QCOMPARE(openedUpdateUrl, releaseUrl);
+}
+
+void Regressions::restartAfterUpdate()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Test update"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Test update").value("id").toInt();
+    QVERIFY(planner.startFocus(task));
+    const int session = planner.active().value("sessionId").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "showFocusTimer"));
+
+    const auto installed = engine.evaluate("({status: 'installed'})");
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(installed)));
+    QCoreApplication::processEvents();
+    QVERIFY(!window->property("restartingForUpdate").toBool());
+    auto *timer = window->findChild<QQuickWindow *>("focusTimer");
+    QVERIFY(timer && timer->isVisible());
+    QCOMPARE(planner.active().value("sessionId").toInt(), session);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "restoreMainWindow"));
+    QVERIFY(QMetaObject::invokeMethod(window, "newTask"));
+    auto *editor = qmlContext(window)->objectForName("taskEditor");
+    QTRY_VERIFY(editor && editor->property("visible").toBool());
+    QVERIFY(planner.stopCurrentFocus(session));
+    QCoreApplication::processEvents();
+    QVERIFY(!window->property("restartingForUpdate").toBool());
+    QVERIFY(window->isVisible());
+
+    QVERIFY(QMetaObject::invokeMethod(editor, "close"));
+    QTRY_VERIFY(window->property("restartingForUpdate").toBool());
+    QVERIFY(!window->isVisible());
 }
 
 void Regressions::timeEdit()
@@ -270,6 +398,7 @@ void Regressions::desktopFlows()
 
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
     QQmlApplicationEngine engine;
     auto *localizer = new Localizer(&engine);
     engine.rootContext()->setContextProperty("localizer", localizer);
@@ -338,8 +467,13 @@ void Regressions::desktopFlows()
     QVERIFY(planner.saveTime(0, unassigned.toInt(), {}, previousWeek, "10:00", 15));
     QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("home")));
     QTRY_VERIFY(taskCard(unassigned));
-    QTest::mouseMove(window, centerOf(taskCard(unassigned)));
-    QTRY_COMPARE(window->property("hoveredTask").toInt(), unassigned.toInt());
+    const auto hoverUnassigned = [&] {
+        const auto center = centerOf(taskCard(unassigned));
+        QTest::mouseMove(window, center + QPoint(1, 0));
+        QTest::mouseMove(window, center);
+        return window->property("hoveredTask").toInt();
+    };
+    QTRY_COMPARE(hoverUnassigned(), unassigned.toInt());
     QVERIFY(window->property("hoverKeys").toBool());
     QTest::keyClick(window, Qt::Key_Backspace, Qt::ControlModifier);
     const auto button = [window](const QString &text) {
@@ -417,6 +551,9 @@ void Regressions::desktopFlows()
     QVERIFY(planner.setDone(root.value("id").toInt(), true));
     QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("focus")));
     QTRY_VERIFY(button("All caught up"));
+    auto *focusCard = qobject_cast<QQuickItem *>(qmlContext(window)->objectForName("focusCard"));
+    QVERIFY(focusCard);
+    QTRY_VERIFY((centerOf(focusCard) - QPoint(window->width() / 2, window->height() / 2)).manhattanLength() <= 2);
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Back home")));
     QTRY_COMPARE(window->property("page").toString(), QString("home"));
 }
