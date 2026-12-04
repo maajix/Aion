@@ -122,7 +122,7 @@ Choose **Skip this version** in Settings to hide the update notice until a newer
 
 Switching from Experimental to Stable keeps the current build installed. Aion offers a stable update when a newer stable release is available.
 
-On Arch or Omarchy, choose **Install update**, authorize the installation in the terminal if prompted, and confirm the package shown by pacman. Direct installation requires `xdg-terminal-exec`, `sudo`, and a trusted package signature. After installation, the terminal closes and Aion restarts once any active focus session or editor is closed. If the installation is interrupted, you can retry it in Aion. When direct installation is unavailable, **Download update** opens the release page.
+On Arch or Omarchy, choose **Install update**, authorize the installation in the terminal if prompted, and confirm the package shown by pacman. Direct installation requires `xdg-terminal-exec`, `sudo`, and a trusted package signature. After installation, the terminal closes and Aion restarts once any active focus session or editor is closed. If the installation is interrupted, you can retry it in Aion. When direct installation is unavailable, **Download update** opens the release page. Use **Check for updates** in the app menu to fetch the latest release files again.
 
 To enable direct installation for an Arch release, attach the package and its detached signature with matching names, for example `aion-x86_64.pkg.tar.zst` and `aion-x86_64.pkg.tar.zst.sig`. Pacman verifies the signature against the system keyring.
 
