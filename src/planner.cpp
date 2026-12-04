@@ -1,6 +1,8 @@
 #include "planner.h"
 
 #include <QColor>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRegularExpression>
 #include <algorithm>
 #include <QDateTime>
@@ -19,6 +21,40 @@
 #include <QUuid>
 
 namespace {
+bool validClock(const QString &clock)
+{
+    return QTime::fromString(clock, "HH:mm").toString("HH:mm") == clock;
+}
+
+bool validRepeatSchedule(const QJsonObject &schedule, const QString &unit)
+{
+    if (!schedule.value("0").isObject() || schedule.value("0").toObject().size() != 2)
+        return false;
+    for (auto day = schedule.begin(); day != schedule.end(); ++day) {
+        if (day.key() != "0" && (!unit.startsWith("week:") || day.key().size() != 1
+                               || !unit.mid(5).contains(day.key())))
+            return false;
+        const auto timing = day.value().toObject();
+        if (timing.isEmpty())
+            return false;
+        for (auto field = timing.begin(); field != timing.end(); ++field) {
+            if (field.key() == "clock" && field.value().isString() && validClock(field.value().toString()))
+                continue;
+            if (field.key() == "estimate" && field.value().toInt(-1) >= 0 && field.value().toInt() <= 1440)
+                continue;
+            return false;
+        }
+    }
+    return true;
+}
+
+QPair<QVariant, QVariant> occurrenceTiming(const QJsonObject &schedule, const QDate &date)
+{
+    const auto defaults = schedule.value("0").toObject().toVariantMap();
+    const auto weekday = schedule.value(QString::number(date.dayOfWeek())).toObject().toVariantMap();
+    return {weekday.value("clock", defaults.value("clock")), weekday.value("estimate", defaults.value("estimate"))};
+}
+
 QDate occurrenceDate(const QVariantMap &rule, int index)
 {
     const auto anchor = QDate::fromString(rule.value("repeat_anchor").toString(), Qt::ISODate);
@@ -148,9 +184,12 @@ Planner::Planner(const QString &path)
         (write("ALTER TABLE goals ADD COLUMN rank INTEGER NOT NULL DEFAULT 0") &&
          write("UPDATE goals SET rank=id") &&
          write("PRAGMA user_version = 4")));
-    initialized = finish(rankReady && (version >= 5 ||
+    const bool completionReady = rankReady && (version >= 5 ||
         (write("ALTER TABLE tasks ADD COLUMN completed_at INTEGER") &&
-         write("PRAGMA user_version = 5"))));
+         write("PRAGMA user_version = 5")));
+    initialized = finish(completionReady && (version >= 6 ||
+        (write("ALTER TABLE tasks ADD COLUMN repeat_schedule TEXT NOT NULL DEFAULT ''") &&
+         write("PRAGMA user_version = 6"))));
 
     auto *clock = new QTimer(this);
     connect(clock, &QTimer::timeout, this, [this] {
@@ -477,11 +516,14 @@ bool Planner::saveTask(int id, const QVariantMap &task)
     const auto repeatUntil = task.value("repeat_until").toString();
     const int repeatLimit = task.value("repeat_limit").toInt();
     const int repeatPin = task.value("repeat_pin").toInt();
+    const auto rawSchedule = task.value("repeat_schedule").toByteArray();
+    const bool editSchedule = repeat && !rawSchedule.isEmpty();
+    const bool replaceFuture = task.value("replace_future").toBool();
     if (title.isEmpty())
         return fail(tr("Enter a task title."));
     if (!day.isEmpty() && QDate::fromString(day, Qt::ISODate).toString(Qt::ISODate) != day)
         return fail(tr("Enter a date in YYYY-MM-DD format."));
-    if (!clock.isEmpty() && (day.isEmpty() || QTime::fromString(clock, "HH:mm").toString("HH:mm") != clock))
+    if (!clock.isEmpty() && (day.isEmpty() || !validClock(clock)))
         return fail(tr("Enter a date and a start time in HH:MM format."));
     if (repeat < 0 || repeat > 365 || (repeat && day.isEmpty()))
         return fail(tr("Choose a date and a repeat interval between 1 and 365."));
@@ -495,41 +537,60 @@ bool Planner::saveTask(int id, const QVariantMap &task)
         return fail(tr("The repeat end date must be on or after the first date."));
     if (estimate < 0 || estimate > 1440)
         return fail(tr("An estimate must be between 0 and 1440 minutes."));
+    const int detailScope = task.value("detail_scope").toInt();
+    if (id > 0 && (detailScope < 0 || detailScope > 2))
+        return fail(tr("Choose which occurrences to update."));
+    const auto schedule = QJsonDocument::fromJson(rawSchedule).object();
+    if (editSchedule && !validRepeatSchedule(schedule, repeatUnit))
+        return fail(tr("Choose a valid repeat schedule."));
+
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto original = id > 0 ? rows("SELECT * FROM tasks WHERE id=? AND deleted=0", {id}).value(0).toMap()
+                                 : QVariantMap();
+    if (id > 0 && original.isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    const bool startsSeries = !original.value("repeat").toInt() || replaceFuture;
+    const auto savedSchedule = !repeat ? QStringLiteral("") : editSchedule
+        ? QString::fromUtf8(QJsonDocument(schedule).toJson(QJsonDocument::Compact))
+        : original.value("repeat_schedule", QStringLiteral("")).toString();
+    const bool timingChanged = editSchedule && savedSchedule != original.value("repeat_schedule").toString();
+    auto date = QDate::fromString(day, Qt::ISODate);
+    if (editSchedule && startsSeries && repeatUnit.startsWith("week:")) {
+        date = occurrenceDate({{"repeat_anchor", day}, {"repeat", repeat}, {"repeat_unit", repeatUnit}}, 1);
+        if (!date.isValid() || (!repeatUntil.isEmpty() && date.toString(Qt::ISODate) > repeatUntil))
+            return finish(fail(tr("The repeat end date must be on or after the first date.")));
+    }
+    const auto [scheduledClock, scheduledEstimate] = editSchedule && (timingChanged || startsSeries)
+        ? occurrenceTiming(schedule, date) : QPair<QVariant, QVariant>();
+    const auto start = scheduledClock.isValid() ? scheduledClock.toString() : clock;
+    const QVariant scheduledDay = date.isValid() ? QVariant(date.toString(Qt::ISODate)) : QVariant();
+    const QVariant anchor = day.isEmpty() ? QVariant() : QVariant(day);
 
     QVariantList values{title, task.value("notes", "").toString(),
-                        goal > 0 ? QVariant(goal) : QVariant(), day.isEmpty() ? QVariant() : QVariant(day),
-                        clock.isEmpty() ? QVariant() : QVariant(clock),
-                        estimate, task.value("priority").toBool(), repeat, repeatUnit,
+                        goal > 0 ? QVariant(goal) : QVariant(), scheduledDay,
+                        start.isEmpty() ? QVariant() : QVariant(start),
+                        scheduledEstimate.isValid() ? scheduledEstimate.toInt() : estimate,
+                        task.value("priority").toBool(), repeat, repeatUnit,
                         repeatUntil.isEmpty() ? QVariant() : QVariant(repeatUntil),
-                        repeatLimit, repeatPin};
+                        repeatLimit, repeatPin, savedSchedule};
     if (id <= 0) {
         const bool first = task.value("first").toBool();
-        values.append(values.value(3));
-        values.append(values.value(3));
-        values.append(first ? -1 : 1);
-        const bool saved = change(first
-            ? "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_anchor,rank) "
-              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(MIN(rank),0) FROM tasks WHERE day IS ?) + ?)"
-            : "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_anchor,rank) "
-              "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(MAX(rank),0) FROM tasks WHERE day IS ?) + ?)", values);
+        values << anchor << scheduledDay << (first ? -1 : 1);
+        const bool saved = finish(write(QString(
+            "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,"
+            "repeat_limit,repeat_pin,repeat_schedule,repeat_anchor,rank) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(%1(rank),0) FROM tasks WHERE day IS ?) + ?)")
+            .arg(first ? "MIN" : "MAX"), values));
         if (saved && repeat)
             scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
         return saved;
     }
-    const bool replaceFuture = task.value("replace_future").toBool();
-    const int detailScope = task.value("detail_scope").toInt();
-    if (detailScope < 0 || detailScope > 2)
-        return fail(tr("Choose which occurrences to update."));
-    values << replaceFuture << (day.isEmpty() ? QVariant() : QVariant(day)) << replaceFuture << id;
+    values << replaceFuture << scheduledDay << anchor << replaceFuture << id;
     const QString update = "UPDATE tasks SET title=?,notes=?,goal=?,day=?,clock=?,estimate=?,"
-        "priority=?,repeat=?,repeat_unit=?,repeat_until=?,repeat_limit=?,repeat_pin=?,"
-        "repeat_anchor=CASE WHEN ? OR repeat=0 OR repeat_index=1 THEN ? ELSE repeat_anchor END,"
+        "priority=?,repeat=?,repeat_unit=?,repeat_until=?,repeat_limit=?,repeat_pin=?,repeat_schedule=?,"
+        "repeat_anchor=CASE WHEN ? OR repeat=0 OR (repeat_index=1 AND day IS NOT ?) THEN ? ELSE repeat_anchor END,"
         "repeat_index=CASE WHEN ? THEN 1 ELSE repeat_index END WHERE id=? AND deleted=0";
-    if (!write("BEGIN IMMEDIATE"))
-        return false;
-    const auto original = rows("SELECT title,goal FROM tasks WHERE id=? AND deleted=0", {id}).value(0).toMap();
-    if (original.isEmpty())
-        return finish(fail(tr("This task is unavailable.")));
     QVariantMap details;
     if (title != original.value("title").toString())
         details.insert("title", title);
@@ -545,6 +606,21 @@ bool Planner::saveTask(int id, const QVariantMap &task)
                     "WHERE id IN(SELECT id FROM successors)", {id}) ||
              !write("UPDATE tasks SET previous=NULL WHERE previous=?", {id})))
         return finish(false);
+    if (timingChanged && !replaceFuture) {
+        const auto successors = rows("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
+            "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
+            "SELECT id,day,done,deleted FROM tasks WHERE repeat>0 AND id IN(SELECT id FROM successors)", {id});
+        for (const auto &entry : successors) {
+            const auto row = entry.toMap();
+            const auto day = QDate::fromString(row.value("day").toString(), Qt::ISODate);
+            const auto [start, minutes] = occurrenceTiming(schedule, day);
+            const bool updateTime = day >= currentDay && !row.value("done").toBool() && !row.value("deleted").toBool();
+            if (!write("UPDATE tasks SET repeat_schedule=?,clock=CASE WHEN ? THEN NULLIF(?,'') ELSE clock END,"
+                       "estimate=CASE WHEN ? THEN ? ELSE estimate END WHERE id=?",
+                       {savedSchedule, updateTime, start, updateTime, minutes, row.value("id")}))
+                return finish(false);
+        }
+    }
     const bool saved = finish(details.isEmpty() || writeTaskDetails(scopedTasks(id, detailScope), details));
     if (saved && repeat)
         scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
@@ -559,7 +635,7 @@ bool Planner::setDone(int id, bool done)
 bool Planner::updateDone(int id, bool done, bool rehome)
 {
     const auto task = rows("SELECT id,repeat,done,day,repeat_unit,repeat_until,repeat_limit,"
-                           "repeat_index,repeat_anchor FROM tasks WHERE id=? AND deleted=0", {id})
+                           "repeat_index,repeat_anchor,repeat_schedule FROM tasks WHERE id=? AND deleted=0", {id})
                           .value(0).toMap();
     if (task.isEmpty())
         return fail(tr("This task is unavailable."));
@@ -584,12 +660,14 @@ bool Planner::updateDone(int id, bool done, bool rehome)
 
 bool Planner::appendOccurrence(const QVariantMap &source, const QDate &date, int index)
 {
+    const auto schedule = QJsonDocument::fromJson(source.value("repeat_schedule").toByteArray()).object();
+    const auto [clock, estimate] = occurrenceTiming(schedule, date);
     return write("INSERT INTO tasks(title,notes,goal,day,clock,estimate,priority,repeat,previous,"
-                 "repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_index,repeat_anchor) "
-                 "SELECT title,notes,goal,?,clock,estimate,priority,repeat,id,repeat_unit,repeat_until,"
-                 "repeat_limit,repeat_pin,?,repeat_anchor FROM tasks WHERE id=? "
+                 "repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_index,repeat_anchor,repeat_schedule) "
+                 "SELECT title,notes,goal,?,NULLIF(COALESCE(?,clock),''),COALESCE(?,estimate),"
+                 "priority,repeat,id,repeat_unit,repeat_until,repeat_limit,repeat_pin,?,repeat_anchor,repeat_schedule FROM tasks WHERE id=? "
                  "ON CONFLICT(previous) DO NOTHING",
-                 {date.toString(Qt::ISODate), index, source.value("id")});
+                 {date.toString(Qt::ISODate), clock, estimate, index, source.value("id")});
 }
 
 bool Planner::scheduleRepeats(const QString &through)
@@ -597,6 +675,8 @@ bool Planner::scheduleRepeats(const QString &through)
     const auto end = qMin(QDate::fromString(through, Qt::ISODate), currentDay.addDays(366));
     if (!end.isValid() || end < currentDay)
         return true;
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
     auto tails = rows("SELECT t.* FROM tasks t WHERE t.repeat>0 AND NOT EXISTS "
                       "(SELECT 1 FROM tasks future WHERE future.previous=t.id)");
     bool writing = false;
@@ -604,18 +684,14 @@ bool Planner::scheduleRepeats(const QString &through)
         auto tail = item.toMap();
         auto [next, index] = nextOccurrence(tail, currentDay);
         while (occurrenceAllowed(tail, next, index) && next <= end) {
-            if (!writing) {
-                if (!write("BEGIN IMMEDIATE"))
-                    return false;
-                writing = true;
-            }
+            writing = true;
             if (!appendOccurrence(tail, next, index))
                 return finish(false);
             tail["id"] = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id");
             next = occurrenceDate(tail, ++index);
         }
     }
-    return !writing || finish(true);
+    return writing ? finish(true) : write("COMMIT");
 }
 
 bool Planner::removeTask(int id, int scope)
@@ -708,7 +784,7 @@ bool Planner::stopRepeating(int id)
 {
     return change("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
                   "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
-                  "UPDATE tasks SET repeat=0,deleted=CASE WHEN id<>? AND done=0 AND "
+                  "UPDATE tasks SET repeat=0,repeat_schedule='',deleted=CASE WHEN id<>? AND done=0 AND "
                   "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END "
                   "WHERE id IN(SELECT id FROM successors)", {id, id});
 }

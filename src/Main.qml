@@ -155,6 +155,12 @@ ApplicationWindow {
         planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
         window.releaseUpdates?.check(preferences.experimentalUpdates)
     }
+    Timer {
+        interval: 24 * 60 * 60 * 1000
+        repeat: true
+        running: !!window.releaseUpdates
+        onTriggered: window.releaseUpdates.check(preferences.experimentalUpdates)
+    }
     Connections {
         target: planner
         function onDayChanged() {

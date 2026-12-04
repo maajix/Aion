@@ -14,6 +14,8 @@
 
 Capture tasks as they come up, then drag them between days on the **Plan** board. Filter by goal, schedule recurring tasks, and keep ideas without a date in **Unscheduled**.
 
+In **Repeat**, give a series a start time and duration. For weekly tasks, **Customize weekdays** lets you set different times or durations on selected days.
+
 [![Aion Plan with goal-colored tasks across the week](docs/screenshots/plan.webp)](docs/screenshots/plan.webp)
 
 ### Focus on one task
@@ -114,11 +116,13 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Updates
 
-Aion checks GitHub Releases when it starts. In **Settings → Updates**, choose **Stable** for regular releases or **Experimental** to also see prereleases. **Download update** opens the newer version’s release page when one is available. The check sends no planner data.
+Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases. A stable version supersedes previews with the same version number, such as `v0.1.3-experimental.2` → `v0.1.3`. **Download update** opens the newer version’s release page. The check sends no planner data.
 
 Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Run `bin/release X.Y.Z` or `bin/release X.Y.Z-experimental.N` to set `VERSION` and the PKGBUILD version together (prereleases become `rcN` so pacman can upgrade them) and create the tag.
 
-Stable releases carry fixes only; new features go through `experimental` first. A tag is what triggers the update notice, so fixes that users would not notice (docs, internal cleanup, polish) get no tag and are bundled into the next release.
+Fetch the current branches and tags before releasing. Use a stable version at least as high as the latest experimental version’s base so preview users receive the stable update. After publishing, merge `main` into `experimental` and use a higher base version for the next preview. Publish stable tags as regular GitHub Releases so both channels can detect them.
+
+New features generally go through `experimental` first. Bundle docs, internal cleanup, and small polish changes into the next release.
 
 ## License
 
