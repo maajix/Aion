@@ -232,6 +232,21 @@ Rectangle {
             }
         }
 
+        Label {
+            Layout.fillWidth: true
+            visible: !!text
+            color: card.shell.muted
+            font.pixelSize: 12
+            text: {
+                if (!card.task.clock && !card.task.repeat_schedule) return ""
+                const minutes = card.task.estimate ? qsTr("%1 min").arg(card.task.estimate) : ""
+                if (!card.task.clock) return minutes
+                const [hour, minute] = card.task.clock.split(":").map(Number)
+                const start = card.shell.hourLabel(hour, minute)
+                return minutes ? qsTr("%1 · %2").arg(start).arg(minutes) : start
+            }
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.preferredHeight: card.completedStackCount > 1 ? 24 : 20

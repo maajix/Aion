@@ -133,7 +133,10 @@ PlannerDialog {
             data.detail_scope = scope
             if (!planner.saveTask(task.id || 0, data)) return false
             repeatRule.replace_future = false
-            if (task.id) task = planner.tasks.find(item => item.id === task.id) || task
+            if (task.id) {
+                delete repeatRule.repeat_schedule
+                task = planner.tasks.find(item => item.id === task.id) || task
+            }
             if (closeEditor) close()
             if (afterSave) afterSave()
             return true
@@ -154,6 +157,39 @@ PlannerDialog {
     readonly property var monthWeeks: [qsTr("First"), qsTr("Second"), qsTr("Third"), qsTr("Fourth"), qsTr("Fifth"), qsTr("Last")]
     readonly property var fullDayNames: [qsTr("Monday"), qsTr("Tuesday"), qsTr("Wednesday"), qsTr("Thursday"), qsTr("Friday"), qsTr("Saturday"), qsTr("Sunday")]
     property var weekDays: [false, false, false, false, false, false, false]
+    component RepeatTimingRow: RowLayout {
+        required property string label
+        property alias clock: startTime.text
+        property alias minutes: duration.text
+        property string defaultClock: ""
+        property string defaultMinutes: ""
+        readonly property bool valid: (!clock || startTime.acceptableInput)
+            && (!minutes || (duration.acceptableInput && Number(minutes) <= 1440))
+        spacing: 9
+
+        Label { text: label; Layout.preferredWidth: 60 }
+        GoalField {
+            id: startTime
+            Layout.fillWidth: true
+            placeholderText: defaultClock || qsTr("HH:MM")
+            Accessible.name: qsTr("%1 start time in HH:MM").arg(label)
+            validator: RegularExpressionValidator { regularExpression: /([01]?[0-9]|2[0-3]):[0-5][0-9]/ }
+        }
+        GoalField {
+            id: duration
+            Layout.fillWidth: true
+            placeholderText: defaultMinutes || qsTr("Minutes")
+            Accessible.name: qsTr("%1 duration in minutes").arg(label)
+            validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}/ }
+        }
+        function timing(useDefaults) {
+            const result = {}
+            if (clock || useDefaults) result.clock = clock ? clock.padStart(5, "0") : ""
+            if (minutes || useDefaults) result.estimate = Number(minutes)
+            return result
+        }
+    }
+
     function unitIndexOf(key) { return Math.max(0, unitKeys.indexOf(String(key || "day").split(":")[0])) }
     function ruleLabel(rule) {
         const key = String(rule.repeat_unit || "day")
@@ -180,6 +216,7 @@ PlannerDialog {
         else openRepeat()
     }
     function openRepeat() {
+        planner.clearError()
         interval.value = repeatRule.repeat || 1
         unit.currentIndex = unitIndexOf(repeatRule.repeat_unit)
         const picked = String(repeatRule.repeat_unit || "").startsWith("week:") ? repeatRule.repeat_unit.slice(5) : ""
@@ -195,6 +232,17 @@ PlannerDialog {
         starts.text = day.text || planner.today
         ending.currentIndex = repeatRule.repeat_until ? 1 : 0
         until.text = repeatRule.repeat_until || ""
+        const schedule = JSON.parse(repeatRule.repeat_schedule || task.repeat_schedule || "{}")
+        seriesTiming.clock = schedule[0]?.clock ?? time.text
+        const minutes = schedule[0]?.estimate ?? estimate.value
+        seriesTiming.minutes = minutes ? String(minutes) : ""
+        customWeekdays.checked = Object.keys(schedule).some(key => key !== "0")
+        for (let i = 0; i < weekdayTiming.count; ++i) {
+            const row = weekdayTiming.itemAt(i)
+            row.clock = schedule[i + 1]?.clock ?? ""
+            row.minutes = String(schedule[i + 1]?.estimate ?? "")
+        }
+        repeatDialog.originalTiming = JSON.stringify(repeatDialog.timing())
         repeatDialog.open()
     }
 
@@ -586,7 +634,21 @@ PlannerDialog {
         id: repeatDialog
         anchors.centerIn: Overlay.overlay
         width: Math.min(440, (Overlay.overlay ? Overlay.overlay.width : 464) - 24)
+        height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 700) - 24)
         title: qsTr("Repeat")
+        property string originalTiming
+        readonly property bool showWeekdayTiming: unit.currentIndex === 1 && editor.weekDays.some(d => d)
+        function timing() {
+            const schedule = {0: seriesTiming.timing(true)}
+            if (showWeekdayTiming && customWeekdays.checked) {
+                editor.weekDays.forEach((selected, i) => {
+                    if (!selected) return
+                    const row = weekdayTiming.itemAt(i).timing(false)
+                    if (Object.keys(row).length) schedule[i + 1] = row
+                })
+            }
+            return schedule
+        }
         header: Item {
             implicitHeight: 72
             RowLayout {
@@ -621,82 +683,125 @@ PlannerDialog {
         ColumnLayout {
             anchors.fill: parent
             spacing: 11
-            Rectangle {
+            ScrollView {
+                id: repeatScroll
                 Layout.fillWidth: true
-                Layout.preferredHeight: 61
-                color: "#1b1b1e"
-                border.color: "#303036"
-                radius: 11
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 10
-                    spacing: 9
-                    Label { text: qsTr("Every"); color: "#a0a0a9" }
-                    IntervalStepper { id: interval; Layout.preferredWidth: 77; from: 1; to: 365; editable: true }
-                    GoalSelect { id: unit; Layout.fillWidth: true; model: editor.units }
-                }
-            }
-            RowLayout {
-                visible: unit.currentIndex === 2
-                Layout.fillWidth: true
-                spacing: 9
-                Label { text: qsTr("Monthly pattern"); color: "#a0a0a9"; Layout.preferredWidth: 60; wrapMode: Text.WordWrap }
-                GoalSelect { id: monthMode; Layout.fillWidth: true; model: [qsTr("Day of the month"), qsTr("Last day"), qsTr("Weekday of the month")] }
-            }
-            RowLayout {
-                visible: unit.currentIndex === 2 && monthMode.currentIndex === 2
-                Layout.fillWidth: true
-                spacing: 9
-                GoalSelect { id: monthWeek; Layout.fillWidth: true; model: editor.monthWeeks; Accessible.name: qsTr("Week of the month") }
-                GoalSelect { id: monthDay; Layout.fillWidth: true; model: editor.fullDayNames; Accessible.name: qsTr("Weekday of the month") }
-            }
-            RowLayout {
-                visible: unit.currentIndex === 1
-                Layout.fillWidth: true
-                spacing: 4
-                Repeater {
-                    model: editor.dayNames
-                    delegate: PlannerButton {
-                        required property string modelData
-                        required property int index
+                Layout.fillHeight: true
+                implicitHeight: repeatFields.implicitHeight
+                contentWidth: availableWidth
+                contentHeight: repeatFields.implicitHeight
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+
+                ColumnLayout {
+                    id: repeatFields
+                    width: repeatScroll.availableWidth
+                    spacing: 11
+                    Rectangle {
                         Layout.fillWidth: true
-                        text: modelData
-                        selected: editor.weekDays[index]
-                        font.pixelSize: 12
-                        background: Rectangle {
-                            radius: 5
-                            color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.18) : parent.palette.base
-                            border.width: 1
-                            border.color: parent.selected ? parent.palette.highlight : parent.palette.mid
-                        }
-                        onClicked: {
-                            const copy = editor.weekDays.slice()
-                            copy[index] = !copy[index]
-                            editor.weekDays = copy
+                        Layout.preferredHeight: 61
+                        color: "#1b1b1e"
+                        border.color: "#303036"
+                        radius: 11
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 9
+                            Label { text: qsTr("Every"); color: "#a0a0a9" }
+                            IntervalStepper { id: interval; Layout.preferredWidth: 77; from: 1; to: 365; editable: true }
+                            GoalSelect { id: unit; Layout.fillWidth: true; model: editor.units }
                         }
                     }
-                }
-            }
-            RowLayout {
-                Label { text: qsTr("Pin"); Layout.preferredWidth: 60 }
-                GoalSelect { id: pin; Layout.fillWidth: true; model: [qsTr("Top"), qsTr("None"), qsTr("Bottom")] }
-            }
-            RowLayout {
-                Label { text: qsTr("Starts"); Layout.preferredWidth: 60 }
-                DateField { id: starts; Layout.fillWidth: true }
-            }
-            RowLayout {
-                Label { text: qsTr("Ends"); Layout.preferredWidth: 60 }
-                GoalSelect { id: ending; Layout.fillWidth: true; model: [qsTr("Never"), qsTr("On date")] }
-            }
-            DateField { id: until; visible: ending.currentIndex === 1; Layout.fillWidth: true }
-            RowLayout {
-                Label { text: qsTr("Timezone"); Layout.preferredWidth: 60 }
-                GoalField {
-                    Layout.fillWidth: true
-                    text: planner.systemTimeZone
-                    readOnly: true
-                    Accessible.name: qsTr("Series timezone")
+                    RowLayout {
+                        visible: unit.currentIndex === 2
+                        Layout.fillWidth: true
+                        spacing: 9
+                        Label { text: qsTr("Monthly pattern"); color: "#a0a0a9"; Layout.preferredWidth: 60; wrapMode: Text.WordWrap }
+                        GoalSelect { id: monthMode; Layout.fillWidth: true; model: [qsTr("Day of the month"), qsTr("Last day"), qsTr("Weekday of the month")] }
+                    }
+                    RowLayout {
+                        visible: unit.currentIndex === 2 && monthMode.currentIndex === 2
+                        Layout.fillWidth: true
+                        spacing: 9
+                        GoalSelect { id: monthWeek; Layout.fillWidth: true; model: editor.monthWeeks; Accessible.name: qsTr("Week of the month") }
+                        GoalSelect { id: monthDay; Layout.fillWidth: true; model: editor.fullDayNames; Accessible.name: qsTr("Weekday of the month") }
+                    }
+                    RowLayout {
+                        visible: unit.currentIndex === 1
+                        Layout.fillWidth: true
+                        spacing: 4
+                        Repeater {
+                            model: editor.dayNames
+                            delegate: PlannerButton {
+                                required property string modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                text: modelData
+                                selected: editor.weekDays[index]
+                                font.pixelSize: 12
+                                background: Rectangle {
+                                    radius: 5
+                                    color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.18) : parent.palette.base
+                                    border.width: 1
+                                    border.color: parent.selected ? parent.palette.highlight : parent.palette.mid
+                                }
+                                onClicked: {
+                                    const copy = editor.weekDays.slice()
+                                    copy[index] = !copy[index]
+                                    editor.weekDays = copy
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Label { text: qsTr("Start time"); Layout.fillWidth: true; Layout.leftMargin: 69 }
+                        Label { text: qsTr("Duration (min)"); Layout.fillWidth: true }
+                    }
+                    RepeatTimingRow {
+                        id: seriesTiming
+                        Layout.fillWidth: true
+                        label: qsTr("Default")
+                    }
+                    CheckBox {
+                        id: customWeekdays
+                        visible: repeatDialog.showWeekdayTiming
+                        text: qsTr("Customize weekdays")
+                    }
+                    Repeater {
+                        id: weekdayTiming
+                        model: editor.dayNames
+                        delegate: RepeatTimingRow {
+                            required property int index
+                            required property string modelData
+                            Layout.fillWidth: true
+                            visible: repeatDialog.showWeekdayTiming && customWeekdays.checked && editor.weekDays[index]
+                            label: modelData
+                            defaultClock: seriesTiming.clock
+                            defaultMinutes: seriesTiming.minutes
+                        }
+                    }
+                    RowLayout {
+                        Label { text: qsTr("Pin"); Layout.preferredWidth: 60 }
+                        GoalSelect { id: pin; Layout.fillWidth: true; model: [qsTr("Top"), qsTr("None"), qsTr("Bottom")] }
+                    }
+                    RowLayout {
+                        Label { text: qsTr("Starts"); Layout.preferredWidth: 60 }
+                        DateField { id: starts; Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Label { text: qsTr("Ends"); Layout.preferredWidth: 60 }
+                        GoalSelect { id: ending; Layout.fillWidth: true; model: [qsTr("Never"), qsTr("On date")] }
+                    }
+                    DateField { id: until; visible: ending.currentIndex === 1; Layout.fillWidth: true }
+                    RowLayout {
+                        Label { text: qsTr("Timezone"); Layout.preferredWidth: 60 }
+                        GoalField {
+                            Layout.fillWidth: true
+                            text: planner.systemTimeZone
+                            readOnly: true
+                            Accessible.name: qsTr("Series timezone")
+                        }
+                    }
                 }
             }
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#333339" }
@@ -725,6 +830,10 @@ PlannerDialog {
                 PlannerButton {
                     text: qsTr("Save")
                     primary: true
+                    enabled: seriesTiming.valid && editor.weekDays.every((selected, i) => {
+                        const row = weekdayTiming.itemAt(i)
+                        return !selected || !row || !row.visible || row.valid
+                    })
                     onClicked: {
                         const oldRule = editor.repeatRule
                         const nextRule = {
@@ -742,8 +851,15 @@ PlannerDialog {
                         nextRule.replace_future = !!oldRule.replace_future || (!!oldRule.repeat
                             && (oldRule.repeat !== nextRule.repeat || oldRule.repeat_unit !== nextRule.repeat_unit
                                 || oldRule.repeat_until !== nextRule.repeat_until || day.text !== starts.text))
+                        const timing = JSON.stringify(repeatDialog.timing())
+                        const timingEdited = timing !== repeatDialog.originalTiming
+                        const savedTiming = oldRule.repeat_schedule || editor.task.repeat_schedule
+                        if (!oldRule.repeat || timingEdited || (nextRule.replace_future && savedTiming))
+                            nextRule.repeat_schedule = timing
+                        else if (oldRule.repeat_schedule)
+                            nextRule.repeat_schedule = oldRule.repeat_schedule
                         if (editor.task.id && oldRule.repeat && !nextRule.replace_future
-                            && oldRule.repeat_pin !== nextRule.repeat_pin) {
+                            && !timingEdited && oldRule.repeat_pin !== nextRule.repeat_pin) {
                             if (!planner.setRepeatPin(editor.task.id, nextRule.repeat_pin)) return
                             editor.repeatRule = nextRule
                             editor.task = planner.tasks.find(item => item.id === editor.task.id) || editor.task
@@ -757,6 +873,11 @@ PlannerDialog {
                             editor.repeatRule = oldRule
                             day.text = oldDay
                             return
+                        }
+                        if (editor.task.id) {
+                            day.text = editor.task.day || ""
+                            time.text = editor.task.clock || ""
+                            estimate.value = editor.task.estimate || 0
                         }
                         dayM.text = day.text
                         repeatDialog.close()

@@ -29,6 +29,29 @@ current=$(git rev-parse --abbrev-ref HEAD)
 [ -z "$(git status --porcelain)" ] || { echo "working tree is not clean" >&2; exit 1; }
 ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "tag $tag already exists" >&2; exit 1; }
 
+if [ "$branch" = experimental ]; then
+    git merge-base --is-ancestor main HEAD &&
+        { ! git rev-parse -q --verify refs/remotes/origin/main >/dev/null ||
+          git merge-base --is-ancestor origin/main HEAD; } ||
+        { echo "Merge the latest main into experimental before releasing." >&2; exit 1; }
+    latest_stable=$(git tag --list | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n 1)
+    base=${version%-experimental.*}
+    if [ -n "$latest_stable" ] &&
+       { [ "$base" = "$latest_stable" ] ||
+         [ "$(printf '%s\n' "$latest_stable" "$base" | sort -V | tail -n 1)" != "$base" ]; }; then
+        echo "Use an experimental version newer than stable $latest_stable." >&2
+        exit 1
+    fi
+else
+    latest_preview=$(git tag --list 'v*-experimental.*' |
+        sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)-experimental\.[0-9]+$/\1/p' | sort -V | tail -n 1)
+    if [ -n "$latest_preview" ] &&
+       [ "$(printf '%s\n' "$latest_preview" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+        echo "Use a stable version of at least $latest_preview so experimental users receive it." >&2
+        exit 1
+    fi
+fi
+
 echo "VERSION -> $version"
 echo "pkgver  -> $pkgver (pkgrel=1)"
 echo "tag     -> $tag on $branch"

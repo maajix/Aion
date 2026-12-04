@@ -77,6 +77,7 @@ private slots:
     void initTestCase() { QQuickStyle::setStyle("Basic"); }
     void timeEdit();
     void recurringDetailsAndPastTime();
+    void recurringTiming();
     void pinAfterDeletingOccurrence();
     void staleTimer();
     void preferences();
@@ -140,6 +141,7 @@ void Regressions::updateChannels()
     const QJsonArray promoted{release("v0.1.10"), release("v0.1.10-experimental.10", true)};
     QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", false), QString("v0.1.10"));
     QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.10-experimental.10", true), QString("v0.1.10"));
+    QCOMPARE(ReleaseUpdates::selectUpdate(promoted, "0.1.9", true), QString("v0.1.10"));
     QVERIFY(ReleaseUpdates::selectUpdate(promoted, "0.1.10", true).isEmpty());
 
     const QJsonArray titled{
@@ -342,6 +344,97 @@ void Regressions::recurringDetailsAndPastTime()
     QVERIFY(planner.taskEditScopes(monthly).value("future").toBool());
     QVERIFY(planner.updateTaskDetails(monthly, {{"title", "Just today"}}));
     QCOMPARE(findRow(planner.tasks(), "previous", monthly).value("title").toString(), QString("Monthly"));
+}
+
+void Regressions::recurringTiming()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    QVariantMap meeting;
+    {
+        Planner legacy(path);
+        const auto sunday = legacy.shiftDay(legacy.weekStart(legacy.today()), 6);
+        QVERIFY(legacy.saveTask(0, {{"title", "Meeting"}, {"day", sunday}}));
+        meeting = legacy.tasks().first().toMap();
+    }
+    QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN repeat_schedule"));
+    QVERIFY(execute(path, "PRAGMA user_version=5"));
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto id = meeting.value("id");
+    meeting = findRow(planner.tasks(), "id", id);
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    window->resize(1000, 660);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *editor = qmlContext(window)->objectForName("taskEditor");
+    QVERIFY(editor);
+    QVERIFY(QMetaObject::invokeMethod(editor, "showTask", QVariant(meeting), QVariant(""), QVariant()));
+    QVERIFY(QMetaObject::invokeMethod(editor, "openRepeat"));
+    const auto item = [window](const char *property, const QString &value) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) { return item->property(property) == value; });
+    };
+    QTRY_VERIFY(item("currentText", "day"));
+    QVERIFY(item("currentText", "day")->setProperty("currentIndex", 1));
+    const auto button = [window](const QString &text) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) { return item->property("text") == text; });
+    };
+    QTRY_VERIFY(button("Mon"));
+    for (const auto *day : {"Mon", "Tue", "Wed", "Thu", "Fri"}) {
+        auto *weekday = button(day);
+        QVERIFY(weekday);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(weekday));
+    }
+    auto *defaults = item("label", "Default");
+    QVERIFY(defaults);
+    QVERIFY(defaults->setProperty("clock", "9:00"));
+    QVERIFY(defaults->setProperty("minutes", "45"));
+    auto *custom = button("Customize weekdays");
+    QVERIFY(custom);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(custom));
+    auto *mondayTiming = item("label", "Mon");
+    QVERIFY(mondayTiming && mondayTiming->isVisible());
+    QVERIFY(mondayTiming->setProperty("clock", "10:00"));
+    auto *save = button("Save");
+    QVERIFY(save && save->isEnabled());
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(save));
+
+    const auto monday = planner.shiftDay(meeting.value("day").toString(), 1);
+    const auto tuesday = planner.shiftDay(monday, 1);
+    const auto wednesday = planner.shiftDay(monday, 2);
+    const auto taskOn = [&](const QString &day) { return findRow(planner.tasks(), "day", day); };
+    QTRY_COMPARE(taskOn(monday).value("id"), id);
+    QCOMPARE(taskOn(monday).value("clock").toString(), QString("10:00"));
+    QCOMPARE(taskOn(tuesday).value("clock").toString(), QString("09:00"));
+    QCOMPARE(taskOn(tuesday).value("estimate").toInt(), 45);
+    QVERIFY(taskOn(planner.shiftDay(monday, 5)).isEmpty());
+
+    auto next = taskOn(tuesday);
+    const auto nextId = next.value("id");
+    next.insert("notes", "Keep this note");
+    next.remove("repeat_schedule");
+    QVERIFY(planner.saveTask(nextId.toInt(), next));
+    const auto done = taskOn(wednesday);
+    QVERIFY(planner.setDone(done.value("id").toInt(), true));
+    auto rule = taskOn(monday);
+    rule.insert("repeat_schedule", R"({"0":{"clock":"08:30","estimate":30},"1":{"clock":"10:00","estimate":45}})");
+    QVERIFY(planner.saveTask(id.toInt(), rule));
+    QCOMPARE(taskOn(tuesday).value("id"), nextId);
+    QCOMPARE(taskOn(tuesday).value("notes").toString(), QString("Keep this note"));
+    QCOMPARE(taskOn(tuesday).value("clock").toString(), QString("08:30"));
+    QCOMPARE(findRow(planner.tasks(), "id", done.value("id")).value("estimate").toInt(), 45);
+    QVERIFY(planner.scheduleRepeats(planner.shiftDay(monday, 28)));
+    QCOMPARE(taskOn(planner.shiftDay(monday, 21)).value("clock").toString(), QString("10:00"));
+    QCOMPARE(taskOn(planner.shiftDay(monday, 22)).value("estimate").toInt(), 30);
 }
 
 void Regressions::pinAfterDeletingOccurrence()
