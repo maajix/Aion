@@ -5,12 +5,14 @@ pkgdesc='Local desktop planner and focus timer'
 arch=('x86_64' 'aarch64')
 license=('MIT' 'OFL-1.1')
 depends=('qt6-base' 'qt6-declarative')
-optdepends=('qt6-wayland: native Wayland support')
+optdepends=('qt6-wayland: native Wayland support'
+            'xdg-terminal-exec: open the terminal for signed updates'
+            'sudo: authorize signed updates')
 makedepends=('gcc' 'make')
 
 build() {
     cd "$srcdir"
-    qmake6 "$startdir/../aion.pro"
+    qmake6 "$startdir/../aion.pro" CONFIG+=aion_arch_package
     make
 }
 

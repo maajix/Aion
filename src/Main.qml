@@ -35,6 +35,15 @@ ApplicationWindow {
     palette.highlightedText: dark ? "#170b2a" : "#fffaff"
     property string page: "home"
     property var releaseUpdates: null
+    property bool restartingForUpdate: false
+    readonly property bool restartReady: releaseUpdates?.status === "installed" && !hasFocus && keysFree
+    onRestartReadyChanged: if (restartReady) Qt.callLater(window.restartAfterUpdate)
+    function restartAfterUpdate() {
+        if (!restartReady || restartingForUpdate) return
+        restartingForUpdate = true
+        if (focusTimer.visible) restoreMainWindow()
+        window.close()
+    }
     property var celebration: null
     function celebrate(goalId) {
         const goal = planner.goals.find(item => item.id === goalId)

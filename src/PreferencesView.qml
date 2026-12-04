@@ -183,6 +183,9 @@ GridLayout {
             description: {
                 const updates = preferences.shell.releaseUpdates
                 if (!updates) return ""
+                if (updates.status === "installing") return qsTr("Follow the installation in the terminal.")
+                if (updates.status === "install-incomplete") return qsTr("Installation did not complete. You can try again.")
+                if (updates.status === "installed") return qsTr("Update installed. Aion will reopen when you finish your focus session or editing.")
                 if (updates.availableTag) return qsTr("%1 is available.").arg(updates.availableTag)
                 if (updates.status === "checking") return qsTr("Checking for updates…")
                 if (updates.status === "error") return qsTr("Could not check GitHub for updates.")
@@ -191,10 +194,22 @@ GridLayout {
             }
             PlannerButton {
                 readonly property var updates: preferences.shell.releaseUpdates
-                text: updates?.availableTag ? qsTr("Download update") : qsTr("Check for updates")
-                enabled: !!updates && updates.status !== "checking"
+                visible: !!updates?.availableTag && !updates.canInstall && updates.status === "ready"
+                text: qsTr("Check for updates")
+                quiet: true
+                onClicked: updates.check(preferences.settings.experimentalUpdates)
+            }
+            PlannerButton {
+                readonly property var updates: preferences.shell.releaseUpdates
+                visible: updates?.status !== "installed"
+                enabled: !!updates && updates.status !== "checking" && updates.status !== "installing"
+                text: updates?.status === "installing" ? qsTr("Installing update…")
+                    : updates?.status === "install-incomplete" ? qsTr("Retry update")
+                    : updates?.canInstall ? qsTr("Install update")
+                    : updates?.availableTag ? qsTr("Download update") : qsTr("Check for updates")
                 onClicked: {
-                    if (updates.availableTag) Qt.openUrlExternally(updates.releaseUrl)
+                    if (updates.canInstall) updates.installUpdate()
+                    else if (updates.availableTag) Qt.openUrlExternally(updates.releaseUrl)
                     else updates.check(preferences.settings.experimentalUpdates)
                 }
             }

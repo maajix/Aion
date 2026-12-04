@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QMenu>
+#include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
@@ -19,6 +20,8 @@
 #include <memory>
 
 namespace {
+int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &restart);
+
 int startupError(QCoreApplication &app, bool cli, const QString &message)
 {
     if (cli) {
@@ -60,16 +63,32 @@ int main(int argc, char **argv)
     QLockFile lock(directory + "/desktop.lock");
     if (!lock.tryLock())
         return startupError(*app, cli, QObject::tr("Close the other Aion process and try again."));
+    const auto executable = app->applicationFilePath();
+    bool restart = false;
+    const int result = runAion(*app, cli, directory, restart);
+    if (result != 0 || !restart)
+        return result;
+
+    lock.unlock();
+    if (QProcess::startDetached(executable, {}))
+        return 0;
+    qWarning("Aion could not relaunch after installing the update.");
+    return 1;
+}
+
+namespace {
+int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &restart)
+{
     Planner planner(directory + "/planner.sqlite3");
     if (!planner.ready())
-        return startupError(*app, cli, planner.error());
+        return startupError(app, cli, planner.error());
     if (cli) {
         QTextStream(stdout) << QJsonDocument::fromVariant(planner.exportData()).toJson();
         return 0;
     }
 
     DevicePreferences preferences(directory + "/preferences.ini");
-    ReleaseUpdates releaseUpdates(app->applicationVersion());
+    ReleaseUpdates releaseUpdates(app.applicationVersion());
     QQmlApplicationEngine engine;
     engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)}});
     auto *context = engine.rootContext();
@@ -96,5 +115,8 @@ int main(int argc, char **argv)
     });
     QObject::connect(focusTimer, &QWindow::visibleChanged, &tray, &QSystemTrayIcon::setVisible);
     tray.setVisible(focusTimer->isVisible());
-    return app->exec();
+    const int result = app.exec();
+    restart = window->property("restartingForUpdate").toBool();
+    return result;
+}
 }

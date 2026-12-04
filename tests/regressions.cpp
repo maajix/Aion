@@ -73,11 +73,44 @@ private slots:
     void pinAfterDeletingOccurrence();
     void staleTimer();
     void preferences();
+    void signedReleaseAssets();
     void updateChannels();
     void updateChannelSetting();
     void desktopFlows();
     void focusTimer();
+    void restartAfterUpdate();
 };
+
+void Regressions::signedReleaseAssets()
+{
+    const QByteArray defaultPolicy = "SigLevel = PackageRequired\nSigLevel = PackageTrustedOnly\n";
+    QVERIFY(ReleaseUpdates::requiresTrustedSignatures(defaultPolicy));
+    QVERIFY(ReleaseUpdates::requiresTrustedSignatures(
+        "RemoteFileSigLevel = PackageRequired\nRemoteFileSigLevel = PackageTrustedOnly\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures(
+        defaultPolicy + "RemoteFileSigLevel = PackageOptional\nRemoteFileSigLevel = PackageTrustedOnly\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures(
+        defaultPolicy + "RemoteFileSigLevel = PackageRequired\nRemoteFileSigLevel = PackageTrustAll\n"));
+    QVERIFY(!ReleaseUpdates::requiresTrustedSignatures({}));
+    const QString tag = "v0.1.3-experimental.1";
+    const QString package = "aion-x86_64.pkg.tar.zst";
+    const auto asset = [](const QString &name, const QString &state = "uploaded", int size = 100) {
+        return QJsonObject{{"name", name}, {"state", state}, {"size", size}};
+    };
+    const auto release = [&tag](const QJsonArray &assets) {
+        return QJsonArray{QJsonObject{{"tag_name", tag}, {"assets", assets}}};
+    };
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package)}), tag, "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "starter")}),
+        tag, "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "uploaded", 0)}),
+        tag, "x86_64").isEmpty());
+    const auto signedRelease = release({asset(package), asset(package + ".sig")});
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "x86_64"),
+        QUrl("https://github.com/maajix/Aion/releases/download/" + tag + "/" + package));
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "arm64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, "../other", "x86_64").isEmpty());
+}
 
 void Regressions::updateChannels()
 {
@@ -139,6 +172,64 @@ void Regressions::updateChannelSetting()
     QTRY_VERIFY(!preferences.value("experimentalUpdates", true).toBool());
     QCOMPARE(updates.property("calls").property("length").toInt(), 3);
     QCOMPARE(updates.property("calls").property(2).toBool(), false);
+
+    auto available = engine.evaluate(
+        "({status: 'ready', availableTag: 'v0.1.4', canInstall: false, checked: false,"
+        " installCalled: false, check: function() { this.checked = true },"
+        " installUpdate: function() { this.installCalled = true; return true }})");
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(available)));
+    QTRY_VERIFY(radio("Download update") && radio("Check for updates"));
+    QVERIFY(QMetaObject::invokeMethod(radio("Check for updates"), "clicked"));
+    QVERIFY(available.property("checked").toBool());
+    available.setProperty("canInstall", true);
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(QJSValue())));
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(available)));
+    QTRY_VERIFY(radio("Install update"));
+    QVERIFY(QMetaObject::invokeMethod(radio("Install update"), "clicked"));
+    QVERIFY(available.property("installCalled").toBool());
+}
+
+void Regressions::restartAfterUpdate()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Test update"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Test update").value("id").toInt();
+    QVERIFY(planner.startFocus(task));
+    const int session = planner.active().value("sessionId").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "showFocusTimer"));
+
+    const auto installed = engine.evaluate("({status: 'installed'})");
+    QVERIFY(window->setProperty("releaseUpdates", QVariant::fromValue(installed)));
+    QCoreApplication::processEvents();
+    QVERIFY(!window->property("restartingForUpdate").toBool());
+    auto *timer = window->findChild<QQuickWindow *>("focusTimer");
+    QVERIFY(timer && timer->isVisible());
+    QCOMPARE(planner.active().value("sessionId").toInt(), session);
+
+    QVERIFY(QMetaObject::invokeMethod(window, "restoreMainWindow"));
+    QVERIFY(QMetaObject::invokeMethod(window, "newTask"));
+    auto *editor = qmlContext(window)->objectForName("taskEditor");
+    QTRY_VERIFY(editor && editor->property("visible").toBool());
+    QVERIFY(planner.stopCurrentFocus(session));
+    QCoreApplication::processEvents();
+    QVERIFY(!window->property("restartingForUpdate").toBool());
+    QVERIFY(window->isVisible());
+
+    QVERIFY(QMetaObject::invokeMethod(editor, "close"));
+    QTRY_VERIFY(window->property("restartingForUpdate").toBool());
+    QVERIFY(!window->isVisible());
 }
 
 void Regressions::timeEdit()

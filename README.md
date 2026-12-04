@@ -116,7 +116,9 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Updates
 
-Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases. A stable version supersedes previews with the same version number, such as `v0.1.3-experimental.2` → `v0.1.3`. **Download update** opens the newer version’s release page. The check sends no planner data.
+Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases. A stable version supersedes previews with the same version number, such as `v0.1.3-experimental.2` → `v0.1.3`. The check sends no planner data.
+
+On Arch and Omarchy, **Install update** opens a terminal for pacman to verify and install the signed package. Direct installation requires `xdg-terminal-exec`, `sudo`, and the Aion signing key trusted by pacman. Aion reopens after installation once any active focus session or editor closes. **Download update** opens the release page when direct installation is unavailable, and **Check for updates** fetches the latest release files again.
 
 Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Run `bin/release X.Y.Z` or `bin/release X.Y.Z-experimental.N` to set `VERSION` and the PKGBUILD version together (prereleases become `rcN` so pacman can upgrade them) and create the tag.
 
