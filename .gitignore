@@ -1,4 +1,5 @@
 /build/
+/build-tests/
 /pkgbuild/src/
 /pkgbuild/pkg/
 /pkgbuild/*.pkg.tar.*
