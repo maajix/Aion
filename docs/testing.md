@@ -91,6 +91,8 @@ fast QTest-level tests is the way to raise it. The CI mutation job enforces the
 
 `.github/workflows/ci.yml` builds and runs all three suites on every push and
 pull request targeting `experimental` or `main` (Qt 6.8 via the install-qt
-action, headless). `.github/workflows/mutation.yml` runs `tests/mutate.sh`
-weekly, on demand, and on changes to the planner or its tests, uploads the
-report and fails below the score threshold.
+action, headless) and uploads the suite logs as a `test-reports` artifact.
+`.github/workflows/mutation.yml` runs `tests/mutate.sh` weekly, on demand, and
+on changes to the planner or its tests, uploads the report and fails below the
+score threshold. CodeQL security scanning is configured separately by the repo
+owner and intentionally not duplicated here.

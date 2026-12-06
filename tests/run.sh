@@ -46,7 +46,7 @@ run_qtest_suite() { # <name> <project.pro> <binary>
         return
     fi
     echo "==> ${name}: running"
-    if ! (cd "$dir" && "./$binary"); then FAILED+=("$name"); fi
+    if ! (cd "$dir" && "./$binary" 2>&1 | tee "$dir/run.log"); then FAILED+=("$name"); fi
 }
 
 if [[ "$FILTER" == all || "$FILTER" == regressions ]]; then
@@ -74,7 +74,7 @@ if [[ "$FILTER" == all || "$FILTER" == qml ]]; then
     if [[ -z "$QMLTEST" ]]; then
         echo "    error: qmltestrunner not found (qt6-declarative-dev-tools); skipping QML suite" >&2
         FAILED+=("qml (qmltestrunner missing)")
-    elif ! "$QMLTEST" -input tests/qmltests; then
+    elif ! { "$QMLTEST" -input tests/qmltests 2>&1 | tee "$BUILD/qml-run.log"; }; then
         FAILED+=("qml")
     fi
 fi
