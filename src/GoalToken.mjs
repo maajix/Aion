@@ -11,8 +11,9 @@ export function query(raw) {
 }
 
 export function suggestions(goals, text) {
-    var matches = active(goals).filter(function (goal) { return goal.title.toLowerCase().indexOf(text) >= 0 })
-    if (matches.length === 1 && matches[0].title.toLowerCase() === text)
+    var needle = String(text === undefined || text === null ? "" : text).toLowerCase()
+    var matches = active(goals).filter(function (goal) { return goal.title.toLowerCase().indexOf(needle) >= 0 })
+    if (matches.length === 1 && matches[0].title.toLowerCase() === needle)
         return []
     return matches
 }

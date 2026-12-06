@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ClockTime.mjs" as Clock
 import "GoalToken.mjs" as Token
 
 PlannerDialog {
@@ -51,14 +52,8 @@ PlannerDialog {
         bottomPadding: 0
     }
 
-    function toMinute(value) {
-        if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) return -1
-        return Number(value.slice(0, 2)) * 60 + Number(value.slice(3, 5))
-    }
-    function toClock(minute) {
-        return String(Math.floor(minute % 1440 / 60)).padStart(2, "0") + ":"
-            + String(minute % 60).padStart(2, "0")
-    }
+    function toMinute(value) { return Clock.toMinute(value) }
+    function toClock(minute) { return Clock.toClock(minute) }
     function chooseTask(task) {
         taskId = task.id
         taskSearch.text = task.title

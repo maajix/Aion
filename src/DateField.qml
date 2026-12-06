@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "ClockTime.mjs" as Clock
 
 Rectangle {
     id: dateField
@@ -13,10 +14,7 @@ Rectangle {
     border.color: field.activeFocus || calendar.visible ? palette.highlight : palette.mid
     radius: 5
 
-    function iso(day) {
-        return String(day.getFullYear()).padStart(4, "0") + "-"
-            + String(day.getMonth() + 1).padStart(2, "0") + "-" + String(day.getDate()).padStart(2, "0")
-    }
+    function iso(day) { return Clock.isoDate(day) }
 
     RowLayout {
         anchors.fill: parent
