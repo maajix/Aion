@@ -41,7 +41,7 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.*'
-          modules: '["qtdeclarative", "qtshadertools", "qtlanguageserver"]'
+          modules: qtdeclarative qtshadertools qtlanguageserver
           cache: true
 
       - name: Run mutation tests
