@@ -72,6 +72,8 @@ To build a native binary, install a C++17 compiler, Make, qmake6, Qt 6.8 or newe
 ./build/aion
 ```
 
+Run every test suite (C++ and QML) with `tests/run.sh`; see [docs/testing.md](docs/testing.md) for what each suite covers and how to run Mull mutation testing.
+
 </details>
 
 <details>

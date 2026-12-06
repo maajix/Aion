@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [experimental, main]
+  pull_request:
+    branches: [experimental, main]
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          modules: '["qtdeclarative", "qtshadertools", "qtlanguageserver"]'
+          cache: true
+
+      - name: Build the app
+        run: |
+          mkdir -p build
+          cd build
+          qmake ../aion.pro
+          make -j"$(nproc)"
+
+      - name: Run all test suites
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: tests/run.sh

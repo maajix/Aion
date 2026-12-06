@@ -1,0 +1,57 @@
+name: Mutation testing
+
+on:
+  schedule:
+    - cron: '18 4 * * 1'   # Mondays, cheap enough to keep the floor honest
+  workflow_dispatch:
+  pull_request:
+    branches: [experimental, main]
+    paths:
+      - src/planner.cpp
+      - src/planner.h
+      - tests/dates.cpp
+      - tests/dates.pro
+      - mull.yml
+      - tests/mutate.sh
+
+jobs:
+  mull:
+    runs-on: ubuntu-24.04
+    env:
+      MULL_VERSION: 0.39.1
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 clang-18
+
+      - name: Install Mull (IR plugin must match clang-18)
+        run: |
+          base=https://github.com/mull-project/mull/releases/download/$MULL_VERSION
+          curl -sSLO $base/Mull-$MULL_VERSION-ubuntu-amd64-24.04.deb
+          curl -sSLO $base/Mull-18-$MULL_VERSION-LLVM-18.1.3-ubuntu-amd64-24.04.deb
+          sudo dpkg -i Mull-$MULL_VERSION-ubuntu-amd64-24.04.deb \
+                      Mull-18-$MULL_VERSION-LLVM-18.1.3-ubuntu-amd64-24.04.deb
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          modules: '["qtdeclarative", "qtshadertools", "qtlanguageserver"]'
+          cache: true
+
+      - name: Run mutation tests
+        run: |
+          export LD_LIBRARY_PATH="$(qmake -query QT_INSTALL_LIBS)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          tests/mutate.sh
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mull-report
+          path: build-tests/mutation/report/

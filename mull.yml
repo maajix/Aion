@@ -1,0 +1,9 @@
+# Mull mutation testing configuration (https://mull.lt).
+# Used by the clang IR plugin at build time and by mull-runner at run time;
+# see tests/mutate.sh. Set MULL_CONFIG to point tools at this file when they
+# run from a different directory.
+
+# Only mutate production code; test code mutations would only measure
+# whether the tests assert on themselves.
+includePaths:
+  - src/planner\.cpp$
