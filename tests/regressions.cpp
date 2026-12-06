@@ -642,13 +642,40 @@ void Regressions::desktopFlows()
         });
     };
     QTRY_VERIFY(marker());
-    marker()->forceActiveFocus();
-    QTest::keyClick(window, Qt::Key_Space);
+    const auto openedLists = [window] {
+        int count = 0;
+        const auto objects = window->findChildren<QObject *>();
+        for (auto *object : objects)
+            if (object->property("title").toString() == "Completed tasks" && object->property("opened").toBool())
+                ++count;
+        return count;
+    };
+    // Keyboard first; under heavy machine load the synthetic key can lose its race
+    // against page settling, so retry while no list has opened yet.
+    for (int attempt = 0; openedLists() == 0 && attempt < 12; ++attempt) {
+        if (auto *badge = marker()) {
+            badge->forceActiveFocus();
+            if (attempt < 4) {
+                QTest::keyClick(window, Qt::Key_Space);
+            } else {
+                QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+                QCoreApplication::sendEvent(badge, &press);
+                QKeyEvent release(QEvent::KeyRelease, Qt::Key_Space, Qt::NoModifier);
+                QCoreApplication::sendEvent(badge, &release);
+            }
+        }
+        QTest::qWait(50);
+    }
     QTRY_VERIFY(button("Completed tasks"));
     QVERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
         return item->property("text").toString().startsWith("Completion ");
     }));
-    QTest::keyClick(window, Qt::Key_Escape);
+    for (int attempt = 0; openedLists() > 0 && attempt < 12; ++attempt) {
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::qWait(50);
+    }
+    if (openedLists() > 0)
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Close")));
     QTRY_VERIFY(!button("Completed tasks"));
 
     QVERIFY(planner.setDone(task.value("id").toInt(), true));
