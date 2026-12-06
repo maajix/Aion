@@ -22,7 +22,6 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.*'
-          modules: qtdeclarative qtshadertools qtlanguageserver
           cache: true
 
       - name: Build the app
