@@ -28,11 +28,13 @@ and pin dates to fixed constants so suites do not depend on the wall clock.
 
 ## Mutation testing with Mull
 
-`tests/mutate.sh` builds `aion-dates` instrumented with [Mull](https://mull.lt)
-and runs every mutant of `src/planner.cpp` against the suite (`mull.yml` restricts
-mutation to that file; test-code mutations would only measure whether tests
-assert on themselves). The script fails when the mutation score drops below
-`THRESHOLD` (default 35%).
+`tests/mutate.sh` builds `aion-dates` and `aion-backup` instrumented with
+[Mull](https://mull.lt) and runs every mutant of `src/planner.cpp` against both
+suites (`mull.yml` restricts mutation to that file; test-code mutations would
+only measure whether tests assert on themselves). The script fails when the
+mutation score drops below `THRESHOLD` (default 35%). When new behaviour is
+added to `src/planner.cpp`, add its tests to one of these suites so the
+mutants actually get exercised.
 
 Mull needs a **clang whose version matches its IR-frontend plugin**, plus
 `mull-runner`. Compile flags per Mull's IR flow:
