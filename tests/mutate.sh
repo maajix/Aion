@@ -72,14 +72,17 @@ fi
 
 export MULL_CONFIG=$ROOT/mull.yml
 
-echo "==> building tests/dates.pro instrumented for mutation"
+echo "==> building instrumented test suites for mutation"
 mkdir -p "$BUILD" "$REPORT"
-(cd "$BUILD" && "$QMAKE" "$ROOT/tests/dates.pro" \
-    QMAKE_CXX="$WRAPPER" "QMAKE_CXXFLAGS+=-g -grecord-command-line" >/dev/null \
-    && make -j"$JOBS" >build.log 2>&1) || {
-    echo "    build failed, see $BUILD/build.log"; tail -n 20 "$BUILD/build.log" | sed 's/^/    /'; exit 1; }
+for SUITE in dates backup; do
+    (cd "$BUILD" && mkdir -p "$SUITE" && cd "$SUITE" \
+        && "$QMAKE" "$ROOT/tests/$SUITE.pro" \
+            QMAKE_CXX="$WRAPPER" "QMAKE_CXXFLAGS+=-g -grecord-command-line" >/dev/null \
+        && make -j"$JOBS" >build.log 2>&1) || {
+        echo "    build failed, see $BUILD/$SUITE/build.log"; tail -n 20 "$BUILD/$SUITE/build.log" | sed 's/^/    /'; exit 1; }
+done
 
-# Mull re-runs the test binary with one mutation active at a time; it needs to
+# Mull re-runs the test binaries with one mutation active at a time; it needs to
 # resolve the Qt libraries the same way the plain build does.
 LD_PATHS=()
 for dir in ${LD_LIBRARY_PATH//:/ }; do [[ -d "$dir" ]] && LD_PATHS+=(--ld-search-path "$dir"); done
@@ -89,7 +92,7 @@ echo "==> running mull-runner (score threshold: ${THRESHOLD}%)"
     --reporters IDE --report-dir "$REPORT" \
     --mutation-score-threshold "$THRESHOLD" \
     "${LD_PATHS[@]}" \
-    ./aion-dates)
+    ./dates/aion-dates ./backup/aion-backup)
 STATUS=$?
 
 echo "Report: $REPORT"
