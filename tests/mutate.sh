@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Run Mull mutation testing over src/planner.cpp using the dates test suite.
+# Run Mull mutation testing over src/planner.cpp using the dates and backup
+# suites (aggregated through one SQLite report; see tests/mutate.sh below).
 #
 #   tests/mutate.sh                 # build instrumented + run all mutants
 #   THRESHOLD=70 tests/mutate.sh    # fail below a 70% mutation score
@@ -57,6 +58,8 @@ chmod +x "$WRAPPER"
 
 RUNNER=${MULL_RUNNER:-$(find_first mull-runner 1)}
 if [[ -z "$RUNNER" ]]; then echo "error: mull-runner not found (see docs/testing.md)" >&2; exit 1; fi
+REPORTER_TOOL=${MULL_REPORTER:-$(find_first mull-reporter 1)}
+if [[ -z "$REPORTER_TOOL" ]]; then echo "error: mull-reporter not found (see docs/testing.md)" >&2; exit 1; fi
 
 QMAKE=${QMAKE:-}
 if [[ -z "$QMAKE" ]]; then
@@ -87,12 +90,27 @@ done
 LD_PATHS=()
 for dir in ${LD_LIBRARY_PATH//:/ }; do [[ -d "$dir" ]] && LD_PATHS+=(--ld-search-path "$dir"); done
 
-echo "==> running mull-runner (score threshold: ${THRESHOLD}%)"
-(cd "$BUILD" && "$RUNNER" \
+# mull-runner takes exactly one test program per invocation, so each suite is
+# run separately and both write into one SQLite report; mull-reporter then
+# aggregates them (a mutant survives only if no suite kills it) and applies
+# the score threshold. See https://mull-project.com/guides/multiple-test-targets/
+echo "==> running mull-runner per suite (aggregated threshold: ${THRESHOLD}%)"
+rm -f "$REPORT/aion.sqlite" "$BUILD/aion.sqlite"   # never aggregate into a stale database
+for SUITE in dates backup; do
+    (cd "$BUILD" && "$RUNNER" \
+        --reporters SQLite --report-dir "$REPORT" --report-name aion \
+        --allow-surviving \
+        "${LD_PATHS[@]}" \
+        "./$SUITE/aion-$SUITE") || { echo "mull-runner failed for $SUITE"; exit 1; }
+done
+
+DB=$REPORT/aion.sqlite
+[[ -f "$DB" ]] || DB=$BUILD/aion.sqlite   # older mull versions ignore --report-dir for SQLite
+echo "==> aggregating mutation results (threshold: ${THRESHOLD}%)"
+(cd "$BUILD" && "$REPORTER_TOOL" \
     --reporters IDE --report-dir "$REPORT" \
     --mutation-score-threshold "$THRESHOLD" \
-    "${LD_PATHS[@]}" \
-    ./dates/aion-dates ./backup/aion-backup)
+    "$DB")
 STATUS=$?
 
 echo "Report: $REPORT"

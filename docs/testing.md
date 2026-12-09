@@ -37,15 +37,19 @@ added to `src/planner.cpp`, add its tests to one of these suites so the
 mutants actually get exercised.
 
 Mull needs a **clang whose version matches its IR-frontend plugin**, plus
-`mull-runner`. Compile flags per Mull's IR flow:
+`mull-runner` and `mull-reporter`. Compile flags per Mull's IR flow:
 
 ```sh
 clang++ -fpass-plugin=/usr/lib/mull-ir-frontend-18 -g -grecord-command-line ...   # build
-mull-runner-18 ./aion-dates                                                        # run
+mull-runner-18 --reporters SQLite --report-name aion --allow-surviving ./aion-dates  # run per suite
+mull-reporter --mutation-score-threshold 35 aion.sqlite                              # combined gate
 ```
 
 `-grecord-command-line` is what lets `mull-runner` recover the original compile
-commands from the binary's debug info and rebuild each mutant.
+commands from the binary's debug info and rebuild each mutant. Because
+`mull-runner` takes a single test program per invocation, both suites write
+into one SQLite report and `mull-reporter` aggregates them: a mutant only
+survives when neither suite kills it.
 
 ### Installing Mull
 
