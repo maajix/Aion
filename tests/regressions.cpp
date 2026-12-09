@@ -14,6 +14,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <functional>
 
 namespace {
 QVariantMap findRow(const QVariantList &rows, const QString &key, const QVariant &value)
@@ -832,36 +833,24 @@ void Regressions::backupSection()
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Create backup now")));
     QTRY_COMPARE_WITH_TIMEOUT(planner.backups().size(), 2, 5000); // manual copy added
 
+    // Item-view delegates can be QObject-parentless while still rendered, so
+    // count through the visual tree (like visibleItem does), not findChildren.
     const auto restoreButtons = [window] {
+        auto *dialog = window->findChild<QObject *>("backupManageDialog");
+        auto *content = dialog ? dialog->property("contentItem").value<QQuickItem *>() : nullptr;
+        if (!content)
+            return 0;
         int count = 0;
-        for (auto *object : window->findChildren<QObject *>()) {
-            if (QByteArrayView(object->metaObject()->className()).startsWith("PlannerButton_")
-                && object->property("text").toString() == "Restore"
-                && object->property("visible").toBool())
+        std::function<void(QQuickItem *)> visit = [&](QQuickItem *item) {
+            if (!item->isVisible())
+                return;
+            if (QByteArrayView(item->metaObject()->className()).startsWith("PlannerButton_")
+                && item->property("text").toString() == "Restore")
                 ++count;
-        }
-        // TEMP DIAGNOSTIC
-        static int dumped = 0;
-        if (count == 0 && dumped++ == 3) {
-            auto *dialog = window->findChild<QObject *>("backupManageDialog");
-            qWarning() << "DIAG dialog=" << (dialog ? "found" : "MISSING")
-                       << "vis=" << (dialog ? dialog->property("visible").toBool() : false);
-            if (dialog) {
-                QVariant content;
-                QMetaObject::invokeMethod(dialog, "contentItem", Q_RETURN_ARG(QVariant, content));
-                auto *root = content.value<QQuickItem *>();
-                qWarning() << "DIAG content=" << root << "w=" << (root ? root->width() : -1)
-                           << "h=" << (root ? root->height() : -1);
-                for (auto *child : dialog->findChildren<QObject *>()) {
-                    auto *item = qobject_cast<QQuickItem *>(child);
-                    qWarning() << "DIAG  *" << child->metaObject()->className()
-                               << "vis=" << (item ? item->isVisible() : child->property("visible").toBool())
-                               << "text=" << child->property("text").toString()
-                               << "h=" << (item ? item->height() : -1.0)
-                               << "count=" << child->property("count").toInt();
-                }
-            }
-        }
+            for (auto *child : item->childItems())
+                visit(child);
+        };
+        visit(content);
         return count;
     };
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Manage backups…")));
@@ -895,6 +884,7 @@ void Regressions::backupSection()
         QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(close));
     else
         QVERIFY(QMetaObject::invokeMethod(manage, "close"));
+    QTRY_VERIFY(!manage->property("visible").toBool()); // wait out the modal exit transition
 
     // Criterion 6: a failing backup shows a banner instead of dying silently.
     const auto backupsDir = directory.path() + "/backups";

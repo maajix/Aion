@@ -23,6 +23,10 @@
 #include <QTimer>
 #include <QUuid>
 
+#if !defined(Q_OS_WIN)
+#include <sys/stat.h>
+#endif
+
 namespace {
 // The schema this build migrates to; also stamped into every backup name.
 constexpr int kSchemaVersion = 6;
@@ -43,6 +47,23 @@ QString escapeSqlPath(const QString &path)
     escaped.replace("'", "''");
     return escaped;
 }
+
+#if !defined(Q_OS_WIN)
+// Tightens the process umask to owner-only while backup files and folders are
+// created, so they are 600/700 from the first instance regardless of the
+// shell's umask (security checklist B, issue #5). Restores on scope exit.
+class BackupUmask
+{
+public:
+    BackupUmask() : previous(::umask(0077)) {}
+    ~BackupUmask() { ::umask(previous); }
+    BackupUmask(const BackupUmask &) = delete;
+    BackupUmask &operator=(const BackupUmask &) = delete;
+
+private:
+    const mode_t previous;
+};
+#endif
 
 bool validClock(const QString &clock)
 {
@@ -1329,7 +1350,12 @@ QVariantList Planner::listBackups() const
         QVariantMap item;
         item.insert("id", entry.fileName());
         item.insert("dateTime", entry.lastModified());
-        item.insert("label", QLocale().toString(entry.lastModified(), QLocale::ShortFormat));
+        // Long date + short time: the combined QDateTime short format
+        // abbreviates the year ("12/09/26"), which reads badly in a restore
+        // list where age matters.
+        const QLocale locale;
+        item.insert("label", locale.toString(entry.lastModified().date(), QLocale::LongFormat)
+                                 + " " + locale.toString(entry.lastModified().time(), QLocale::ShortFormat));
         item.insert("sizeBytes", static_cast<qlonglong>(entry.size()));
         const auto match = backupNameRegex().match(entry.fileName());
         item.insert("schemaVersion", match.captured(1).toInt());
@@ -1358,6 +1384,9 @@ bool Planner::createBackup(const QString &kind, QString *fileName, QString *mess
         report(db.lastError().text());
         return false;
     }
+#if !defined(Q_OS_WIN)
+    const BackupUmask ownerOnly; // covers mkpath and VACUUM INTO alike
+#endif
     const QDir dataDir(QFileInfo(databasePath).absolutePath());
     const QString dirPath = backupDirPath();
     if (!QFileInfo::exists(dirPath)) {
