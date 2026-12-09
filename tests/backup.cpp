@@ -602,10 +602,16 @@ void BackupTests::backupsListCarriesFullMetadata()
 // this feature has a German dictionary entry.
 void BackupTests::germanTranslationsCoverEveryNewString()
 {
-    const QFile self(QStringLiteral(__FILE__)); // tests/backup.cpp -> src/de.json
-    QVERIFY(self.exists());
-    QFile dictionary(QFileInfo(self).absolutePath() + "/../src/de.json");
-    QVERIFY(dictionary.open(QIODevice::ReadOnly));
+    // AION_SOURCE_ROOT is set by backup.pro to this directory as an absolute
+    // path; __FILE__ alone breaks when the binary runs from another working
+    // directory (mull-runner does exactly that).
+#ifdef AION_SOURCE_ROOT
+    const QString dictionaryPath = QStringLiteral(AION_SOURCE_ROOT "/../src/de.json");
+#else
+    const QString dictionaryPath = QFileInfo(QStringLiteral(__FILE__)).absolutePath() + "/../src/de.json";
+#endif
+    QFile dictionary(dictionaryPath);
+    QVERIFY2(dictionary.open(QIODevice::ReadOnly), qPrintable(dictionary.fileName()));
     const auto words = QJsonDocument::fromJson(dictionary.readAll()).object();
     const QStringList sources{
         "Data backup",

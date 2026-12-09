@@ -4,3 +4,6 @@ TARGET = aion-backup
 INCLUDEPATH += ../src
 SOURCES += backup.cpp ../src/planner.cpp
 HEADERS += ../src/planner.h ../src/localizer.h
+# Absolute source dir for tests that read repository files (works from any
+# working directory, including mull-runner's).
+DEFINES += AION_SOURCE_ROOT=\\\"$$PWD\\\"
