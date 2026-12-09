@@ -1,6 +1,9 @@
 #include "planner.h"
 
 #include <QColor>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -20,7 +23,48 @@
 #include <QTimer>
 #include <QUuid>
 
+#if !defined(Q_OS_WIN)
+#include <sys/stat.h>
+#endif
+
 namespace {
+// The schema this build migrates to; also stamped into every backup name.
+constexpr int kSchemaVersion = 6;
+
+// planner-YYYY-MM-DD_HHMM-v<version>.sqlite3, with an optional collision suffix.
+const QRegularExpression &backupNameRegex()
+{
+    static const QRegularExpression pattern(
+        QStringLiteral("^planner-\\d{4}-\\d{2}-\\d{2}_\\d{4}-v(\\d+)(-\\d+)?\\.sqlite3$"));
+    return pattern;
+}
+
+bool validBackupId(const QString &id) { return backupNameRegex().match(id).hasMatch(); }
+
+QString escapeSqlPath(const QString &path)
+{
+    auto escaped = path;
+    escaped.replace("'", "''");
+    return escaped;
+}
+
+#if !defined(Q_OS_WIN)
+// Tightens the process umask to owner-only while backup files and folders are
+// created, so they are 600/700 from the first instance regardless of the
+// shell's umask (security checklist B, issue #5). Restores on scope exit.
+class BackupUmask
+{
+public:
+    BackupUmask() : previous(::umask(0077)) {}
+    ~BackupUmask() { ::umask(previous); }
+    BackupUmask(const BackupUmask &) = delete;
+    BackupUmask &operator=(const BackupUmask &) = delete;
+
+private:
+    const mode_t previous;
+};
+#endif
+
 bool validClock(const QString &clock)
 {
     return QTime::fromString(clock, "HH:mm").toString("HH:mm") == clock;
@@ -137,12 +181,25 @@ QSqlQuery query(const QSqlDatabase &db, const QString &sql, const QVariantList &
 }
 
 Planner::Planner(const QString &path)
-    : db(QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString()))
+    : db(QSqlDatabase::addDatabase("QSQLITE", QUuid::createUuid().toString())), databasePath(path)
 {
+    const bool fileExisted = QFileInfo::exists(path);
     db.setDatabaseName(path);
     db.setConnectOptions("QSQLITE_BUSY_TIMEOUT=5000");
     if (!db.open()) {
         fail(db.lastError().text());
+        return;
+    }
+    const int version = rows("PRAGMA user_version").value(0).toMap().value("user_version").toInt();
+    // An upgrade would rewrite the schema, so guarantee a snapshot of the
+    // old state first. A brand-new or still-empty database has nothing to
+    // protect and is skipped. VACUUM INTO cannot run inside a transaction,
+    // hence this happens before BEGIN IMMEDIATE.
+    const bool hasSchema = !rows("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('tasks','goals')").isEmpty();
+    QString preBackupError;
+    if (fileExisted && hasSchema && version < kSchemaVersion
+        && !createBackup("pre-migration", nullptr, &preBackupError)) {
+        fail(tr("Could not back up before updating the database: %1").arg(preBackupError));
         return;
     }
     if (!write("PRAGMA foreign_keys = ON") || !write("BEGIN IMMEDIATE"))
@@ -162,7 +219,6 @@ Planner::Planner(const QString &path)
               "task INTEGER REFERENCES tasks(id))") &&
         write("CREATE TABLE IF NOT EXISTS color_tags (color TEXT PRIMARY KEY, name TEXT NOT NULL)") &&
         write("CREATE UNIQUE INDEX IF NOT EXISTS one_focus ON sessions ((1)) WHERE ended IS NULL");
-    const int version = rows("PRAGMA user_version").value(0).toMap().value("user_version").toInt();
     const bool layoutReady = schemaReady && (version >= 1 ||
         (write("ALTER TABLE tasks ADD COLUMN rank INTEGER NOT NULL DEFAULT 0") &&
          write("ALTER TABLE goals ADD COLUMN color TEXT NOT NULL DEFAULT '#80aaff'") &&
@@ -187,18 +243,14 @@ Planner::Planner(const QString &path)
     const bool completionReady = rankReady && (version >= 5 ||
         (write("ALTER TABLE tasks ADD COLUMN completed_at INTEGER") &&
          write("PRAGMA user_version = 5")));
-    initialized = finish(completionReady && (version >= 6 ||
+    initialized = finish(completionReady && (version >= kSchemaVersion ||
         (write("ALTER TABLE tasks ADD COLUMN repeat_schedule TEXT NOT NULL DEFAULT ''") &&
-         write("PRAGMA user_version = 6"))));
+         write(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)))));
+    if (initialized) // first start of a day: back up when the newest snapshot aged out
+        QTimer::singleShot(0, this, [this] { ensureDailyBackup(); });
 
     auto *clock = new QTimer(this);
-    connect(clock, &QTimer::timeout, this, [this] {
-        const QDate day = QDateTime::currentDateTimeUtc().toTimeZone(displayZone).date();
-        if (day != currentDay) {
-            currentDay = day;
-            emit dayChanged();
-        }
-    });
+    connect(clock, &QTimer::timeout, this, &Planner::checkDayRollover);
     clock->start(1000);
 }
 
@@ -1270,4 +1322,306 @@ bool Planner::undoLogDeletion()
     deletedLogs.removeLast();
     emit undoLogChanged();
     return true;
+}
+
+// --- backups (issue #6) -----------------------------------------------------
+
+QString Planner::backupDirPath() const
+{
+    return QFileInfo(databasePath).absolutePath() + "/backups";
+}
+
+QVariantList Planner::listBackups() const
+{
+    QVariantList items;
+    QDir dir(backupDirPath());
+    const auto entries = dir.entryInfoList(QDir::Files, QDir::Time);
+    for (const auto &entry : entries) {
+        if (!validBackupId(entry.fileName()))
+            continue;
+        QString kind = "auto";
+        QFile meta(entry.filePath() + ".meta");
+        if (meta.open(QIODevice::ReadOnly)) {
+            const QString value = QJsonDocument::fromJson(meta.readAll()).object()
+                                      .value("kind").toString();
+            if (!value.isEmpty())
+                kind = value;
+        }
+        QVariantMap item;
+        item.insert("id", entry.fileName());
+        item.insert("dateTime", entry.lastModified());
+        // Long date + short time: the combined QDateTime short format
+        // abbreviates the year ("12/09/26"), which reads badly in a restore
+        // list where age matters.
+        const QLocale locale;
+        item.insert("label", locale.toString(entry.lastModified().date(), QLocale::LongFormat)
+                                 + " " + locale.toString(entry.lastModified().time(), QLocale::ShortFormat));
+        item.insert("sizeBytes", static_cast<qlonglong>(entry.size()));
+        const auto match = backupNameRegex().match(entry.fileName());
+        item.insert("schemaVersion", match.captured(1).toInt());
+        item.insert("kind", kind);
+        items.append(item);
+    }
+    std::sort(items.begin(), items.end(), [](const QVariant &left, const QVariant &right) {
+        const auto whenLeft = left.toMap().value("dateTime").toDateTime();
+        const auto whenRight = right.toMap().value("dateTime").toDateTime();
+        if (whenLeft != whenRight)
+            return whenLeft > whenRight; // newest first
+        return left.toMap().value("id").toString() > right.toMap().value("id").toString();
+    });
+    return items;
+}
+
+QVariantList Planner::backups() const
+{
+    return listBackups();
+}
+
+bool Planner::createBackup(const QString &kind, QString *fileName, QString *message)
+{
+    auto report = [message](const QString &text) { if (message) *message = text; };
+    if (!db.isOpen() && !db.open()) {
+        report(db.lastError().text());
+        return false;
+    }
+#if !defined(Q_OS_WIN)
+    const BackupUmask ownerOnly; // covers mkpath and VACUUM INTO alike
+#endif
+    const QDir dataDir(QFileInfo(databasePath).absolutePath());
+    const QString dirPath = backupDirPath();
+    if (!QFileInfo::exists(dirPath)) {
+        if (!dataDir.mkpath("backups")) {
+            report(tr("Could not create %1.").arg(dirPath));
+            return false;
+        }
+        // Owner-only right after creation, regardless of the shell umask
+        // (security checklist B, #5).
+        if (!QFile::setPermissions(dirPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                               | QFileDevice::ExeOwner)) {
+            report(tr("Could not restrict permissions on %1.").arg(dirPath));
+            return false;
+        }
+    }
+
+    const int version = rows("PRAGMA user_version").value(0).toMap().value("user_version").toInt();
+    const QString base = QStringLiteral("planner-%1-v%2")
+                             .arg(QDateTime::currentDateTime().toString("yyyy-MM-dd_HHmm"))
+                             .arg(version);
+    QString name = base + ".sqlite3";
+    for (int suffix = 2; QFileInfo::exists(dirPath + "/" + name); ++suffix)
+        name = base + "-" + QString::number(suffix) + ".sqlite3";
+    const QString target = dirPath + "/" + name;
+
+    // VACUUM INTO snapshots the live connection transactionally and folds the
+    // WAL in, so the copy holds every committed row (the `cp` trap avoided).
+    const auto vacuumed = query(db, QStringLiteral("VACUUM INTO '%1'").arg(escapeSqlPath(target)), {});
+    if (!vacuumed.isActive()) {
+        QFile::remove(target);
+        report(vacuumed.lastError().text());
+        return false;
+    }
+    QFile snapshot(target);
+    snapshot.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+
+    // Read the fresh file back: a snapshot that fails integrity_check is
+    // deleted and reported — never counted as a backup.
+    QString problem = QStringLiteral("the integrity check did not run"); // any non-"ok" value rejects
+    {
+        const auto checkName = QUuid::createUuid().toString();
+        { // the handle must die before removeDatabase or Qt warns
+            auto check = QSqlDatabase::addDatabase("QSQLITE", checkName);
+            check.setDatabaseName(target);
+            check.setConnectOptions("QSQLITE_OPEN_READONLY");
+            if (check.open()) {
+                QSqlQuery pragma(check);
+                if (pragma.exec("PRAGMA integrity_check") && pragma.next())
+                    problem = pragma.value(0).toString();
+                check.close();
+            } else {
+                problem = check.lastError().text();
+            }
+        }
+        QSqlDatabase::removeDatabase(checkName);
+    }
+    if (problem != "ok") {
+        QFile::remove(target);
+        report(tr("The new backup failed its integrity check: %1").arg(problem));
+        return false;
+    }
+
+    QFile meta(target + ".meta");
+    if (meta.open(QIODevice::WriteOnly)) {
+        meta.write(QJsonDocument(QJsonObject{{"kind", kind}}).toJson(QJsonDocument::Compact));
+        meta.close();
+        meta.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+
+    rotateBackups(); // only reached on success: failed attempts never delete anything
+    if (fileName)
+        *fileName = name;
+    emit backupsChanged();
+    return true;
+}
+
+void Planner::rotateBackups() const
+{
+    int automatic = 0;
+    int keptByUser = 0;
+    for (const auto &value : listBackups()) { // newest first
+        const auto item = value.toMap();
+        const QString kind = item.value("kind").toString();
+        const bool userMade = kind == "manual" || kind == "pre-restore";
+        if (userMade ? ++keptByUser > 5 : ++automatic > 10) {
+            QFile::remove(backupDirPath() + "/" + item.value("id").toString());
+            QFile::remove(backupDirPath() + "/" + item.value("id").toString() + ".meta");
+        }
+    }
+}
+
+void Planner::backupNow()
+{
+    QTimer::singleShot(0, this, [this] {
+        QString name;
+        QString message;
+        const bool ok = createBackup("manual", &name, &message);
+        emit backupFinished(ok, message);
+    });
+}
+
+void Planner::checkDayRollover()
+{
+    const QDate day = QDateTime::currentDateTimeUtc().toTimeZone(displayZone).date();
+    if (day == currentDay)
+        return;
+    currentDay = day;
+    emit dayChanged();
+    ensureDailyBackup();
+}
+
+void Planner::ensureDailyBackup()
+{
+    if (!initialized)
+        return;
+    const auto newest = listBackups();
+    if (!newest.isEmpty()) {
+        const auto when = newest.first().toMap().value("dateTime").toDateTime();
+        if (when.isValid() && when.secsTo(QDateTime::currentDateTime()) < 24 * 3600)
+            return; // backed up within the last day
+    }
+    QString name;
+    QString message;
+    if (!createBackup("auto", &name, &message)) {
+        fail(message);
+        emit backupFinished(false, message);
+    }
+}
+
+bool Planner::restoreBackup(const QString &id)
+{
+    // Only well-formed names from the backup folder — never a path.
+    if (!validBackupId(id))
+        return fail(tr("Unknown backup: %1").arg(id));
+    const QString source = backupDirPath() + "/" + id;
+    if (!QFile::exists(source))
+        return fail(tr("Backup %1 is gone.").arg(id));
+    if (!db.isOpen() && !db.open()) // a restore may follow one that closed the database
+        return fail(db.lastError().text());
+
+    // Validate the copy before touching anything: integrity and schema.
+    QString problem = QStringLiteral("the integrity check did not run"); // any non-"ok" value rejects
+    int version = -1;
+    {
+        const auto checkName = QUuid::createUuid().toString();
+        { // the handle must die before removeDatabase or Qt warns
+            auto check = QSqlDatabase::addDatabase("QSQLITE", checkName);
+            check.setDatabaseName(source);
+            check.setConnectOptions("QSQLITE_OPEN_READONLY");
+            if (check.open()) {
+                QSqlQuery pragma(check);
+                if (pragma.exec("PRAGMA integrity_check") && pragma.next())
+                    problem = pragma.value(0).toString();
+                QSqlQuery schema(check);
+                if (schema.exec("PRAGMA user_version") && schema.next())
+                    version = schema.value(0).toInt();
+                check.close();
+            } else {
+                problem = check.lastError().text();
+            }
+        }
+        QSqlDatabase::removeDatabase(checkName);
+    }
+    if (problem != "ok" || version < 0)
+        return fail(tr("That backup is damaged and cannot be restored: %1").arg(problem));
+    const int currentVersion = rows("PRAGMA user_version").value(0).toMap().value("user_version").toInt();
+    if (version > currentVersion)
+        return fail(tr("This backup comes from a newer Aion version and cannot be restored."));
+
+    // The state being replaced becomes the undo copy; no swap without it.
+    QString preName;
+    QString preMessage;
+    if (!createBackup("pre-restore", &preName, &preMessage))
+        return fail(preMessage);
+
+    db.close();
+    QFile::remove(databasePath + "-wal"); // a stale WAL beside a restored DB corrupts it
+    QFile::remove(databasePath + "-shm");
+    const QString staged = databasePath + ".restoring";
+    QFile::remove(staged);
+    if (!QFile::copy(source, staged)) {
+        fail(tr("Could not stage the backup for restore."));
+        db.open();
+        return false;
+    }
+    QFile::setPermissions(staged, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    if (!QFile::remove(databasePath) || !QFile::rename(staged, databasePath)) {
+        QFile::remove(staged);
+        fail(tr("Could not replace the database while restoring."));
+        db.open();
+        return false;
+    }
+
+    QFile marker(backupDirPath() + "/.last-restore.json");
+    if (marker.open(QIODevice::WriteOnly)) {
+        marker.write(QJsonDocument(QJsonObject{
+            {"id", id},
+            {"at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}}).toJson(QJsonDocument::Compact));
+        marker.close();
+        marker.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+
+    emit backupsChanged();
+    emit restartRequested(); // main.cpp relaunches after the window closes (update path)
+    return true;
+}
+
+QString Planner::backupDirectory() const
+{
+    const QString dirPath = backupDirPath();
+    if (!QFileInfo::exists(dirPath)) {
+        QDir(QFileInfo(databasePath).absolutePath()).mkpath("backups");
+        QFile::setPermissions(dirPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner
+                                          | QFileDevice::ExeOwner);
+    }
+    return dirPath;
+}
+
+QVariantMap Planner::takeRestoreNotice()
+{
+    const QString marker = backupDirPath() + "/.last-restore.json";
+    QFile file(marker);
+    if (!file.open(QIODevice::ReadOnly))
+        return {};
+    const auto object = QJsonDocument::fromJson(file.readAll()).object();
+    file.close();
+    QFile::remove(marker); // the banner is shown exactly once after the restart
+    const QString id = object.value("id").toString();
+    QVariantMap notice{{"id", id}};
+    QString label;
+    for (const auto &value : listBackups()) {
+        const auto item = value.toMap();
+        if (item.value("id").toString() == id)
+            label = item.value("label").toString();
+    }
+    notice.insert("label", label.isEmpty() ? id : label);
+    return notice;
 }

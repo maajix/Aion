@@ -11,6 +11,8 @@ on:
       - src/planner.h
       - tests/dates.cpp
       - tests/dates.pro
+      - tests/backup.cpp
+      - tests/backup.pro
       - mull.yml
       - tests/mutate.sh
 

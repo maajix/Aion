@@ -91,6 +91,14 @@ public:
     Q_INVOKABLE bool setRepeatPin(int id, int pin);
     Q_INVOKABLE void clearError();
 
+    // Backups (issue #6): snapshots of the whole database written with
+    // VACUUM INTO from this live connection into <data-dir>/backups/.
+    Q_INVOKABLE void backupNow();
+    Q_INVOKABLE QVariantList backups() const;
+    Q_INVOKABLE bool restoreBackup(const QString &id);
+    Q_INVOKABLE QString backupDirectory() const;
+    Q_INVOKABLE QVariantMap takeRestoreNotice();
+
 signals:
     void localeChanged();
     void changed();
@@ -100,6 +108,9 @@ signals:
     void undoLogChanged();
     void logDeleted();
     void undoPushed();
+    void backupFinished(bool ok, const QString &message);
+    void backupsChanged();
+    void restartRequested();
 
 private:
     int revision = 0;
@@ -124,4 +135,11 @@ private:
     QTimeZone displayZone = QTimeZone::systemTimeZone();
     QDate currentDay = QDate::currentDate();
     QSqlDatabase db;
+    QString databasePath;
+    void checkDayRollover();
+    void ensureDailyBackup();
+    bool createBackup(const QString &kind, QString *fileName, QString *message);
+    void rotateBackups() const;
+    QVariantList listBackups() const;
+    QString backupDirPath() const;
 };
