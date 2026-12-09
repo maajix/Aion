@@ -48,6 +48,48 @@ ApplicationWindow {
         if (focusTimer.visible) restoreMainWindow()
         window.close()
     }
+    // Backup restore reuses the update restart path: closing with this flag
+    // set makes main.cpp relaunch after releasing the lock.
+    Connections {
+        target: planner
+        function onRestartRequested() {
+            if (window.restartingForUpdate) return
+            window.restartingForUpdate = true
+            if (focusTimer.visible) restoreMainWindow()
+            window.close()
+        }
+    }
+    property var restoreNotice: planner.takeRestoreNotice()
+    readonly property string restoreNoticeText: restoreNotice && restoreNotice.label
+        ? qsTr("Restored from %1 — the previous state is kept as a backup.").arg(restoreNotice.label) : ""
+    function dismissRestoreNotice() { restoreNotice = ({}) }
+    Rectangle {
+        visible: window.restoreNoticeText.length > 0
+        anchors.top: parent.top
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.topMargin: 14
+        z: 8
+        radius: 10
+        color: window.panel
+        border.color: window.edge
+        width: restoreNoticeRow.implicitWidth + 26
+        height: restoreNoticeRow.implicitHeight + 14
+        RowLayout {
+            id: restoreNoticeRow
+            anchors.centerIn: parent
+            spacing: 10
+            Label {
+                text: window.restoreNoticeText
+                color: window.ink
+                font.pixelSize: 13
+            }
+            PlannerButton {
+                text: qsTr("Dismiss")
+                quiet: true
+                onClicked: window.dismissRestoreNotice()
+            }
+        }
+    }
     property var celebration: null
     function celebrate(goalId) {
         const goal = planner.goals.find(item => item.id === goalId)

@@ -6,6 +6,9 @@ GridLayout {
     id: preferences
     required property var settings
     required property var shell
+    // The Planner context object, re-exposed so child bindings cannot shadow
+    // it (`planner: planner` inside an instance would bind to itself).
+    property var backend: planner
     readonly property var widths: [160, 210, 260, 310, 360]
     columns: width >= 1020 ? 2 : 1
     columnSpacing: 20
@@ -252,6 +255,26 @@ GridLayout {
                 }
               }
             }
+        }
+    }
+
+    Section {
+        title: qsTr("Data backup")
+        icon: "check-circle"
+
+        Label {
+            Layout.fillWidth: true
+            Layout.bottomMargin: 4
+            text: qsTr("Aion keeps snapshots of all your plans on this device: automatically once a day and before every app update.")
+            color: preferences.shell.muted
+            wrapMode: Text.WordWrap
+            font.pixelSize: 12
+        }
+
+        DataBackupSection {
+            Layout.fillWidth: true
+            planner: preferences.backend
+            shell: preferences.shell
         }
     }
 

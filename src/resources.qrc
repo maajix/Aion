@@ -25,6 +25,7 @@
     <file>GoalEditor.qml</file>
     <file>RichNotes.qml</file>
     <file>PreferencesView.qml</file>
+    <file>DataBackupSection.qml</file>
     <file>AgendaTimeline.qml</file>
     <file>TimeEditor.qml</file>
     <file>WeeklyReview.qml</file>

@@ -87,6 +87,9 @@ private slots:
     void restartAfterUpdate();
     void desktopFlows();
     void focusTimer();
+    void backupSection();
+    void restartAfterRestore();
+    void restoredNoticeAfterRestart();
 };
 
 void Regressions::signedReleaseAssets()
@@ -782,6 +785,207 @@ void Regressions::focusTimer()
     timer->close();
     QTRY_VERIFY(window->isVisible());
     QVERIFY(!timer->isVisible());
+}
+
+void Regressions::backupSection()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *localizer = new Localizer(&engine);
+    engine.rootContext()->setContextProperty("localizer", localizer);
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("settings")));
+
+    const auto button = [window](const QString &text) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            return item->property("text").toString() == text && item->isEnabled();
+        });
+    };
+    const auto startingWith = [window](const QString &prefix) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            return item->property("text").toString().startsWith(prefix);
+        });
+    };
+    QTRY_VERIFY([window] {
+        return visibleItem(window->contentItem(), [window](QQuickItem *item) {
+            return item->property("text").toString() == "Data backup";
+        });
+    }()); // the new settings section (criterion 6)
+    QVERIFY(button("Create backup now"));
+    QVERIFY(button("Manage backups…"));
+    QVERIFY(button("Open folder"));
+
+    QTRY_COMPARE_WITH_TIMEOUT(planner.backups().size(), 1, 5000); // startup automatic backup
+    QTRY_VERIFY(startingWith("Last backup:"));
+
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Create backup now")));
+    QTRY_COMPARE_WITH_TIMEOUT(planner.backups().size(), 2, 5000); // manual copy added
+
+    const auto restoreButtons = [window] {
+        int count = 0;
+        for (auto *object : window->findChildren<QObject *>()) {
+            if (QByteArrayView(object->metaObject()->className()).startsWith("PlannerButton_")
+                && object->property("text").toString() == "Restore"
+                && object->property("visible").toBool())
+                ++count;
+        }
+        // TEMP DIAGNOSTIC
+        static int dumped = 0;
+        if (count == 0 && dumped++ == 3) {
+            auto *dialog = window->findChild<QObject *>("backupManageDialog");
+            qWarning() << "DIAG dialog=" << (dialog ? "found" : "MISSING")
+                       << "vis=" << (dialog ? dialog->property("visible").toBool() : false);
+            if (dialog) {
+                QVariant content;
+                QMetaObject::invokeMethod(dialog, "contentItem", Q_RETURN_ARG(QVariant, content));
+                auto *root = content.value<QQuickItem *>();
+                qWarning() << "DIAG content=" << root << "w=" << (root ? root->width() : -1)
+                           << "h=" << (root ? root->height() : -1);
+                for (auto *child : dialog->findChildren<QObject *>()) {
+                    auto *item = qobject_cast<QQuickItem *>(child);
+                    qWarning() << "DIAG  *" << child->metaObject()->className()
+                               << "vis=" << (item ? item->isVisible() : child->property("visible").toBool())
+                               << "text=" << child->property("text").toString()
+                               << "h=" << (item ? item->height() : -1.0)
+                               << "count=" << child->property("count").toInt();
+                }
+            }
+        }
+        return count;
+    };
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Manage backups…")));
+    QObject *manage = nullptr; // dialogs live in the overlay, not under contentItem
+    QTRY_VERIFY_WITH_TIMEOUT(manage = window->findChild<QObject *>("backupManageDialog"), 5000);
+    QTRY_VERIFY(manage->property("visible").toBool());
+    const auto inDialog = [window](const QString &dialogName) {
+        return [window, dialogName](const QString &text) -> QQuickItem * {
+            auto *dialog = window->findChild<QObject *>(dialogName);
+            if (!dialog || !dialog->property("visible").toBool())
+                return nullptr;
+            auto *content = dialog->property("contentItem").value<QQuickItem *>();
+            return content ? visibleItem(content, [&](QQuickItem *item) {
+                return item->property("text").toString() == text && item->isEnabled(); }) : nullptr;
+        };
+    };
+    QTRY_COMPARE(restoreButtons(), 2);
+
+    // Criterion 4: restoring needs an explicit confirmation naming the loss.
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(inDialog("backupManageDialog")("Restore")));
+    QObject *confirm = nullptr;
+    QTRY_VERIFY_WITH_TIMEOUT(confirm = window->findChild<QObject *>("backupRestoreConfirm"), 5000);
+    QTRY_VERIFY(confirm->property("visible").toBool());
+    QVERIFY(confirm->property("lostWarning").toString().contains("will be lost"));
+    const int tasksBefore = planner.tasks().size();
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(inDialog("backupRestoreConfirm")("Cancel")));
+    QTRY_VERIFY(!confirm->property("visible").toBool());
+    QCOMPARE(planner.tasks().size(), tasksBefore); // cancelling restored nothing
+
+    if (auto *close = inDialog("backupManageDialog")("Close"))
+        QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(close));
+    else
+        QVERIFY(QMetaObject::invokeMethod(manage, "close"));
+
+    // Criterion 6: a failing backup shows a banner instead of dying silently.
+    const auto backupsDir = directory.path() + "/backups";
+    QVERIFY(QFile::setPermissions(backupsDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Create backup now")));
+    QTRY_VERIFY(startingWith("Backup failed:"));
+    QVERIFY(QFile::setPermissions(backupsDir,
+        QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(button("Create backup now")));
+    QTRY_VERIFY(!startingWith("Backup failed:"));
+    QTRY_COMPARE_WITH_TIMEOUT(planner.backups().size(), 3, 5000);
+}
+
+// Criterion 4: a successful restore drives the existing restart path — the
+// window property main.cpp checks must flip and the window must close.
+void Regressions::restartAfterRestore()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Alpha"}, {"day", planner.today()}}));
+    QSignalSpy backup(&planner, &Planner::backupFinished);
+    planner.backupNow();
+    QTRY_COMPARE_WITH_TIMEOUT(backup.count(), 1, 5000);
+    QVERIFY(backup.at(0).at(0).toBool());
+    const auto id = planner.backups().first().toMap().value("id").toString();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    QVERIFY(planner.restoreBackup(id));
+    QTRY_VERIFY(window->property("restartingForUpdate").toBool());
+    QTRY_VERIFY(!window->isVisible());
+}
+
+// Concept: after the restart the app explains what happened, once.
+void Regressions::restoredNoticeAfterRestart()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    {
+        Planner planner(path);
+        QVERIFY(planner.ready());
+        QVERIFY(planner.saveTask(0, {{"title", "Alpha"}, {"day", planner.today()}}));
+        QSignalSpy backup(&planner, &Planner::backupFinished);
+        planner.backupNow();
+        QTRY_COMPARE_WITH_TIMEOUT(backup.count(), 1, 5000);
+        const auto id = planner.backups().first().toMap().value("id").toString();
+        QVERIFY(planner.restoreBackup(id)); // no window yet: restart request unused
+    }
+    Planner restarted(path);
+    QVERIFY(restarted.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &restarted);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    const auto startingWith = [window](const QString &prefix) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            return item->property("text").toString().startsWith(prefix);
+        });
+    };
+    QTRY_VERIFY(startingWith("Restored from")); // banner names the snapshot
+    auto *dismiss = [window] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == "Dismiss";
+        });
+    }();
+    QVERIFY(dismiss);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(dismiss));
+    QTRY_VERIFY(!startingWith("Restored from"));
+
+    // and the notice is really one-shot: another launch shows nothing
+    Planner secondLaunch(path);
+    QVERIFY(secondLaunch.ready());
+    QVERIFY(secondLaunch.takeRestoreNotice().isEmpty());
 }
 
 QTEST_MAIN(Regressions)
