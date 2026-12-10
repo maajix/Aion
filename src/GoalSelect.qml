@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import aion
 
 ComboBox {
     id: select
@@ -57,7 +58,7 @@ ComboBox {
         text: select.textAt(index)
         background: Rectangle {
             radius: 6
-            color: row.highlighted ? (select.palette.window.hslLightness < 0.5 ? "#232329" : "#f1f0ee")
+            color: row.highlighted ? (Theme.dark ? Theme.fillHover : Theme.fillSelected)
                 : "transparent"
             Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
         }
@@ -99,7 +100,7 @@ ComboBox {
             radius: 8
             color: select.palette.alternateBase
             border.width: 1
-            border.color: select.palette.window.hslLightness < 0.5 ? "#26ffffff" : "#22000000"
+            border.color: Theme.borderSoft
         }
         contentItem: ListView {
             id: options

@@ -1,6 +1,8 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file>aion/qmldir</file>
+    <file>aion/Theme.qml</file>
     <file>FocusTimer.qml</file>
     <file>StartupError.qml</file>
     <file alias="aion.png">../pkgbuild/aion.png</file>

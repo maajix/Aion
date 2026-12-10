@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "GoalToken.mjs" as Token
+import aion
 
 PlannerDialog {
     id: editor
@@ -321,7 +322,7 @@ PlannerDialog {
                 visible: !!editor.entry.id
                 text: qsTr("Delete")
                 implicitHeight: 36
-                palette.windowText: editor.shell.dark ? "#e3998f" : "#963d34"
+                palette.windowText: Theme.dangerText
                 background: Rectangle {
                     radius: 5
                     color: deleteButton.hovered ? Qt.alpha(deleteButton.palette.windowText, 0.20)

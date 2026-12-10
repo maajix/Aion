@@ -145,6 +145,7 @@ void Regressions::updateChannelSetting()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     auto updates = engine.evaluate(
         "({status: 'ready', availableTag: '', calls: [], check: function(channel) { this.calls.push(channel) }})");
     QVERIFY(!updates.isError());
@@ -201,6 +202,7 @@ void Regressions::restartAfterUpdate()
 
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
@@ -319,6 +321,7 @@ void Regressions::recurringTiming()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
@@ -455,6 +458,7 @@ void Regressions::desktopFlows()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     auto *localizer = new Localizer(&engine);
     engine.rootContext()->setContextProperty("localizer", localizer);
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
@@ -621,6 +625,7 @@ void Regressions::focusTimer()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);

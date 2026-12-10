@@ -1,11 +1,12 @@
 import QtQuick
 import QtQuick.Shapes
 import "IconPaths.mjs" as Icons
+import aion
 
 Item {
     id: icon
     property string name
-    property color ink: "#73737a"
+    property color ink: Theme.iconDefault
     property real strokeWidth: 1.6
     implicitWidth: 18
     implicitHeight: 18
