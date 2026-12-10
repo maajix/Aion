@@ -11,6 +11,7 @@
     <file>LineIcon.qml</file>
     <file>IconPaths.mjs</file>
     <file>PlannerButton.qml</file>
+    <file>PlannerCheckBox.qml</file>
     <file>GoalSelect.qml</file>
     <file>IntervalStepper.qml</file>
     <file>GoalField.qml</file>

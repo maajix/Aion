@@ -9,8 +9,9 @@ SpinBox {
 
     background: Rectangle {
         color: stepper.palette.base
+        border.width: 1
         border.color: stepper.activeFocus ? stepper.palette.highlight : stepper.palette.mid
-        radius: 7
+        radius: 6
     }
 
     contentItem: TextInput {

@@ -11,7 +11,7 @@ Rectangle {
     implicitHeight: 36
     color: palette.base
     border.color: field.activeFocus || calendar.visible ? palette.highlight : palette.mid
-    radius: 5
+    radius: 6
 
     function iso(day) {
         return String(day.getFullYear()).padStart(4, "0") + "-"
