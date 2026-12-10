@@ -73,6 +73,16 @@ it is a list of the ways this interface specifically fails.
   the focus timer's pause button drew two hollow rectangles. If one glyph in a pair is solid, the
   other is solid.
 
+## Cards and rows
+
+- **Metadata that costs a line goes to the trailing edge of the row it belongs to.** A task card's
+  scheduled time used to be drawn under the title, so recurring cards came out taller than their
+  neighbours and the week board's edges did not line up. It now sits top-right, baseline-aligned with
+  the title, and the title reserves room for it — capped at a fraction of the card width so long
+  titles wrap instead of colliding with it.
+- **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
+  padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
+
 ## Verifying a UI change
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
