@@ -948,9 +948,18 @@ PlannerDialog {
         }
         footer: ColumnLayout {
             spacing: 12
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: reattribute.palette.mid }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.preferredHeight: 1
+                color: reattribute.palette.mid
+            }
             RowLayout {
                 Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 20
                 spacing: 8
                 Item { Layout.fillWidth: true }
                 PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: reattribute.reject() }
@@ -1131,10 +1140,20 @@ PlannerDialog {
             }
         }
         footer: ColumnLayout {
+            // Basic Dialog ignores the dialog's padding for header/footer, so inset
+            // the footer explicitly to match the content column.
             spacing: 12
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: deleteDialog.palette.mid }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.preferredHeight: 1
+                color: deleteDialog.palette.mid
+            }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 20
                 spacing: 8
                 PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: deleteDialog.reject() }
                 PlannerButton {
