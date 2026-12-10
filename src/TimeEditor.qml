@@ -321,14 +321,8 @@ PlannerDialog {
                 id: deleteButton
                 visible: !!editor.entry.id
                 text: qsTr("Delete")
+                tone: "danger"
                 implicitHeight: 36
-                palette.windowText: Theme.dangerText
-                background: Rectangle {
-                    radius: 5
-                    color: deleteButton.hovered ? Qt.alpha(deleteButton.palette.windowText, 0.20)
-                        : Qt.alpha(deleteButton.palette.windowText, 0.12)
-                    border.color: deleteButton.visualFocus ? editor.palette.highlight : "transparent"
-                }
                 onClicked: deleteEntry.open()
             }
             Item { Layout.fillWidth: true }
@@ -424,7 +418,6 @@ PlannerDialog {
         implicitWidth: 400
         width: Math.min(implicitWidth, parent.width - 28)
         title: editor.isPastWeek(editor.entry.entryDay) ? qsTr("Delete from a previous week?") : qsTr("Delete this time entry?")
-        standardButtons: Dialog.Yes | Dialog.Cancel
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
@@ -434,6 +427,24 @@ PlannerDialog {
                 color: editor.palette.midlight
             }
         }
-        onAccepted: if (planner.removeTime(editor.entry.id)) editor.close()
+        footer: ColumnLayout {
+            // The Basic style places the footer outside the dialog padding, so it
+            // carries its own inset like every other confirmation footer. A Layout
+            // has no padding properties — the inset goes on the inner row's margins.
+            spacing: 0
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.rightMargin: 20
+                Layout.topMargin: 4
+                Layout.bottomMargin: 20
+                spacing: 8
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: deleteEntry.close() }
+                PlannerButton {
+                    text: qsTr("Delete")
+                    tone: "dangerSolid"
+                    onClicked: if (planner.removeTime(editor.entry.id)) editor.close()
+                }
+            }
+        }
     }
 }

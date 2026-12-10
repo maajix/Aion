@@ -21,10 +21,14 @@ it is a list of the ways this interface specifically fails.
   "on-accent" ink is `accentInk`, not `onAccent`.
 - **Contrast is measured in both themes.** `#c8c8cd` value labels looked fine in dark mode and were
   unreadable on a white card. Judge every change against light mode before calling it done.
-- **Destructive colour comes from one place**: `Theme.danger`. Solid fill with `Theme.dangerFillInk`
-  belongs only on the confirm button of an irreversible confirmation dialog; every other destructive
-  entry point is danger-coloured text and icon with no fill or border, `dangerSoft` on hover.
-  Completing a goal is never red. Per-dialog reds drift apart otherwise.
+- **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
+  `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
+  hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
+  `Theme.dangerFillInk`) only on the confirm button of an irreversible confirmation dialog (delete task,
+  delete recurring series, delete goal, delete time entry). The focus ring stays the single normal accent
+  ring in both tones. Completing a goal is never red. Before this, each site restated its own reds and they
+  drifted: filled buttons inside settings dialogs, tinted custom backgrounds on editor footers, and the
+  goal-delete confirm rendered as an ordinary primary button.
 
 ## Dialogs (Basic style)
 

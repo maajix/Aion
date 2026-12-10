@@ -260,10 +260,8 @@ PlannerDialog {
                     PlannerButton {
                         visible: !!editor.item.id
                         iconName: "trash"
-                        ink: Theme.dangerFill
                         text: qsTr("Delete")
-                        quiet: true
-                        palette.midlight: Theme.dangerFill
+                        tone: "danger"
                         onClicked: deleteDialog.open()
                     }
                 }
@@ -469,7 +467,7 @@ PlannerDialog {
                 PlannerButton { text: qsTr("Cancel deletion"); quiet: true; onClicked: deleteDialog.close() }
                 PlannerButton {
                     text: qsTr("Delete goal")
-                    primary: true
+                    tone: "dangerSolid"
                     enabled: (!move.visible || !move.checked || destination.currentValue > 0) && (!createNew.checked || !!newTitle.text.trim()) && (!deleteDialog.hasPast || pastWeeks.checked)
                     onClicked: {
                         let target = move.visible && move.checked ? destination.currentValue : 0
