@@ -367,49 +367,25 @@ Rectangle {
                     Accessible.name: chip.linked
                         ? qsTr("Goal: %1. Assign goal").arg(card.task.goalTitle || "")
                         : qsTr("Add goal")
-                    onClicked: { goalMenu.y = chip.height + 4; goalMenu.open() }
+                    onClicked: goalMenu.open()
                 }
-                Popup {
+                PlannerPopup {
                     id: goalMenu
-                    padding: 4
+                    trigger: chip
+                    gap: 4
                     width: 224
-                    margins: 8
-                    height: Math.min(goalList.contentHeight + 2 * padding, card.shell.height - 2 * margins)
-                    background: Rectangle {
-                        color: card.shell.palette.alternateBase
-                        border.color: Theme.borderSoft
-                        radius: 8
-                    }
-                    enter: Transition {
-                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.popover; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
-                    }
-                    exit: Transition {
-                        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
-                    }
                     contentItem: ListView {
                         id: goalList
                         clip: true
-                        spacing: 2
+                        spacing: 0
+                        implicitHeight: contentHeight
                         ScrollBar.vertical: ScrollBar {}
                         model: [{id: 0, title: qsTr("No goal"), color: card.shell.faint}].concat(planner.goals.filter(goal => !goal.archived))
-                        delegate: ItemDelegate {
-                            id: goalRow
+                        delegate: PlannerMenuItem {
                             required property var modelData
-                            readonly property bool selected: (modelData.id || 0) === (card.task.goal || 0)
-                            width: goalList.width
-                            height: 30
-                            padding: 8
-                            Accessible.name: modelData.title
-                            background: Rectangle {
-                                radius: 5
-                                color: goalRow.selected || goalRow.hovered || goalRow.activeFocus ? card.shell.palette.button : "transparent"
-                            }
-                            contentItem: RowLayout {
-                                spacing: 8
-                                Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: modelData.color }
-                                Label { Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; color: goalRow.selected ? card.shell.ink : card.shell.muted; font.pixelSize: 12 }
-                                LineIcon { visible: goalRow.selected; width: 13; height: 13; name: "check"; ink: card.shell.faint }
-                            }
+                            label: modelData.title
+                            dotColor: String(modelData.color || "transparent")
+                            selected: (modelData.id || 0) === (card.task.goal || 0)
                             onClicked: { goalMenu.close(); card.shell.assignTaskGoal(card.task, modelData.id) }
                         }
                     }

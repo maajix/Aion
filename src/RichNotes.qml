@@ -47,23 +47,11 @@ ColumnLayout {
             }
         }
     }
-    Popup {
+    PlannerPopup {
         id: linkPopup
+        autoPlace: false
         y: 36
         width: 280
-        padding: 8
-        background: Rectangle {
-            radius: 8
-            color: notes.palette.alternateBase
-            border.width: 1
-            border.color: Theme.borderSoft
-        }
-        enter: Transition {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.popover; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
-        }
-        exit: Transition {
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
-        }
         onAboutToShow: { linkField.text = "https://"; linkField.selectAll() }
         onOpened: linkField.forceActiveFocus()
         contentItem: TextField {

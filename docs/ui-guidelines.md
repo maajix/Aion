@@ -76,12 +76,57 @@ it is a list of the ways this interface specifically fails.
 
 ## Popups, menus and pickers
 
-- **One card style for all of them**: rounded themed background, 1px themed border, fade in
-  (`Motion.popover`), fade out (`Motion.exit`). The goal picker defines it; the rich-notes link
-  popup and the task card's goal menu were unstyled Basic boxes and read as unfinished next to
-  the rest.
+- **One shell for all of them** (`PlannerPopup`, `src/PlannerPopup.qml`): `Theme.surfaceRaised` fill,
+  1px `Theme.border`, radius 8, 4px padding, a two-slab offset shadow from `Theme.popupShadow`, enter
+  as opacity plus `Motion.enterScale` over `Motion.popover`, exit as opacity over `Motion.exit`. It
+  places itself against `trigger` (defaults to the parent): below by default, flipped above when the
+  side below cannot show it, x clamped into the window. Call sites set flags
+  (`alignRight`, `matchWidth`, `gap`, `preferAbove`) and never write `x:`/`y:` or their own
+  `background:` — before this, every menu restated a card and three of them drifted (radius 6, 7, 8,
+  10; `palette.alternateBase` in one file, `Theme.surface` in another).
+- **One row for all of them** (`PlannerMenuItem`): 32px, radius 6 highlight from `Theme.fillHover`,
+  fixed-width leading check slot so labels line up checked or not, optional icon/colour-dot column,
+  optional trailing shortcut in `Theme.textTertiary`, label elided. Highlight follows hover, the
+  keyboard current item of a focused `ListView`, or an external `active` flag for typeahead lists
+  whose highlight lives outside the view. Destructive rows are `dangerText` only — no fill at rest.
+  Rows used to be raw `ItemDelegate`s with per-file backgrounds (`palette.button`, `fillSelected`,
+  radius 4/5/6), so the same action looked different in every menu.
+- **Menus that move by keyboard are `ListView`s**, not `ColumnLayout` + `Repeater`: arrow keys need
+  `currentItem`, and `Keys.onReturnPressed: currentItem?.clicked()` with the index seeded on open.
+  The app menu, goal filters and the time editor's goal menu were `Repeater`s and could not be walked.
+- **A `ListView` does not size its delegates.** A row left to its own devices is exactly as wide as
+  its text, so the highlight stopped short of the popup edge and a trailing shortcut trailed the label
+  ("Settings Ctrl+,") instead of sitting at the row end. `PlannerMenuItem` binds its own width to
+  `ListView.view.width`, and inside a `Loader` delegate — where the attached view is not reliable — to
+  the loader's width. Call sites must not restate it.
+- **A trailing shortcut is pinned to the row end**: label `Layout.fillWidth`, 8px right padding on the
+  row, and a minimum 24px gap from the label (`Layout.leftMargin: 16` on top of the layout's 8px
+  spacing, so it holds when the label elides). The popup is then wide enough for its longest row —
+  icon + longest label + gap + longest shortcut — measured with hidden `Text` elements whose
+  `implicitWidth` is the widest joined line; never narrower than that.
+- **Shadow is drawn, not blurred.** `MultiEffect`'s shadow pass renders nothing on this software GL
+  stack (and Qt5Compat is not available), so elevation is two translucent offset fills behind the
+  card. Do not reach for a shader shadow here.
 - **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
   last. Selection is a 2px ring offset 2px, never a size change.
+
+### Traps when writing these components
+
+- **`ItemDelegate`'s `text` and `checked` are final.** Redeclaring either in a delegate subclass fails
+  at load with `Cannot override FINAL property`, and the whole window refuses to appear; name the row's
+  own properties something else (`label`, `selected`).
+- **An `id` inside a popup shadows a root property of the same name** for every binding in the file —
+  `readonly property var taskChoices` became a `QQuickListView` once a `ListView { id: taskChoices }`
+  was added below it. Give inner items distinct ids.
+- **A `Rectangle` with no `color` is white**, so a separator or shadow slab drawn as a bare
+  `Rectangle { color: Theme.border }` in a themed popup reads as a white bar. Set the colour in the
+  declaration, and give overlay slabs `"transparent"` until they are positioned.
+- **Layout children have margins, not padding.** `Layout.leftPadding` does not exist and fails at load
+  with `Cannot assign to non-existent property`; per-item spacing adjustments are `Layout.leftMargin`
+  (which, unlike a bare gap, also counts towards the layout's implicit width).
+- **A shell that clamps its own height must remember what it clamped to** (`clampedHeight`) before
+  restoring `implicitHeight`. Unconditionally assigning `height = implicitHeight` on re-placement
+  collapses a popup whose size comes from a content binding (`Math.min(count, 8) * rowHeight`).
 
 ## Icons
 
@@ -137,14 +182,13 @@ Recorded so the next pass starts from decisions already made rather than reopeni
   eight characters visible (`Publish…`, never `Publis…`), then the colour dot alone. No second line.
   The tooltip appears on keyboard focus as well as hover, and the card's `Accessible.description`
   carries the full goal name at every width.
-- **One popup component** (`PlannerPopup`): `surfaceRaised`, 1px border, radius 8, 4px inner padding,
-  shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
-  inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
-  popups consume it.
+- ~~One popup component~~ built (`PlannerPopup` + `PlannerMenuItem`, `src/`; every menu, dropdown and
+  picker in `src/` consumes them). Remaining: the danger split and chip ladder above.
 - Order of work: ~~theme singleton~~ built (`src/aion/Theme.qml`; the `window.ink/muted/edge/panel/
   accent/faint/danger` aliases are to be deleted next release once callers read `Theme` directly),
   ~~motion tokens~~ built (`src/aion/Motion.qml`; the `window.reduceMotion` alias is to be deleted
-  next release), then `PlannerPopup`, and the danger split and chip ladder.
+  next release), then ~~`PlannerPopup`~~ built (`src/PlannerPopup.qml` and `src/PlannerMenuItem.qml`,
+  every menu, dropdown and picker in `src/` consumes them), and the danger split and chip ladder.
 
 ## Working rules
 
