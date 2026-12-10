@@ -165,12 +165,20 @@ PlannerDialog {
         property string defaultMinutes: ""
         readonly property bool valid: (!clock || startTime.acceptableInput)
             && (!minutes || (duration.acceptableInput && Number(minutes) <= 1440))
-        spacing: 9
+        spacing: 12
 
-        Label { text: label; Layout.preferredWidth: 60 }
+        Label {
+            Layout.preferredWidth: repeatDialog.labelW
+            text: label
+            font.pixelSize: 13
+            wrapMode: Text.WordWrap
+            color: editor.palette.midlight
+            verticalAlignment: Text.AlignVCenter
+        }
         GoalField {
             id: startTime
             Layout.fillWidth: true
+            Layout.preferredHeight: 34
             placeholderText: defaultClock || qsTr("HH:MM")
             Accessible.name: qsTr("%1 start time in HH:MM").arg(label)
             validator: RegularExpressionValidator { regularExpression: /([01]?[0-9]|2[0-3]):[0-5][0-9]/ }
@@ -178,6 +186,7 @@ PlannerDialog {
         GoalField {
             id: duration
             Layout.fillWidth: true
+            Layout.preferredHeight: 34
             placeholderText: defaultMinutes || qsTr("Minutes")
             Accessible.name: qsTr("%1 duration in minutes").arg(label)
             validator: RegularExpressionValidator { regularExpression: /[0-9]{1,4}/ }
@@ -638,6 +647,16 @@ PlannerDialog {
         title: qsTr("Repeat")
         property string originalTiming
         readonly property bool showWeekdayTiming: unit.currentIndex === 1 && editor.weekDays.some(d => d)
+        // Label column sized to the longest translated field label (incl. German), min gap kept via row spacing.
+        FontMetrics { id: repeatLabelFM; font.pixelSize: 13 }
+        readonly property var fieldLabels: [qsTr("Every"), qsTr("Pin"), qsTr("Starts"), qsTr("Ends"),
+            qsTr("Timezone"), qsTr("Default")].concat(editor.dayNames)
+        readonly property int labelW: {
+            let widest = 64
+            for (const s of fieldLabels)
+                widest = Math.max(widest, Math.ceil(repeatLabelFM.advanceWidth(s)))
+            return Math.min(widest, 132)
+        }
         function timing() {
             const schedule = {0: seriesTiming.timing(true)}
             if (showWeekdayTiming && customWeekdays.checked) {
@@ -650,7 +669,7 @@ PlannerDialog {
             return schedule
         }
         header: Item {
-            implicitHeight: 72
+            implicitHeight: 64
             RowLayout {
                 anchors.left: parent.left
                 anchors.leftMargin: 20
@@ -659,20 +678,20 @@ PlannerDialog {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 12
                 Rectangle {
-                    width: 36; height: 36
-                    radius: 10
-                    color: Qt.alpha(editor.palette.highlight, 0.16)
-                    border.color: Qt.alpha(editor.palette.highlight, 0.5)
-                    Label { anchors.centerIn: parent; text: "⇄"; color: editor.palette.highlight; font.pixelSize: 18 }
+                    Layout.preferredWidth: 30; Layout.preferredHeight: 30
+                    radius: 8
+                    color: Qt.alpha(editor.palette.highlight, 0.14)
+                    border.color: Qt.alpha(editor.palette.highlight, 0.45)
+                    LineIcon { anchors.centerIn: parent; width: 17; height: 17; name: "repeat"; ink: editor.palette.highlight }
                 }
                 ColumnLayout {
                     Layout.fillWidth: true
-                    spacing: 4
-                    Label { text: qsTr("Repeat"); font.weight: Font.Medium }
+                    spacing: 3
+                    Label { text: qsTr("Repeat"); font.pixelSize: 16; font.weight: Font.DemiBold; color: editor.palette.windowText }
                     Label {
                         Layout.fillWidth: true
                         text: taskName.text
-                        color: "#85858e"
+                        color: editor.palette.midlight
                         elide: Text.ElideRight
                         font.pixelSize: 12
                     }
@@ -682,7 +701,7 @@ PlannerDialog {
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 11
+            spacing: 12
             ScrollView {
                 id: repeatScroll
                 Layout.fillWidth: true
@@ -696,54 +715,54 @@ PlannerDialog {
                 ColumnLayout {
                     id: repeatFields
                     width: repeatScroll.availableWidth
-                    spacing: 11
-                    Rectangle {
+                    spacing: 12
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.preferredHeight: 61
-                        color: "#1b1b1e"
-                        border.color: "#303036"
-                        radius: 11
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 9
-                            Label { text: qsTr("Every"); color: "#a0a0a9" }
-                            IntervalStepper { id: interval; Layout.preferredWidth: 77; from: 1; to: 365; editable: true }
-                            GoalSelect { id: unit; Layout.fillWidth: true; model: editor.units }
-                        }
+                        spacing: 12
+                        Label { text: qsTr("Every"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; wrapMode: Text.WordWrap; color: editor.palette.midlight; verticalAlignment: Text.AlignVCenter }
+                        IntervalStepper { id: interval; Layout.preferredWidth: 84; from: 1; to: 365; editable: true }
+                        GoalSelect { id: unit; Layout.fillWidth: true; model: editor.units }
                     }
                     RowLayout {
                         visible: unit.currentIndex === 2
                         Layout.fillWidth: true
-                        spacing: 9
-                        Label { text: qsTr("Monthly pattern"); color: "#a0a0a9"; Layout.preferredWidth: 60; wrapMode: Text.WordWrap }
+                        spacing: 12
+                        Label { text: qsTr("Monthly pattern"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; color: editor.palette.midlight; wrapMode: Text.WordWrap; verticalAlignment: Text.AlignVCenter }
                         GoalSelect { id: monthMode; Layout.fillWidth: true; model: [qsTr("Day of the month"), qsTr("Last day"), qsTr("Weekday of the month")] }
                     }
                     RowLayout {
                         visible: unit.currentIndex === 2 && monthMode.currentIndex === 2
                         Layout.fillWidth: true
-                        spacing: 9
+                        spacing: 12
+                        Item { Layout.preferredWidth: repeatDialog.labelW }
                         GoalSelect { id: monthWeek; Layout.fillWidth: true; model: editor.monthWeeks; Accessible.name: qsTr("Week of the month") }
                         GoalSelect { id: monthDay; Layout.fillWidth: true; model: editor.fullDayNames; Accessible.name: qsTr("Weekday of the month") }
                     }
                     RowLayout {
                         visible: unit.currentIndex === 1
                         Layout.fillWidth: true
-                        spacing: 4
+                        Layout.leftMargin: repeatDialog.labelW + 12
+                        spacing: 5
                         Repeater {
                             model: editor.dayNames
                             delegate: PlannerButton {
                                 required property string modelData
                                 required property int index
                                 Layout.fillWidth: true
+                                Layout.preferredHeight: 30
+                                leftPadding: 2
+                                rightPadding: 2
                                 text: modelData
                                 selected: editor.weekDays[index]
                                 font.pixelSize: 12
                                 background: Rectangle {
-                                    radius: 5
-                                    color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.18) : parent.palette.base
+                                    radius: 6
+                                    color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.18)
+                                        : parent.hovered ? Qt.alpha(parent.palette.windowText, 0.05) : "transparent"
                                     border.width: 1
-                                    border.color: parent.selected ? parent.palette.highlight : parent.palette.mid
+                                    border.color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.7) : parent.palette.mid
+                                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                                    Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
                                 }
                                 onClicked: {
                                     const copy = editor.weekDays.slice()
@@ -754,15 +773,18 @@ PlannerDialog {
                         }
                     }
                     RowLayout {
-                        Label { text: qsTr("Start time"); Layout.fillWidth: true; Layout.leftMargin: 69 }
-                        Label { text: qsTr("Duration (min)"); Layout.fillWidth: true }
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Item { Layout.preferredWidth: repeatDialog.labelW }
+                        Text { Layout.fillWidth: true; text: qsTr("Start time"); font.pixelSize: 11; font.letterSpacing: 0.6; color: editor.palette.midlight }
+                        Text { Layout.fillWidth: true; text: qsTr("Duration (min)"); font.pixelSize: 11; font.letterSpacing: 0.6; color: editor.palette.midlight }
                     }
                     RepeatTimingRow {
                         id: seriesTiming
                         Layout.fillWidth: true
                         label: qsTr("Default")
                     }
-                    CheckBox {
+                    PlannerCheckBox {
                         id: customWeekdays
                         visible: repeatDialog.showWeekdayTiming
                         text: qsTr("Customize weekdays")
@@ -781,42 +803,64 @@ PlannerDialog {
                         }
                     }
                     RowLayout {
-                        Label { text: qsTr("Pin"); Layout.preferredWidth: 60 }
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label { text: qsTr("Pin"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; wrapMode: Text.WordWrap; color: editor.palette.midlight; verticalAlignment: Text.AlignVCenter }
                         GoalSelect { id: pin; Layout.fillWidth: true; model: [qsTr("Top"), qsTr("None"), qsTr("Bottom")] }
                     }
                     RowLayout {
-                        Label { text: qsTr("Starts"); Layout.preferredWidth: 60 }
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label { text: qsTr("Starts"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; wrapMode: Text.WordWrap; color: editor.palette.midlight; verticalAlignment: Text.AlignVCenter }
                         DateField { id: starts; Layout.fillWidth: true }
                     }
                     RowLayout {
-                        Label { text: qsTr("Ends"); Layout.preferredWidth: 60 }
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label { text: qsTr("Ends"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; wrapMode: Text.WordWrap; color: editor.palette.midlight; verticalAlignment: Text.AlignVCenter }
                         GoalSelect { id: ending; Layout.fillWidth: true; model: [qsTr("Never"), qsTr("On date")] }
                     }
-                    DateField { id: until; visible: ending.currentIndex === 1; Layout.fillWidth: true }
                     RowLayout {
-                        Label { text: qsTr("Timezone"); Layout.preferredWidth: 60 }
+                        visible: ending.currentIndex === 1
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Item { Layout.preferredWidth: repeatDialog.labelW }
+                        DateField { id: until; Layout.fillWidth: true }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Label { text: qsTr("Timezone"); Layout.preferredWidth: repeatDialog.labelW; font.pixelSize: 13; wrapMode: Text.WordWrap; color: editor.palette.midlight; verticalAlignment: Text.AlignVCenter }
                         GoalField {
                             Layout.fillWidth: true
                             text: planner.systemTimeZone
                             readOnly: true
                             Accessible.name: qsTr("Series timezone")
+                            LineIcon {
+                                x: parent.width - width - 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14; height: 14
+                                name: "clock"
+                                ink: editor.palette.midlight
+                            }
                         }
                     }
                 }
             }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#333339" }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: editor.palette.mid }
             Label {
                 Layout.fillWidth: true
                 visible: !!text
                 text: planner.error
-                color: repeatDialog.palette.windowText
+                color: repeatDialog.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
                 wrapMode: Text.Wrap
             }
             RowLayout {
+                spacing: 8
                 PlannerButton {
                     visible: !!editor.repeatRule.repeat
                     text: qsTr("Stop repeating")
-                    quiet: true
+                    danger: true
                     onClicked: {
                         if (!editor.task.id || planner.stopRepeating(editor.task.id)) {
                             editor.repeatRule = {repeat: 0}
@@ -893,16 +937,41 @@ PlannerDialog {
         implicitWidth: 400
         width: Math.min(implicitWidth, parent.width - 28)
         title: qsTr("Re-attribute past hours?")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAboutToShow: standardButton(Dialog.Ok).text = qsTr("Re-attribute")
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
                 text: qsTr("This task has time logged in previous weeks. Changing its goal re-attributes those goal hours too.")
                 wrapMode: Text.WordWrap
                 color: editor.palette.midlight
+                font.pixelSize: 13
             }
         }
+        footer: ColumnLayout {
+            spacing: 12
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.preferredHeight: 1
+                color: reattribute.palette.mid
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 20
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: reattribute.reject() }
+                PlannerButton {
+                    id: reattributeOk
+                    text: qsTr("Re-attribute")
+                    primary: true
+                    onClicked: reattribute.accept()
+                }
+            }
+        }
+        onOpened: reattributeOk.forceActiveFocus()
         onAccepted: { goal.currentIndex = editor.pendingGoal; editor.queueSave() }
     }
 
@@ -915,7 +984,7 @@ PlannerDialog {
     function requestDelete(item = task) {
         deletingTask = item
         const recurring = !!item.repeat || !!item.previous
-        if (recurring) { deleteScope.currentIndex = 0; deleteDialog.open() }
+        if (recurring) { deleteDialog.currentIndex = 0; deleteDialog.open() }
         else confirmDelete(0)
     }
     function confirmDelete(scope) {
@@ -941,20 +1010,11 @@ PlannerDialog {
         anchors.centerIn: parent
         implicitWidth: 448
         width: Math.min(implicitWidth, parent.width - 28)
-        padding: 24
+        padding: 20
         property int scope: 0
         title: qsTr("Delete work from a previous week?")
-        header: Label {
-            text: pastDelete.title
-            color: pastDelete.palette.windowText
-            font.pixelSize: 18
-            font.weight: Font.Medium
-            padding: 24
-            bottomPadding: 0
-            wrapMode: Text.WordWrap
-        }
         contentItem: ColumnLayout {
-            spacing: 24
+            spacing: 16
             Label {
                 Layout.fillWidth: true
                 text: qsTr("Deleting these tasks removes their logged time from previous weeks.")
@@ -976,33 +1036,138 @@ PlannerDialog {
                 PlannerButton {
                     visible: !editor.deletingTask.done
                     text: qsTr("Complete task")
+                    implicitHeight: 36
                     onClicked: editor.completeInstead()
                 }
                 PlannerButton {
                     text: qsTr("Delete")
-                    primary: true
+                    danger: true
                     implicitHeight: 36
                     onClicked: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
                     Keys.onReturnPressed: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
                 }
             }
-            Label { Layout.fillWidth: true; visible: !!text; text: planner.error; wrapMode: Text.Wrap }
+            Label {
+                Layout.fillWidth: true
+                visible: !!text
+                text: planner.error
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                color: pastDelete.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
+            }
         }
-        onOpened: cancelPastDelete.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: cancelPastDelete.forceActiveFocus()
     }
 
     PlannerDialog {
         id: deleteDialog
         parent: editor.shell.popupOverlay
         anchors.centerIn: parent
+        implicitWidth: 400
+        width: Math.min(implicitWidth, parent.width - 28)
         title: qsTr("Delete recurring task")
-        standardButtons: Dialog.Ok | Dialog.Cancel
-        onAboutToShow: standardButton(Dialog.Ok).text = qsTr("Delete")
-        GoalSelect {
-            id: deleteScope
-            width: 320
-            model: [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")]
+        property int currentIndex: 0
+
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Time logged to deleted occurrences is removed too.")
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                color: deleteDialog.palette.midlight
+            }
+            ButtonGroup { id: deleteScopeGroup }
+            Repeater {
+                model: [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")]
+                delegate: RadioButton {
+                    id: scopeOption
+                    required property int index
+                    required property string modelData
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 42
+                    padding: 0
+                    leftPadding: 42
+                    rightPadding: 12
+                    checked: deleteDialog.currentIndex === index
+                    onToggled: if (checked) deleteDialog.currentIndex = index
+                    ButtonGroup.group: deleteScopeGroup
+                    Accessible.name: modelData
+                    background: Rectangle {
+                        radius: 6
+                        color: scopeOption.checked ? Qt.alpha(deleteDialog.palette.highlight, 0.08)
+                            : scopeOption.hovered ? Qt.alpha(deleteDialog.palette.windowText, 0.04) : "transparent"
+                        border.width: 1
+                        border.color: scopeOption.checked ? Qt.alpha(deleteDialog.palette.highlight, 0.65) : deleteDialog.palette.mid
+                        Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                    }
+                    indicator: Rectangle {
+                        x: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 18; height: 18
+                        radius: 9
+                        color: "transparent"
+                        border.width: 2
+                        border.color: scopeOption.checked ? deleteDialog.palette.highlight : deleteDialog.palette.mid
+                        Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 8; height: 8
+                            radius: 4
+                            color: deleteDialog.palette.highlight
+                            opacity: scopeOption.checked ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        }
+                    }
+                    contentItem: Text {
+                        text: scopeOption.modelData
+                        textFormat: Text.PlainText
+                        font: scopeOption.font
+                        color: deleteDialog.palette.windowText
+                        elide: Text.ElideRight
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !!text
+                text: planner.error
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+                color: deleteDialog.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
+            }
         }
-        onAccepted: editor.confirmDelete(deleteScope.currentIndex)
+        footer: ColumnLayout {
+            // Basic Dialog ignores the dialog's padding for header/footer, so inset
+            // the footer explicitly to match the content column.
+            spacing: 12
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: 20
+                Layout.rightMargin: 20
+                Layout.preferredHeight: 1
+                color: deleteDialog.palette.mid
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.rightMargin: 20
+                Layout.bottomMargin: 20
+                spacing: 8
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: deleteDialog.reject() }
+                PlannerButton {
+                    id: deleteConfirm
+                    text: qsTr("Delete")
+                    danger: true
+                    onClicked: {
+                        const scope = deleteDialog.currentIndex
+                        deleteDialog.close()
+                        editor.confirmDelete(scope)
+                    }
+                }
+            }
+        }
+        onOpened: deleteConfirm.forceActiveFocus()
     }
 }

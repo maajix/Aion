@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 ColumnLayout {
     id: notes
@@ -51,6 +52,20 @@ ColumnLayout {
         y: 36
         width: 280
         padding: 8
+        background: Rectangle {
+            radius: 8
+            color: notes.palette.alternateBase
+            border.width: 1
+            border.color: notes.palette.window.hslLightness < 0.5 ? "#26ffffff" : "#22000000"
+        }
+        enter: Transition {
+            enabled: !(Window.window && Window.window.reduceMotion)
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+        }
+        exit: Transition {
+            enabled: !(Window.window && Window.window.reduceMotion)
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+        }
         onAboutToShow: { linkField.text = "https://"; linkField.selectAll() }
         onOpened: linkField.forceActiveFocus()
         contentItem: TextField {

@@ -19,6 +19,7 @@ ApplicationWindow {
     readonly property color panel: dark ? "#151517" : "#ffffff"
     readonly property color accent: dark ? "#b99aff" : "#6336a0"
     readonly property color faint: dark ? "#6a6a72" : "#716c68"
+    readonly property color danger: dark ? "#ffab91" : "#963d34"
     FontLoader { id: inter; source: "qrc:/fonts/InterVariable.ttf" }
     font.family: inter.status === FontLoader.Ready ? inter.name : "sans-serif"
     font.pixelSize: Math.round(14 * preferences.interfaceSize / 100)
@@ -989,7 +990,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     visible: text.length > 0 && !taskEditor.visible && !goalEditor.visible
                     text: preferences.error || planner.error
-                    color: "#ffab91"
+                    color: window.danger
                     wrapMode: Text.WordWrap
                 }
 
@@ -1386,20 +1387,20 @@ ApplicationWindow {
         width: undoContent.implicitWidth + 22
         height: 45
         radius: 23
-        color: "#f5f4f2"
-        border.color: "#dedde0"
+        color: window.palette.alternateBase
+        border.color: window.dark ? "#3a3a40" : "#dedde0"
         z: 3
         RowLayout {
             id: undoContent
             anchors.centerIn: parent
             spacing: 13
-            Label { text: planner.undoLabel; color: "#1b1b1d"; font.pixelSize: 13 }
+            Label { text: planner.undoLabel; color: window.ink; font.pixelSize: 13 }
             Button {
                 text: qsTr("Undo   Ctrl+Z")
                 font.pixelSize: 12
                 padding: 5
-                contentItem: Label { text: parent.text; color: "#1b1b1d"; font: parent.font }
-                background: Rectangle { color: parent.hovered ? "#e5e4e5" : "transparent"; border.color: "#d3d2d4"; radius: 13 }
+                contentItem: Label { text: parent.text; color: window.ink; font: parent.font }
+                background: Rectangle { color: parent.hovered ? (window.dark ? "#2c2c33" : "#e5e4e5") : "transparent"; border.color: window.dark ? "#45454b" : "#d3d2d4"; radius: 13 }
                 onClicked: if (planner.undo()) undoToast.visible = false
             }
         }
@@ -1503,7 +1504,7 @@ ApplicationWindow {
                 visible: runningOnClose.failed
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: "#ffab91"
+                color: window.danger
                 text: qsTr("The window stayed open. Please check your timer and try again.")
             }
         }

@@ -32,13 +32,26 @@ Dialog {
         NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
     }
 
+    // The Basic style places the header and footer outside the dialog's padding,
+    // so the default button row needs its own inset to match the content column.
+    footer: DialogButtonBox {
+        visible: count > 0
+        leftPadding: 20
+        rightPadding: 20
+        bottomPadding: 20
+        topPadding: 4
+        spacing: 8
+        alignment: Qt.AlignRight
+    }
+
     header: Label {
         text: dialog.title
         color: dialog.palette.windowText
-        font.pixelSize: 23
+        font.pixelSize: 17
         font.weight: Font.DemiBold
         padding: 20
-        bottomPadding: 5
+        topPadding: 22
+        bottomPadding: 8
         wrapMode: Text.WordWrap
     }
 }

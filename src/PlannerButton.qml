@@ -8,7 +8,11 @@ Button {
     property bool selected: false
     property bool quiet: false
     property bool pill: false
+    property bool danger: false
     readonly property bool darkTheme: palette.window.hslLightness < 0.5
+    readonly property color dangerInk: darkTheme ? "#e68e83" : "#963d34"
+    readonly property color dangerFill: darkTheme ? "#c98a7c" : "#963d34"
+    readonly property color dangerButtonInk: darkTheme ? "#251413" : "#ffffff"
     property string iconName: ""
     property string trailingIcon: ""
     property color ink: "#73737a"
@@ -41,6 +45,7 @@ Button {
             elide: Text.ElideRight
             color: control.primary ? control.palette.highlightedText
                 : !control.enabled ? "#606068"
+                : control.danger ? control.dangerButtonInk
                 : control.hovered || control.selected ? control.palette.windowText
                 : control.quiet ? control.palette.midlight : control.palette.windowText
         }
@@ -70,15 +75,18 @@ Button {
             radius: parent.radius + 3
             color: "transparent"
             border.width: 2
-            border.color: Qt.alpha(control.palette.highlight, 0.65)
+            border.color: control.danger ? Qt.alpha(control.dangerInk, 0.75) : Qt.alpha(control.palette.highlight, 0.65)
         }
         color: control.primary ? control.palette.highlight
+            : control.danger ? (control.down ? Qt.darker(control.dangerFill, 1.10) : control.hovered ? Qt.lighter(control.dangerFill, 1.07) : control.dangerFill)
             : control.selected && !control.darkTheme ? "#ffffff"
             : control.down || control.hovered || control.selected ? control.palette.button
             : control.quiet ? "transparent" : control.palette.base
         radius: control.pill ? height / 2 : 5
-        border.width: (!control.quiet && !control.primary) || (control.selected && !control.darkTheme) ? 1 : 0
-        border.color: control.selected && !control.darkTheme ? "#14000000" : (control.darkTheme ? "#1fffffff" : "#29000000")
+        border.width: control.danger ? 1
+            : (!control.quiet && !control.primary) || (control.selected && !control.darkTheme) ? 1 : 0
+        border.color: control.danger ? Qt.alpha(control.dangerInk, 0.5)
+            : control.selected && !control.darkTheme ? "#14000000" : (control.darkTheme ? "#1fffffff" : "#29000000")
         opacity: control.enabled ? 1 : .58
     }
 }

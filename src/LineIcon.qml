@@ -18,7 +18,7 @@ Item {
         ShapePath {
             strokeColor: icon.ink
             strokeWidth: icon.strokeWidth
-            fillColor: icon.name === "play" ? icon.ink : "transparent"
+            fillColor: icon.name === "play" || icon.name === "pause" ? icon.ink : "transparent"
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: Icons.paths[icon.name] || "" }
