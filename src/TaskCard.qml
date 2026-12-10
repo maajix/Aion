@@ -170,10 +170,14 @@ Rectangle {
             id: titleBox
             Layout.fillWidth: true
             Layout.preferredHeight: Math.max(titleText.implicitHeight, 17)
+            // The scheduled time sits in the top-right corner instead of on a line of its own, so
+            // recurring cards are as tall as every other card. Reserve room for it (plus the hover
+            // menu that bleeds in from the padding) so neither overlaps the title.
+            readonly property real trailing: timeText.visible ? Math.min(timeText.implicitWidth + 28, parent.width * 0.45) : 24
             Label {
                 id: titleText
                 visible: !card.editing
-                width: parent.width - 24
+                width: Math.max(40, parent.width - parent.trailing)
                 color: card.done ? card.shell.faint : card.shell.ink
                 font.pixelSize: 13
                 lineHeight: 1.3
@@ -192,7 +196,7 @@ Rectangle {
             TextField {
                 id: titleEdit
                 visible: card.editing
-                width: parent.width - 24
+                width: Math.max(40, parent.width - titleBox.trailing)
                 padding: 0
                 topPadding: 0
                 bottomPadding: 0
@@ -205,6 +209,23 @@ Rectangle {
                 onAccepted: card.finishEdit(true)
                 Keys.onEscapePressed: card.finishEdit(false)
                 onActiveFocusChanged: if (!activeFocus && card.editing) card.finishEdit(true)
+            }
+            Label {
+                id: timeText
+                anchors.right: parent.right
+                anchors.rightMargin: 20
+                anchors.baseline: titleText.baseline
+                visible: !card.editing && !!text
+                color: card.shell.muted
+                font.pixelSize: 12
+                text: {
+                    if (!card.task.clock && !card.task.repeat_schedule) return ""
+                    const minutes = card.task.estimate ? qsTr("%1 min").arg(card.task.estimate) : ""
+                    if (!card.task.clock) return minutes
+                    const [hour, minute] = card.task.clock.split(":").map(Number)
+                    const start = card.shell.hourLabel(hour, minute)
+                    return minutes ? qsTr("%1 · %2").arg(start).arg(minutes) : start
+                }
             }
             Rectangle {
                 id: moreButton
@@ -232,21 +253,6 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: card.editRequested(card)
                 }
-            }
-        }
-
-        Label {
-            Layout.fillWidth: true
-            visible: !!text
-            color: card.shell.muted
-            font.pixelSize: 12
-            text: {
-                if (!card.task.clock && !card.task.repeat_schedule) return ""
-                const minutes = card.task.estimate ? qsTr("%1 min").arg(card.task.estimate) : ""
-                if (!card.task.clock) return minutes
-                const [hour, minute] = card.task.clock.split(":").map(Number)
-                const start = card.shell.hourLabel(hour, minute)
-                return minutes ? qsTr("%1 · %2").arg(start).arg(minutes) : start
             }
         }
 
