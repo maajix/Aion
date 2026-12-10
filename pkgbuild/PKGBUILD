@@ -1,5 +1,5 @@
 pkgname=aion
-pkgver=0.1.3rc2
+pkgver=0.1.5rc1
 pkgrel=1
 pkgdesc='Local desktop planner and focus timer'
 arch=('x86_64' 'aarch64')
