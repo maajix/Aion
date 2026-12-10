@@ -15,6 +15,10 @@ Dialog {
     readonly property bool animate: !(Overlay.overlay && Overlay.overlay.Window.window
         && Overlay.overlay.Window.window.reduceMotion)
 
+    // Below this dialog width a side panel beside the content would push the main
+    // column past the dialog edge, so dialogs stack the panel under the content.
+    readonly property int narrowBodyWidth: 720
+
     Overlay.modal: Rectangle {
         color: "#a0000000"
         Behavior on opacity { enabled: dialog.animate; NumberAnimation { duration: 140 } }
