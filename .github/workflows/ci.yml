@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
+
+      - name: Install Qt 6.8
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          cache: true
+
+      - name: Build the app
+        run: |
+          mkdir -p build
+          cd build
+          qmake ../aion.pro
+          make -j"$(nproc)"
+
+      # Only the regression suite exists on main; once the testing foundation
+      # (tests/run.sh) lands here, switch this step to tests/run.sh. This file
+      # diverges from experimental on purpose: each branch keeps the variant
+      # that fits its test inventory, so expect conflicts on sync merges.
+      - name: Build and run the regression suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          mkdir -p build-tests/regressions
+          cd build-tests/regressions
+          qmake ../../tests/regressions.pro
+          make -j"$(nproc)" >build.log 2>&1 || { tail -n 20 build.log; exit 1; }
+          ./aion-regressions 2>&1 | tee run.log
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: build-tests/**/*.log
+          if-no-files-found: ignore
