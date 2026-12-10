@@ -1,24 +1,33 @@
 #!/bin/sh
 # Usage: bin/release [--dry-run] VERSION
-#   VERSION is X.Y.Z (stable, from main) or X.Y.Z-experimental.N (prerelease, from experimental).
+#   VERSION is X.Y.Z (stable, from main), X.Y.Z-experimental.N or X.Y.Z-rcN
+#   (prerelease, from experimental).
 # Sets VERSION and pkgver together, commits, and creates the annotated tag vVERSION. Never pushes.
 set -eu
 cd "$(dirname "$0")/.."
 
 dry=0
 if [ "${1:-}" = "--dry-run" ]; then dry=1; shift; fi
-[ $# -eq 1 ] || { echo "usage: bin/release [--dry-run] X.Y.Z | X.Y.Z-experimental.N" >&2; exit 2; }
+[ $# -eq 1 ] || { echo "usage: bin/release [--dry-run] X.Y.Z | X.Y.Z-experimental.N | X.Y.Z-rcN" >&2; exit 2; }
 version=$1
 
 case $version in
     *-experimental.*)
         printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-experimental\.[1-9][0-9]*$' || { echo "invalid version: $version" >&2; exit 2; }
         branch=experimental
+        base=${version%%-*}
         pkgver=$(printf '%s' "$version" | sed -E 's/-experimental\./rc/')
+        ;;
+    *-rc[0-9]*)
+        printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-rc[1-9][0-9]*$' || { echo "invalid version: $version" >&2; exit 2; }
+        branch=experimental
+        base=${version%%-*}
+        pkgver=$(printf '%s' "$version" | sed 's/-//')
         ;;
     *)
         printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "invalid version: $version" >&2; exit 2; }
         branch=main
+        base=$version
         pkgver=$version
         ;;
 esac
@@ -35,19 +44,18 @@ if [ "$branch" = experimental ]; then
           git merge-base --is-ancestor origin/main HEAD; } ||
         { echo "Merge the latest main into experimental before releasing." >&2; exit 1; }
     latest_stable=$(git tag --list | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n 1)
-    base=${version%-experimental.*}
     if [ -n "$latest_stable" ] &&
        { [ "$base" = "$latest_stable" ] ||
          [ "$(printf '%s\n' "$latest_stable" "$base" | sort -V | tail -n 1)" != "$base" ]; }; then
-        echo "Use an experimental version newer than stable $latest_stable." >&2
+        echo "Use a prerelease version newer than stable $latest_stable." >&2
         exit 1
     fi
 else
-    latest_preview=$(git tag --list 'v*-experimental.*' |
-        sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)-experimental\.[0-9]+$/\1/p' | sort -V | tail -n 1)
+    latest_preview=$(git tag --list 'v*-experimental.*' 'v*-rc*' |
+        sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)(-experimental\.[0-9]+|-rc[0-9]+)$/\1/p' | sort -V | tail -n 1)
     if [ -n "$latest_preview" ] &&
        [ "$(printf '%s\n' "$latest_preview" "$version" | sort -V | tail -n 1)" != "$version" ]; then
-        echo "Use a stable version of at least $latest_preview so experimental users receive it." >&2
+        echo "Use a stable version of at least $latest_preview so prerelease users receive it." >&2
         exit 1
     fi
 fi
