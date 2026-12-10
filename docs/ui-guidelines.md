@@ -29,6 +29,9 @@ it is a list of the ways this interface specifically fails.
   ring in both tones. Completing a goal is never red. Before this, each site restated its own reds and they
   drifted: filled buttons inside settings dialogs, tinted custom backgrounds on editor footers, and the
   goal-delete confirm rendered as an ordinary primary button.
+- **`window.ink / muted / edge / panel / accent / faint / danger` are compatibility aliases** left over
+  from before the `Theme` singleton. New code reads `Theme`; the aliases go next release, so do not add
+  callers to them (same for `window.reduceMotion`, see Motion).
 
 ## Dialogs (Basic style)
 
@@ -70,9 +73,18 @@ it is a list of the ways this interface specifically fails.
 
 ## Overflow and elision
 
-- **Never ship an ellipsis that hides meaning.** A goal chip that could only fit "Publis…" now
-  collapses to its colour dot and puts the full title in a tooltip. If the text can't be read, it
-  has to be reachable another way; accessible names keep the dropped text too.
+- **The goal chip has one width ladder, in `GoalChip.qml`.** Full name → elided at a word boundary
+  keeping at least eight characters of the name (`Publishing…`, never `Publis…`) → the colour dot
+  alone. No mid-word cuts, no second line, and never wider than the `maxWidth` the call site hands it.
+  Every place that draws a goal pill (task card, focus page, time-entry goal flow) uses that component;
+  per-call-site `elide: Text.ElideRight` on a goal title is how "Review pull requests and land the…"
+  and "Publis…" both ended up in the product. The measurement is driven by the budget the call site
+  passes in, never by the chip's own width, which would be circular inside a layout.
+- **A truncated name stays reachable at every width.** The tooltip reveals it on hover *and* on
+  keyboard focus (the card's goal pill is focusable and opens its menu with Enter or Space), and
+  `Accessible.description` carries the full title always — plus `Accessible.name` in the dot-only
+  state, where nothing of the name is on screen. A tooltip that only answers the mouse is not a
+  fallback for keyboard users.
 - **Tooltips over a scrolling area are parented to `Overlay.overlay`.** An attached tooltip is
   clipped by the week board's flickable, and `ToolTip.background` / `.contentItem` cannot be
   assigned on an attached property — use a standalone `ToolTip { parent: Overlay.overlay }` with a
@@ -173,26 +185,6 @@ it is a list of the ways this interface specifically fails.
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
   **dark and light**. Half of the defects above are invisible in exactly one cell of that matrix.
 - `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
-
-## Agreed with the design side, still to build
-
-Recorded so the next pass starts from decisions already made rather than reopening them.
-
-- **Danger is split.** Solid danger fill only on the confirm button of an irreversible confirmation
-  (delete task, delete recurring, delete past time). Every other destructive entry point is
-  danger-coloured text and icon with no fill or border, hover gets `dangerSoft`. Completing a goal is
-  not destructive: normal secondary button, never red.
-- **Goal chip ladder by available width.** Full name, then elided at a word boundary with at least
-  eight characters visible (`Publish…`, never `Publis…`), then the colour dot alone. No second line.
-  The tooltip appears on keyboard focus as well as hover, and the card's `Accessible.description`
-  carries the full goal name at every width.
-- ~~One popup component~~ built (`PlannerPopup` + `PlannerMenuItem`, `src/`; every menu, dropdown and
-  picker in `src/` consumes them). Remaining: the danger split and chip ladder above.
-- Order of work: ~~theme singleton~~ built (`src/aion/Theme.qml`; the `window.ink/muted/edge/panel/
-  accent/faint/danger` aliases are to be deleted next release once callers read `Theme` directly),
-  ~~motion tokens~~ built (`src/aion/Motion.qml`; the `window.reduceMotion` alias is to be deleted
-  next release), then ~~`PlannerPopup`~~ built (`src/PlannerPopup.qml` and `src/PlannerMenuItem.qml`,
-  every menu, dropdown and picker in `src/` consumes them), and the danger split and chip ladder.
 
 ## Working rules
 

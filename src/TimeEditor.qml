@@ -241,6 +241,10 @@ PlannerDialog {
                         delegate: PlannerButton {
                             id: goalChip
                             required property var modelData
+                            // The pill's interior budget: the row width minus the button's own
+                            // horizontal padding, so a long goal name degrades through GoalChip's
+                            // ladder instead of being cut mid-word by the label's elide.
+                            readonly property int chipBudget: Math.max(20, editor.availableWidth - 24)
                             width: Math.min(implicitWidth, editor.availableWidth)
                             text: modelData.title
                             selected: editor.goalId === modelData.id
@@ -248,22 +252,15 @@ PlannerDialog {
                             pill: true
                             implicitHeight: 26
                             font.pixelSize: 11
-                            contentItem: RowLayout {
-                                spacing: 5
-                                Rectangle {
-                                    Layout.preferredWidth: 7
-                                    Layout.preferredHeight: 7
-                                    radius: 4
-                                    color: goalChip.modelData.color
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: goalChip.text
-                                    font: goalChip.font
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: goalChip.selected || goalChip.hovered ? editor.palette.windowText : editor.palette.midlight
-                                }
+                            contentItem: GoalChip {
+                                goalName: goalChip.modelData.title
+                                dotColor: goalChip.modelData.color
+                                textSize: 11
+                                textColor: goalChip.selected || goalChip.hovered
+                                    ? editor.palette.windowText : editor.palette.midlight
+                                maxWidth: goalChip.chipBudget
+                                hovered: goalChip.hovered
+                                focused: goalChip.visualFocus
                             }
                             background: Rectangle {
                                 radius: height / 2

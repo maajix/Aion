@@ -1122,26 +1122,30 @@ ApplicationWindow {
                                 spacing: 0
 
                                 Rectangle {
+                                    id: focusGoalPill
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredWidth: focusGoalText.implicitWidth + 28 + 8 + 8
+                                    readonly property int pillPadding: 14
+                                    Layout.preferredWidth: goalPillChip.implicitWidth + 2 * pillPadding
                                     Layout.preferredHeight: 32
                                     visible: !!window.focusedTask.goalTitle
                                     radius: 16
                                     color: "transparent"
                                     border.color: Qt.alpha(window.focusedTask.goalColor || "#9b9ba3", 0.4)
-                                    RowLayout {
+                                    GoalChip {
+                                        id: goalPillChip
                                         anchors.centerIn: parent
+                                        goalName: window.focusedTask.goalTitle || ""
+                                        dotColor: window.focusedTask.goalColor || window.accent
+                                        textSize: 12
+                                        textWeight: Font.Medium
+                                        textColor: window.muted
+                                        dotSize: 8
                                         spacing: 8
-                                        Rectangle { width: 8; height: 8; radius: 4; color: window.focusedTask.goalColor || window.accent }
-                                        Label {
-                                            id: focusGoalText
-                                            text: window.focusedTask.goalTitle || ""
-                                            textFormat: Text.PlainText
-                                            color: window.muted
-                                            font.pixelSize: 12
-                                            font.weight: Font.Medium
-                                        }
+                                        // The ladder keeps the pill inside the focus column.
+                                        maxWidth: focusCard.width - 2 * focusGoalPill.pillPadding
+                                        hovered: goalPillHover.hovered
                                     }
+                                    HoverHandler { id: goalPillHover }
                                 }
                                 Label {
                                     Layout.fillWidth: true
