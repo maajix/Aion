@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "IconPaths.mjs" as Icons
+import aion
 
 PlannerDialog {
     id: editor
@@ -17,13 +18,6 @@ PlannerDialog {
     property bool saved: false
     signal showTasks(int goalId)
 
-    // The right-hand rail, section labels and helper text were dark-mode-only hexes.
-    readonly property bool isDark: palette.window.hslLightness < 0.5
-    readonly property color quietInk: isDark ? "#85858d" : "#6b6560"
-    readonly property color faintInk: isDark ? "#6a6a72" : "#716c68"
-    readonly property color railFill: isDark ? "#151517" : "#f6f4f1"
-    readonly property color hairline: isDark ? "#1fffffff" : "#14000000"
-    readonly property color dangerInk: isDark ? "#c98a7c" : "#963d34"
 
     Timer {
         id: autoSave
@@ -71,7 +65,7 @@ PlannerDialog {
     header: Rectangle {
         implicitHeight: 58
         color: "transparent"
-        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: editor.hairline }
+        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: Theme.borderHairline }
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 24
@@ -79,7 +73,7 @@ PlannerDialog {
             Label {
                 text: editor.item.id ? qsTr("EDIT GOAL") : qsTr("NEW GOAL")
                 Layout.fillWidth: true
-                color: editor.quietInk
+                color: Theme.quietInk
                 font.pixelSize: 11
                 font.letterSpacing: 1.2
                 font.weight: Font.Medium
@@ -87,7 +81,7 @@ PlannerDialog {
             Label {
                 visible: !!editor.item.id && editor.saved
                 text: qsTr("Saved")
-                color: editor.faintInk
+                color: Theme.textTertiary
                 font.pixelSize: 14
                 Layout.rightMargin: 6
             }
@@ -107,7 +101,7 @@ PlannerDialog {
             id: editorBody
             // Below this width a fixed-width rail would push the notes column past the
             // dialog edge, so the colour card drops under the notes instead of beside them.
-            readonly property bool stacked: editor.width < editor.narrowBodyWidth
+            readonly property bool stacked: editor.width < Theme.dialogStackWidth
             columns: stacked ? 1 : 2
             columnSpacing: 0
             rowSpacing: 0
@@ -172,16 +166,16 @@ PlannerDialog {
                 Layout.topMargin: editorBody.stacked ? 10 : 0
                 Layout.bottomMargin: editorBody.stacked ? 14 : 0
                 implicitHeight: railContent.implicitHeight + 32
-                color: editor.railFill
+                color: Theme.editorRail
                 border.width: 1
-                border.color: editor.hairline
+                border.color: Theme.borderHairline
                 radius: 12
                 ColumnLayout {
                     id: railContent
                     anchors.fill: parent
                     anchors.margins: 16
                     spacing: 10
-                    Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: editor.quietInk }
+                    Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: Theme.quietInk }
                     // Fixed six-column grid of equal cells; the row is left aligned rather than
                     // stretched, so the grid keeps its size when the card spans the full width.
                     GridLayout {
@@ -229,7 +223,7 @@ PlannerDialog {
                         visible: !!Window.window && Window.window.namedColors
                         Layout.fillWidth: true
                         spacing: 6
-                        Label { text: qsTr("Color tag name"); font.pixelSize: 11; color: editor.quietInk }
+                        Label { text: qsTr("Color tag name"); font.pixelSize: 11; color: Theme.quietInk }
                         GoalField {
                             id: tagName
                             Layout.fillWidth: true
@@ -243,7 +237,7 @@ PlannerDialog {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             font.pixelSize: 11
-                            color: editor.faintInk
+                            color: Theme.textTertiary
                             text: qsTr("Give this color a name, like Work or Personal. Goals with this color will share it.")
                         }
                     }
@@ -266,22 +260,22 @@ PlannerDialog {
                     PlannerButton {
                         visible: !!editor.item.id
                         iconName: "trash"
-                        ink: editor.dangerInk
+                        ink: Theme.dangerFill
                         text: qsTr("Delete")
                         quiet: true
-                        palette.midlight: editor.dangerInk
+                        palette.midlight: Theme.dangerFill
                         onClicked: deleteDialog.open()
                     }
                 }
             }
         }
-        Rectangle { visible: !editor.item.id; Layout.fillWidth: true; Layout.preferredHeight: 1; color: editor.hairline }
+        Rectangle { visible: !editor.item.id; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderHairline }
         Label {
             visible: !!planner.error
             Layout.fillWidth: true
             Layout.leftMargin: 23
             text: planner.error
-            color: editor.dangerInk
+            color: Theme.dangerFill
             wrapMode: Text.WordWrap
         }
         RowLayout {
@@ -414,7 +408,7 @@ PlannerDialog {
                 Layout.leftMargin: 26
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: editor.faintInk
+                color: Theme.textTertiary
                 font.pixelSize: 12
                 text: qsTr("All tasks move together. Their logged hours count toward the destination goal.")
             }
@@ -452,7 +446,7 @@ PlannerDialog {
                 Layout.leftMargin: 26
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: editor.faintInk
+                color: Theme.textTertiary
                 font.pixelSize: 12
                 text: qsTr("Keep every task without a goal. Their logged time becomes non-goal hours.")
             }
@@ -460,7 +454,7 @@ PlannerDialog {
                 visible: deleteDialog.hasPast
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: editor.faintInk
+                color: Theme.textTertiary
                 font.pixelSize: 12
                 text: qsTr("This goal has hours in previous weeks. This choice also updates how those hours appear in your past reports.")
             }
@@ -472,7 +466,7 @@ PlannerDialog {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
-                Label { text: qsTr("You can undo this."); color: editor.faintInk; font.pixelSize: 12 }
+                Label { text: qsTr("You can undo this."); color: Theme.textTertiary; font.pixelSize: 12 }
                 Item { Layout.fillWidth: true }
                 PlannerButton { text: qsTr("Cancel deletion"); quiet: true; onClicked: deleteDialog.close() }
                 PlannerButton {

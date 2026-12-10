@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import aion
 
 Dialog {
     id: dialog
@@ -7,8 +8,8 @@ Dialog {
     padding: 20
 
     background: Rectangle {
-        color: dialog.palette.window.hslLightness < 0.5 ? dialog.palette.alternateBase : "#ffffff"
-        border.color: dialog.palette.window.hslLightness < 0.5 ? dialog.palette.mid : "#14000000"
+        color: Theme.dark ? Theme.surfaceRaised : Theme.surface
+        border.color: Theme.dark ? Theme.border : Theme.borderHairline
         radius: 12
     }
 
@@ -17,10 +18,9 @@ Dialog {
 
     // Below this dialog width a side panel beside the content would push the main
     // column past the dialog edge, so dialogs stack the panel under the content.
-    readonly property int narrowBodyWidth: 720
 
     Overlay.modal: Rectangle {
-        color: "#a0000000"
+        color: Theme.scrimStrong
         Behavior on opacity { enabled: dialog.animate; NumberAnimation { duration: 140 } }
     }
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "GoalToken.mjs" as Token
+import aion
 
 PlannerDialog {
     id: editor
@@ -20,7 +21,6 @@ PlannerDialog {
     property bool loading: false
     property var deletingTask: ({})
     readonly property bool deleting: deleteDialog.visible || pastDelete.visible
-    readonly property color edge: palette.window.hslLightness < 0.5 ? "#1fffffff" : "#14000000"
     readonly property var choices: [{id: 0, title: qsTr("No goal"), color: "#65656d"}].concat(
         planner.goals.filter(goal => !goal.archived || goal.id === task.goal))
     readonly property var units: [qsTr("day"), qsTr("week"), qsTr("month"), qsTr("year")]
@@ -83,7 +83,7 @@ PlannerDialog {
                 Accessible.name: qsTr("Close")
                 onClicked: if (editor.taskDetailsChanged || autoSave.running) editor.save(); else editor.close()
             }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: editor.edge }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.borderHairline }
         }
     }
 
@@ -320,10 +320,10 @@ PlannerDialog {
                 implicitHeight: 34
                 horizontalPadding: 10
                 verticalPadding: 0
-                background: Rectangle { radius: 6; color: parent.hovered ? "#1c1c20" : "transparent" }
+                background: Rectangle { radius: 6; color: parent.hovered ? Theme.fillSelected : "transparent" }
                 contentItem: RowLayout {
                     spacing: 9
-                    LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: "#9b9ba3" }
+                    LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: Theme.textSecondary }
                     Label {
                         Layout.fillWidth: true
                         font.pixelSize: 13
@@ -332,7 +332,7 @@ PlannerDialog {
                             ? editor.ruleLabel(editor.repeatRule)
                             : qsTr("Does not repeat")
                     }
-                    LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: "#6a6a72" }
+                    LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: Theme.textTertiary }
                 }
                 onClicked: editor.editRecurrence()
             }
@@ -358,7 +358,7 @@ PlannerDialog {
                     verticalPadding: 0
                     background: Rectangle {
                         radius: 6
-                        color: parent.hovered || goal.currentIndex === index ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent"
+                        color: parent.hovered || goal.currentIndex === index ? (Theme.fillSelected) : "transparent"
                     }
                     contentItem: RowLayout {
                         spacing: 10
@@ -390,7 +390,7 @@ PlannerDialog {
                 Layout.fillWidth: true
                 Layout.topMargin: 4
                 Layout.preferredHeight: 1
-                color: "#0fffffff"
+                color: Theme.scrimSoft
             }
             RowLayout {
                 visible: editor.compact && editor.recentLogs.length > 0
@@ -401,11 +401,11 @@ PlannerDialog {
                     text: qsTr("LOGGED TIME")
                     font.pixelSize: 10
                     font.letterSpacing: 1
-                    color: "#85858e"
+                    color: Theme.quietInk
                 }
                 Label {
                     text: qsTr("%1h total").arg(Math.round((editor.task.seconds || 0) / 360) / 10)
-                    color: "#676771"
+                    color: Theme.textTertiary
                     font.pixelSize: 10
                 }
             }
@@ -420,14 +420,14 @@ PlannerDialog {
                         id: logColumn
                         anchors.left: parent.left
                         spacing: 3
-                        Label { text: modelData.day; color: "#6a6a72"; font.pixelSize: 11 }
-                        Label { text: modelData.label; color: "#9b9ba3"; font.pixelSize: 12 }
+                        Label { text: modelData.day; color: Theme.textTertiary; font.pixelSize: 11 }
+                        Label { text: modelData.label; color: Theme.textSecondary; font.pixelSize: 12 }
                     }
                     Label {
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         text: Math.round((modelData.ended - modelData.started) / 360) / 10 + "h"
-                        color: "#45454b"
+                        color: Theme.glyphIdle
                         font.pixelSize: 12
                     }
                 }
@@ -464,9 +464,9 @@ PlannerDialog {
                 visible: text.length > 0
                 text: planner.error
                 wrapMode: Text.WordWrap
-                color: "#ffab91"
+                color: Theme.danger
             }
-            Label { visible: editor.compact && !planner.error; text: qsTr("Saved"); color: "#676771"; font.pixelSize: 11 }
+            Label { visible: editor.compact && !planner.error; text: qsTr("Saved"); color: Theme.textTertiary; font.pixelSize: 11 }
             RowLayout {
                 visible: !editor.compact
                 Layout.fillWidth: true
@@ -532,7 +532,7 @@ PlannerDialog {
                 function onTextChanged() { editor.queueSave() }
             }
         }
-        Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: editor.edge }
+        Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.borderHairline }
         ScrollView {
             id: modalDetails
             Layout.preferredWidth: 230
@@ -557,7 +557,7 @@ PlannerDialog {
                     implicitHeight: 32
                     horizontalPadding: 10
                     verticalPadding: 0
-                    background: Rectangle { radius: 6; color: parent.hovered ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent" }
+                    background: Rectangle { radius: 6; color: parent.hovered ? (Theme.fillSelected) : "transparent" }
                     contentItem: RowLayout {
                         spacing: 9
                         LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: editor.palette.midlight }
@@ -585,7 +585,7 @@ PlannerDialog {
                         verticalPadding: 0
                         background: Rectangle {
                             radius: 6
-                            color: parent.hovered || goal.currentIndex === index ? (editor.palette.window.hslLightness < 0.5 ? "#1c1c20" : "#f1f0ee") : "transparent"
+                            color: parent.hovered || goal.currentIndex === index ? (Theme.fillSelected) : "transparent"
                         }
                         contentItem: RowLayout {
                             spacing: 10
@@ -596,7 +596,7 @@ PlannerDialog {
                         onClicked: editor.pickGoal(index)
                     }
                 }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: editor.edge }
+                Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: Theme.borderHairline }
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.topMargin: 6
@@ -625,8 +625,8 @@ PlannerDialog {
                     }
                 }
                 Item { Layout.fillHeight: true }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: editor.edge }
-                Label { Layout.fillWidth: true; visible: text.length > 0; text: planner.error; wrapMode: Text.WordWrap; color: "#ef6a5a"; font.pixelSize: 12 }
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderHairline }
+                Label { Layout.fillWidth: true; visible: text.length > 0; text: planner.error; wrapMode: Text.WordWrap; color: Theme.alert; font.pixelSize: 12 }
                 PlannerButton {
                     iconName: "trash"
                     text: qsTr("Delete task")
@@ -852,7 +852,7 @@ PlannerDialog {
                 Layout.fillWidth: true
                 visible: !!text
                 text: planner.error
-                color: repeatDialog.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
+                color: Theme.dangerText
                 wrapMode: Text.Wrap
             }
             RowLayout {
@@ -1053,7 +1053,7 @@ PlannerDialog {
                 text: planner.error
                 font.pixelSize: 13
                 wrapMode: Text.Wrap
-                color: pastDelete.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
+                color: Theme.dangerText
             }
         }
         onOpened: cancelPastDelete.forceActiveFocus()
@@ -1136,7 +1136,7 @@ PlannerDialog {
                 text: planner.error
                 font.pixelSize: 13
                 wrapMode: Text.Wrap
-                color: deleteDialog.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
+                color: Theme.dangerText
             }
         }
         footer: ColumnLayout {

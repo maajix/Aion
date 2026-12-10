@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "IconPaths.mjs" as Icons
+import aion
 
 ColumnLayout {
     id: overview
@@ -177,8 +178,8 @@ ColumnLayout {
             implicitWidth: tabRow.implicitWidth + 6
             implicitHeight: tabRow.implicitHeight + 6
             radius: 6
-            color: overview.shell.dark ? "transparent" : "#ebe8e2"
-            border.color: overview.shell.dark ? "#1fffffff" : "#14000000"
+            color: Theme.dark ? "transparent" : Theme.fillHover
+            border.color: Theme.borderHairline
             Row {
                 id: tabRow
                 anchors.centerIn: parent
@@ -287,7 +288,7 @@ ColumnLayout {
                 }
 
                 background: Rectangle {
-                    color: card.hovered ? (overview.shell.dark ? "#18181b" : "#efece7") : overview.shell.panel
+                    color: card.hovered ? Theme.cardHover : overview.shell.panel
                     border.color: overview.shell.edge
                     radius: 12
                     Rectangle {
@@ -316,21 +317,21 @@ ColumnLayout {
                             width: 40
                             height: 40
                             radius: 8
-                            color: overview.shell.dark ? "#1d1d21" : card.modelData.color
+                            color: Theme.dark ? Theme.surfaceSunken : card.modelData.color
                             LineIcon {
                                 id: goalSymbol
                                 anchors.centerIn: parent
                                 visible: name !== ""
                                 width: 18; height: 18
                                 name: Icons.goalIconName(card.modelData.icon)
-                                ink: overview.shell.dark ? card.modelData.color : "#ffffff"
+                                ink: overview.shell.dark ? card.modelData.color : Theme.swatchInk
                             }
                             Label {
                                 anchors.centerIn: parent
                                 visible: !goalSymbol.visible
                                 text: card.modelData.icon
                                 textFormat: Text.PlainText
-                                color: overview.shell.dark ? card.modelData.color : "#ffffff"
+                                color: overview.shell.dark ? card.modelData.color : Theme.swatchInk
                                 font.pixelSize: 19
                             }
                         }

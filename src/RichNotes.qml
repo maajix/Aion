@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Window
+import aion
 
 ColumnLayout {
     id: notes
@@ -56,7 +57,7 @@ ColumnLayout {
             radius: 8
             color: notes.palette.alternateBase
             border.width: 1
-            border.color: notes.palette.window.hslLightness < 0.5 ? "#26ffffff" : "#22000000"
+            border.color: Theme.borderSoft
         }
         enter: Transition {
             enabled: !(Window.window && Window.window.reduceMotion)
@@ -80,7 +81,7 @@ ColumnLayout {
             }
         }
     }
-    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: notes.palette.window.hslLightness < 0.5 ? "#36363d" : "#14000000" }
+    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.notesRule }
     ScrollView {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -92,8 +93,8 @@ ColumnLayout {
             wrapMode: TextEdit.Wrap
             persistentSelection: true
             color: notes.palette.windowText
-            selectionColor: "#755939"
-            selectedTextColor: "#ffffff"
+            selectionColor: Theme.selection
+            selectedTextColor: Theme.selectionText
             placeholderText: notes.hint
             placeholderTextColor: notes.palette.midlight
             Accessible.name: placeholderText

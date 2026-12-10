@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import aion
 
 ApplicationWindow {
     id: window
@@ -10,30 +11,33 @@ ApplicationWindow {
     minimumWidth: 560
     minimumHeight: 530
     title: "Aion"
-    readonly property bool dark: preferences.appearance === 0 ||
-        (preferences.appearance === 2 && Qt.styleHints.colorScheme !== Qt.ColorScheme.Light)
-    color: dark ? (page === "focus" ? "#0b0b0d" : "#0e0e10") : "#f5f3ef"
-    readonly property color ink: dark ? "#f4f4f5" : "#1b1715"
-    readonly property color muted: dark ? "#9b9ba3" : "#4b4743"
-    readonly property color edge: dark ? "#12ffffff" : "#1a1d1812"
-    readonly property color panel: dark ? "#151517" : "#ffffff"
-    readonly property color accent: dark ? "#b99aff" : "#6336a0"
-    readonly property color faint: dark ? "#6a6a72" : "#716c68"
-    readonly property color danger: dark ? "#ffab91" : "#963d34"
+    // Theme owns the dark/light decision. devicePreferences exposes no notify
+    // signals, so push the stored appearance into it here.
+    Binding { target: Theme; property: "appearance"; value: preferences.appearance }
+    readonly property bool dark: Theme.dark
+    color: page === "focus" ? Theme.bgDeep : Theme.bg
+    // Legacy aliases for screens still reading shell.<role>; remove next release.
+    readonly property color ink: Theme.textPrimary
+    readonly property color muted: Theme.textSecondary
+    readonly property color edge: Theme.border
+    readonly property color panel: Theme.surface
+    readonly property color accent: Theme.accent
+    readonly property color faint: Theme.textTertiary
+    readonly property color danger: Theme.danger
     FontLoader { id: inter; source: "qrc:/fonts/InterVariable.ttf" }
     font.family: inter.status === FontLoader.Ready ? inter.name : "sans-serif"
     font.pixelSize: Math.round(14 * preferences.interfaceSize / 100)
-    palette.window: window.color
+    palette.window: Theme.bg
     palette.windowText: ink
     palette.text: ink
     palette.base: panel
-    palette.alternateBase: dark ? "#222228" : "#f3f1ee"
-    palette.button: dark ? "#19191b" : "#edeae7"
+    palette.alternateBase: Theme.surfaceRaised
+    palette.button: Theme.controlFill
     palette.buttonText: ink
     palette.mid: edge
     palette.midlight: muted
     palette.highlight: accent
-    palette.highlightedText: dark ? "#170b2a" : "#fffaff"
+    palette.highlightedText: Theme.accentInk
     property string page: "home"
     property var releaseUpdates: null
     property bool restartingForUpdate: false
@@ -326,8 +330,8 @@ ApplicationWindow {
         width: 224
         padding: 6
         background: Rectangle {
-            color: window.dark ? "#1c1c20" : "#ffffff"
-            border.color: window.dark ? "#1fffffff" : "#29000000"
+            color: Theme.dark ? Theme.fillSelected : Theme.surface
+            border.color: Theme.borderElevated
             radius: 8
         }
         contentItem: ColumnLayout {
@@ -341,7 +345,7 @@ ApplicationWindow {
                 implicitHeight: 32
                 horizontalPadding: 10
                 verticalPadding: 0
-                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (window.dark ? "#232329" : "#ebe8e2") : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
+                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (Theme.fillHover) : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
                 contentItem: RowLayout {
                     spacing: 8
                     Item {
@@ -519,8 +523,8 @@ ApplicationWindow {
     header: Rectangle {
         visible: window.page !== "focus"
         height: !visible ? 0 : window.compactNavigation ? 89 : 56
-        color: window.dark ? "#09090b" : "#f2efea"
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.dark ? "#1b1b1e" : window.edge }
+        color: Theme.chromeBar
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.dark ? Theme.subtleFill : Theme.border }
 
         RowLayout {
             anchors.left: parent.left
@@ -552,7 +556,7 @@ ApplicationWindow {
             Rectangle {
                 Layout.preferredWidth: window.compactSearch ? 34 : Math.min(218, Math.max(128, window.width - 610))
                 Layout.preferredHeight: 34
-                color: window.dark ? "#141416" : window.panel
+                color: Theme.surfaceInset
                 border.color: window.edge
                 radius: 5
                 RowLayout {
@@ -636,7 +640,7 @@ ApplicationWindow {
         y: appMenuButton.height + 7
         width: 236
         padding: 0
-        background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: window.dark ? "#1fffffff" : "#29000000" }
+        background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: Theme.borderElevated }
         contentItem: ColumnLayout {
             spacing: 0
             Repeater {
@@ -862,7 +866,7 @@ ApplicationWindow {
                                     width: 112
                                     height: 5
                                     radius: 3
-                                    color: window.dark ? "#1b1b1e" : "#e4e1db"
+                                    color: Theme.subtleFill
                                     Rectangle {
                                         width: parent.width * Math.min(1, window.weekGoalSeconds / (window.weeklyTarget * 3600))
                                         height: parent.height
@@ -923,7 +927,6 @@ ApplicationWindow {
                 QuickCapture {
                     visible: window.page === "backlog"
                     Layout.fillWidth: true
-                    dark: window.dark
                     day: ""
                     hint: qsTr("Add an unscheduled task")
                 }
@@ -1044,8 +1047,7 @@ ApplicationWindow {
                                             visible: modelData === "goal" || (modelData === "other" && window.showOther)
                                             Layout.fillWidth: true
                                             day: planner.today
-                                            dark: window.dark
-                                            goalWork: modelData === "goal"
+                                                                    goalWork: modelData === "goal"
                                             goal: goalWork ? window.captureGoal() : 0
                                             hint: goalWork ? qsTr("Add goal work…") : qsTr("Add a task…")
                                             dropTarget: window.page === "home"
@@ -1276,7 +1278,7 @@ ApplicationWindow {
                 id: eyebrowDot
                 readonly property bool live: window.active.task === window.focusedTask.id
                 width: 7; height: 7; radius: 4
-                color: live ? window.accent : (window.dark ? "#45454b" : "#948f8a")
+                color: live ? window.accent : (Theme.glyphIdle)
                 anchors.verticalCenter: parent.verticalCenter
                 SequentialAnimation on opacity {
                     running: eyebrowDot.live && !window.reduceMotion
@@ -1306,7 +1308,7 @@ ApplicationWindow {
         height: 45
         radius: 23
         color: window.palette.alternateBase
-        border.color: window.dark ? "#3a3a40" : "#dedde0"
+        border.color: Theme.borderStrong
         z: 3
         RowLayout {
             id: undoContent
@@ -1318,7 +1320,7 @@ ApplicationWindow {
                 font.pixelSize: 12
                 padding: 5
                 contentItem: Label { text: parent.text; color: window.ink; font: parent.font }
-                background: Rectangle { color: parent.hovered ? (window.dark ? "#2c2c33" : "#e5e4e5") : "transparent"; border.color: window.dark ? "#45454b" : "#d3d2d4"; radius: 13 }
+                background: Rectangle { color: parent.hovered ? (Theme.controlHover) : "transparent"; border.color: Theme.controlBorder; radius: 13 }
                 onClicked: if (planner.undo()) undoToast.visible = false
             }
         }
@@ -1342,7 +1344,7 @@ ApplicationWindow {
         iconName: "feedback"
         quiet: true
         Accessible.name: qsTr("Help")
-        background: Rectangle { radius: 20; color: window.palette.alternateBase; border.color: window.dark ? "#303035" : "#d8d4ce" }
+        background: Rectangle { radius: 20; color: window.palette.alternateBase; border.color: Theme.pillBorder }
         onClicked: helpMenu.open()
     }
 
@@ -1754,7 +1756,7 @@ ApplicationWindow {
                     onClicked: commands.close()
                 }
             }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.dark ? "#323238" : "#14000000" }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.menuDivider }
             ListView {
                 id: commandList
                 Label {
@@ -1779,7 +1781,7 @@ ApplicationWindow {
                     topPadding: 12
                     bottomPadding: 5
                     text: section
-                    color: window.dark ? "#45454b" : "#948f8a"
+                    color: Theme.glyphIdle
                     font.pixelSize: 11
                     font.letterSpacing: 1.2
                     font.weight: Font.Medium
@@ -1796,20 +1798,20 @@ ApplicationWindow {
                     readonly property bool current: command.hovered || commandList.currentIndex === command.index
                     background: Rectangle {
                         radius: 6
-                        color: command.current ? (window.dark ? "#1c1c20" : "#f1f0ee") : "transparent"
+                        color: command.current ? (Theme.fillSelected) : "transparent"
                     }
                     contentItem: RowLayout {
                         spacing: 12
                         LineIcon { Layout.preferredWidth: 16; Layout.preferredHeight: 16; name: command.modelData.icon || ""; ink: command.current ? window.ink : window.faint }
                         Label { Layout.fillWidth: true; text: command.text; textFormat: Text.PlainText; elide: Text.ElideRight; color: command.current ? window.ink : window.muted; font.pixelSize: 13 }
                         LineIcon { visible: !!command.modelData.chevron; name: "chevron-right"; Layout.preferredWidth: 14; Layout.preferredHeight: 14; ink: window.faint }
-                        Label { visible: !!command.modelData.key && !!command.modelData.plain; text: command.modelData.key || ""; color: window.dark ? "#45454b" : "#948f8a"; font.pixelSize: 11 }
+                        Label { visible: !!command.modelData.key && !!command.modelData.plain; text: command.modelData.key || ""; color: Theme.glyphIdle; font.pixelSize: 11 }
                         Rectangle {
                             visible: !!command.modelData.key && !command.modelData.plain
                             Layout.preferredWidth: Math.max(20, chipText.implicitWidth + 10)
                             Layout.preferredHeight: 20
                             radius: 4
-                            color: window.dark ? "#151517" : "#ffffff"
+                            color: Theme.surface
                             border.color: window.edge
                             Label { id: chipText; anchors.centerIn: parent; text: command.modelData.key || ""; color: window.muted; font.pixelSize: 10; font.family: "monospace" }
                         }

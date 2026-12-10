@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import aion
 
 Rectangle {
     id: card
@@ -17,13 +18,10 @@ Rectangle {
     signal toggleCompleted()
     property bool editing: false
     readonly property bool done: !!card.task.done
-    readonly property color goalInk: card.task.goalColor || shell.faint
-    readonly property color hairline: shell.dark ? "#3a3a40" : "#d6d0c9"
-    readonly property color hairlineHover: shell.dark ? "#62626b" : "#8d877f"
-    readonly property color checkIdleInk: shell.dark ? "#3e3e44" : "#b8b2aa"
+    readonly property color goalInk: card.task.goalColor || Theme.textTertiary
     implicitHeight: body.implicitHeight + 20
     color: hover.hovered ? shell.palette.button : shell.panel
-    border.color: shell.active.task === task.id ? "#71583a" : shell.edge
+    border.color: shell.active.task === task.id ? Theme.taskActiveBorder : shell.edge
     radius: 6
     opacity: 0
     transform: Translate { id: rise; y: 10 }
@@ -272,14 +270,14 @@ Rectangle {
                     radius: 10
                     color: card.done ? card.goalInk : "transparent"
                     border.width: 1.5
-                    border.color: card.done ? card.goalInk : (check.hovered ? card.hairlineHover : card.hairline)
+                    border.color: card.done ? card.goalInk : (check.hovered ? Theme.checkBorderHover : Theme.borderStrong)
                     Behavior on color { ColorAnimation { duration: 150 } }
                 }
                 contentItem: LineIcon {
                     width: 12
                     height: 12
                     name: "check"
-                    ink: card.done ? (card.shell.dark ? "#141416" : "#ffffff") : (check.hovered ? card.shell.muted : card.checkIdleInk)
+                    ink: card.done ? (Theme.surfaceInset) : (check.hovered ? card.shell.muted : Theme.checkIdle)
                 }
             }
 
@@ -332,7 +330,7 @@ Rectangle {
                     anchors.fill: parent
                     ShapePath {
                         strokeWidth: 1
-                        strokeColor: chipArea.containsMouse ? card.hairlineHover : card.hairline
+                        strokeColor: chipArea.containsMouse ? Theme.checkBorderHover : Theme.borderStrong
                         fillColor: "transparent"
                         strokeStyle: ShapePath.DashLine
                         dashPattern: [3, 2]
@@ -379,7 +377,7 @@ Rectangle {
                     height: Math.min(goalList.contentHeight + 2 * padding, card.shell.height - 2 * margins)
                     background: Rectangle {
                         color: card.shell.palette.alternateBase
-                        border.color: card.shell.dark ? "#26ffffff" : "#22000000"
+                        border.color: Theme.borderSoft
                         radius: 8
                     }
                     enter: Transition {

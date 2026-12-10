@@ -3,13 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
 import "GoalToken.mjs" as Token
+import aion
 
 Item {
     id: capture
     required property string day
     property int goal: 0
     property bool compact: false
-    property bool dark: true
     readonly property var shell: Window.window
     readonly property bool addFirst: shell ? shell.addFirst : false
     property alias field: input
@@ -85,8 +85,8 @@ Item {
         anchors.fill: parent
         ShapePath {
             strokeWidth: 1
-            strokeColor: capture.dark ? "#2c2c30" : "#d8d4d8"
-            fillColor: capture.dark ? "#151517" : "#ffffff"
+            strokeColor: Theme.borderInput
+            fillColor: Theme.surface
             strokeStyle: ShapePath.DashLine
             dashPattern: [3, 2]
             joinStyle: ShapePath.RoundJoin
@@ -113,7 +113,7 @@ Item {
             Layout.fillWidth: true
             Layout.minimumWidth: 40
             bordered: false
-            placeholderTextColor: capture.dark ? "#535359" : "#8d877f"
+            placeholderTextColor: Theme.placeholderText
             font.pixelSize: 13
             placeholderText: capture.hint
             Accessible.name: placeholderText
@@ -196,7 +196,7 @@ Item {
         visible: input.activeFocus && !capture.dismissed && (capture.suggestions.length > 0 || noActiveGoals)
         closePolicy: Popup.NoAutoClose
         focus: false
-        background: Rectangle { color: capture.dark ? "#222228" : "#ffffff"; border.color: capture.palette.mid; radius: 8 }
+        background: Rectangle { color: Theme.surfaceRaised; border.color: capture.palette.mid; radius: 8 }
         contentItem: ColumnLayout {
             spacing: 0
             Label {
@@ -224,7 +224,7 @@ Item {
                     width: suggestionList.width
                     height: 32
                     radius: 5
-                    color: capture.highlighted === index ? (capture.dark ? "#2c2c33" : "#f1f0ee") : "transparent"
+                    color: capture.highlighted === index ? (Theme.itemSelected) : "transparent"
                     Row {
                         anchors.verticalCenter: parent.verticalCenter
                         x: 8

@@ -7,14 +7,21 @@ it is a list of the ways this interface specifically fails.
 
 ## Colour and theming
 
-- **No unconditional hex on a visible surface.** `Main.qml` exposes `window.dark` plus `ink`,
-  `muted`, `edge`, `panel`, `accent` and `faint`. A screen that needs more resolves its own
-  per-theme tokens next to the rest (`review.barIdle`, `editor.railFill`, `card.hairline`) rather
-  than writing a constant at the point of use. Dark-only hexes survived in the weekly review chart,
-  the goal editor's colour rail, error text and the undo toast because they were written as literals.
+- **All colour comes from the `Theme` singleton** (`src/aion/Theme.qml`, module `aion`; screens write
+  `import aion` and read `Theme.textSecondary` etc.). It owns the dark/light decision (`Theme.dark`,
+  fed once from Main via `Theme.appearance`) and every named role: the core set — `bg`, `surface`,
+  `surfaceRaised`, `surfaceSunken`, `border`, `borderStrong`, `textPrimary`, `textSecondary`,
+  `textTertiary`, `accent`, `accentSoft`, `accentInk`, `danger`, `dangerSoft`, `chartIdle` — plus the
+  supporting tokens it lists. Screens must not declare local named colour properties or write hexes;
+  derive inline where a variant is needed (`Qt.alpha(Theme.border, 0.5)`), and add a role to `Theme`
+  when a new named colour appears. The only other colours allowed are per-goal palette values (data)
+  and data fallbacks for goal dots. Dark-only hexes survived in the weekly review chart, the goal
+  editor's colour rail, error text and the undo toast because they were written as literals before
+  this rule existed. Note: QML rejects property names of the form `onXxx` (signal-handler syntax), so
+  "on-accent" ink is `accentInk`, not `onAccent`.
 - **Contrast is measured in both themes.** `#c8c8cd` value labels looked fine in dark mode and were
   unreadable on a white card. Judge every change against light mode before calling it done.
-- **Destructive colour comes from one place**: `window.danger`. Solid fill with `dangerButtonInk`
+- **Destructive colour comes from one place**: `Theme.danger`. Solid fill with `Theme.dangerFillInk`
   belongs only on the confirm button of an irreversible confirmation dialog; every other destructive
   entry point is danger-coloured text and icon with no fill or border, `dangerSoft` on hover.
   Completing a goal is never red. Per-dialog reds drift apart otherwise.
@@ -41,7 +48,7 @@ it is a list of the ways this interface specifically fails.
 - **Side panels stack below the primary content when the dialog's content width drops under 720px**,
   from one shared constant — `PlannerDialog.narrowBodyWidth` — measured on dialog width, not window
   width; the main window keeps its own 768 and 1024 page breakpoints. Stacked, the panel is full
-  width in the same card style. The constant moves into `Theme` when the theme singleton lands.
+  width in the same card style. The constant is `Theme.dialogStackWidth`.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
@@ -101,14 +108,6 @@ it is a list of the ways this interface specifically fails.
 
 Recorded so the next pass starts from decisions already made rather than reopening them.
 
-- **One theme singleton.** `Theme.qml` with `pragma Singleton`, registered as a QML module, owning
-  about fifteen named roles: `bg`, `surface`, `surfaceRaised`, `surfaceSunken`, `border`,
-  `borderStrong`, `textPrimary`, `textSecondary`, `textTertiary`, `accent`, `accentSoft`, `onAccent`,
-  `danger`, `dangerSoft`, `chartIdle`. Each resolves dark and light inside the singleton. Screens may
-  derive inline (`Qt.alpha(Theme.border, 0.5)`), but a new named colour means adding a role, not a
-  local property. `window.ink/muted/edge/panel/accent/faint` stay as aliases for one release, then go;
-  hairline migrates first because `TaskCard` and `GoalEditor` already disagree on it. Goal colours are
-  data, not tokens.
 - **Danger is split.** Solid danger fill only on the confirm button of an irreversible confirmation
   (delete task, delete recurring, delete past time). Every other destructive entry point is
   danger-coloured text and icon with no fill or border, hover gets `dangerSoft`. Completing a goal is
@@ -126,8 +125,9 @@ Recorded so the next pass starts from decisions already made rather than reopeni
   shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
   inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
   popups consume it.
-- Order of work: theme singleton and alias migration, motion tokens, `PlannerPopup`, then the danger
-  split and chip ladder.
+- Order of work: ~~theme singleton~~ built (`src/aion/Theme.qml`; the `window.ink/muted/edge/panel/
+  accent/faint/danger` aliases are to be deleted next release once callers read `Theme` directly),
+  then motion tokens, `PlannerPopup`, and the danger split and chip ladder.
 
 ## Working rules
 
