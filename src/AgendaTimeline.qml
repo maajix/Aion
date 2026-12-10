@@ -236,7 +236,7 @@ Rectangle {
             contentWidth: width
             contentHeight: 24 * timeline.hourHeight
             boundsBehavior: Flickable.StopAtBounds
-            flickDeceleration: timeline.shell.reduceMotion ? 7500 : 1500
+            flickDeceleration: Motion.reduceMotion ? 7500 : 1500
             clip: true
             ScrollBar.vertical: ScrollBar {}
 
@@ -444,8 +444,8 @@ Rectangle {
                             radius: 3
                             transformOrigin: Item.Top
                             scale: 1
-                            Component.onCompleted: if (!timeline.shell.reduceMotion && !timeline.settled) blockIn.start()
-                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: 170; easing.type: Easing.OutCubic }
+                            Component.onCompleted: if (!Motion.reduceMotion && !timeline.settled) blockIn.start()
+                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
                             color: Theme.dark ? (entry.goal ? Theme.dangerSoft : Theme.blockNeutral) : Qt.alpha(entry.goalColor || "#948f8a", 0.22)
                             border.color: entry.goalColor || "#5a5a61"
                             Canvas {
@@ -641,10 +641,10 @@ Rectangle {
                 radius: 1
                 color: timeline.shell.accent
                 SequentialAnimation on opacity {
-                    running: !timeline.shell.reduceMotion && timeline.visible
+                    running: !Motion.reduceMotion && timeline.visible
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.7; duration: 1500; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 1500; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.7; duration: Motion.nowBreath; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.nowBreath; easing.type: Easing.InOutSine }
                 }
                 Rectangle {
                     width: 7

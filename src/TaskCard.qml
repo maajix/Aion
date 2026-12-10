@@ -24,12 +24,12 @@ Rectangle {
     border.color: shell.active.task === task.id ? Theme.taskActiveBorder : shell.edge
     radius: 6
     opacity: 0
-    transform: Translate { id: rise; y: 10 }
-    Component.onCompleted: if (shell.reduceMotion) { opacity = 1; rise.y = 0 } else riseIn.start()
+    transform: Translate { id: rise; y: Motion.riseOffset }
+    Component.onCompleted: riseIn.start()
     ParallelAnimation {
         id: riseIn
-        NumberAnimation { target: card; property: "opacity"; to: 1; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: rise; property: "y"; to: 0; duration: 220; easing.type: Easing.OutCubic }
+        NumberAnimation { target: card; property: "opacity"; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+        NumberAnimation { target: rise; property: "y"; to: 0; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
     }
     Repeater {
         model: card.stackDepth
@@ -234,7 +234,7 @@ Rectangle {
                 radius: 3
                 color: moreArea.containsMouse ? card.shell.palette.button : "transparent"
                 opacity: hover.hovered || moreArea.activeFocus || card.editing === false && moreArea.containsMouse ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 120 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Task actions")
                 LineIcon {
@@ -271,7 +271,7 @@ Rectangle {
                     color: card.done ? card.goalInk : "transparent"
                     border.width: 1.5
                     border.color: card.done ? card.goalInk : (check.hovered ? Theme.checkBorderHover : Theme.borderStrong)
-                    Behavior on color { ColorAnimation { duration: 150 } }
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
                 contentItem: LineIcon {
                     width: 12
@@ -381,12 +381,10 @@ Rectangle {
                         radius: 8
                     }
                     enter: Transition {
-                        enabled: !card.shell.reduceMotion
-                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.popover; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
                     }
                     exit: Transition {
-                        enabled: !card.shell.reduceMotion
-                        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+                        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
                     }
                     contentItem: ListView {
                         id: goalList
@@ -436,10 +434,10 @@ Rectangle {
                 radius: 4
                 color: card.shell.accent
                 SequentialAnimation on opacity {
-                    running: liveDot.visible && !card.shell.reduceMotion
+                    running: liveDot.visible && !Motion.reduceMotion
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.35; duration: Motion.pulse; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.pulse; easing.type: Easing.InOutSine }
                 }
             }
             Label {

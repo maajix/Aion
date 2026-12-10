@@ -14,6 +14,8 @@ ApplicationWindow {
     // Theme owns the dark/light decision. devicePreferences exposes no notify
     // signals, so push the stored appearance into it here.
     Binding { target: Theme; property: "appearance"; value: preferences.appearance }
+    // Motion owns durations and reduced-motion fallbacks; fed the same way.
+    Binding { target: Motion; property: "reduceMotion"; value: preferences.reduceMotion }
     readonly property bool dark: Theme.dark
     color: page === "focus" ? Theme.bgDeep : Theme.bg
     // Legacy aliases for screens still reading shell.<role>; remove next release.
@@ -61,7 +63,8 @@ ApplicationWindow {
     readonly property bool compactNavigation: width < 768
     readonly property bool compactSearch: width < 1024
     readonly property bool stackedHome: width < 1024
-    readonly property bool reduceMotion: preferences.reduceMotion
+    // Legacy alias; Motion.reduceMotion is the source of truth. Remove next release.
+    readonly property bool reduceMotion: Motion.reduceMotion
     readonly property bool namedColors: preferences.namedColors
     readonly property bool addFirst: preferences.addFirst
     readonly property int planColumnWidth: preferences.columnWidth >= 160 && preferences.columnWidth <= 360 ? preferences.columnWidth : 210
@@ -345,7 +348,7 @@ ApplicationWindow {
                 implicitHeight: 32
                 horizontalPadding: 10
                 verticalPadding: 0
-                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (Theme.fillHover) : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
+                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (Theme.fillHover) : "transparent"; Behavior on color { ColorAnimation { duration: Motion.fast } } }
                 contentItem: RowLayout {
                     spacing: 8
                     Item {
@@ -663,7 +666,7 @@ ApplicationWindow {
                     implicitHeight: 34
                     horizontalPadding: 10
                     verticalPadding: 0
-                    background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? window.palette.button : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
+                    background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? window.palette.button : "transparent"; Behavior on color { ColorAnimation { duration: Motion.fast } } }
                     contentItem: RowLayout {
                         spacing: 12
                         LineIcon { name: row.modelData.icon; ink: window.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
@@ -1281,10 +1284,10 @@ ApplicationWindow {
                 color: live ? window.accent : (Theme.glyphIdle)
                 anchors.verticalCenter: parent.verticalCenter
                 SequentialAnimation on opacity {
-                    running: eyebrowDot.live && !window.reduceMotion
+                    running: eyebrowDot.live && !Motion.reduceMotion
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.35; duration: Motion.pulse; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.pulse; easing.type: Easing.InOutSine }
                 }
             }
             Label {

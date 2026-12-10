@@ -120,7 +120,7 @@ GridLayout {
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
             color: toggle.checked ? preferences.shell.palette.highlightedText : Theme.textTertiary
-            Behavior on x { enabled: !preferences.shell.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            Behavior on x { enabled: !Motion.reduceMotion; NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: toggle.toggled() }
         Keys.onSpacePressed: toggled()

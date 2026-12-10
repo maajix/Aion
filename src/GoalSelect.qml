@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
 import aion
 
 ComboBox {
@@ -44,7 +43,7 @@ ComboBox {
         color: select.palette.base
         border.width: 1
         border.color: select.activeFocus || select.popup.visible ? select.palette.highlight : select.palette.mid
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
     }
 
     delegate: ItemDelegate {
@@ -60,7 +59,7 @@ ComboBox {
             radius: 6
             color: row.highlighted ? (Theme.dark ? Theme.fillHover : Theme.fillSelected)
                 : "transparent"
-            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+            Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
         }
         contentItem: RowLayout {
             spacing: 8
@@ -89,12 +88,10 @@ ComboBox {
         padding: 4
         implicitHeight: Math.min(280, options.contentHeight + 8)
         enter: Transition {
-            enabled: !(Overlay.overlay && Overlay.overlay.Window.window && Overlay.overlay.Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.popover; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         exit: Transition {
-            enabled: !(Overlay.overlay && Overlay.overlay.Window.window && Overlay.overlay.Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         background: Rectangle {
             radius: 8

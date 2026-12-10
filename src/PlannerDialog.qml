@@ -13,27 +13,22 @@ Dialog {
         radius: 12
     }
 
-    readonly property bool animate: !(Overlay.overlay && Overlay.overlay.Window.window
-        && Overlay.overlay.Window.window.reduceMotion)
-
     // Below this dialog width a side panel beside the content would push the main
     // column past the dialog edge, so dialogs stack the panel under the content.
 
     Overlay.modal: Rectangle {
         color: Theme.scrimStrong
-        Behavior on opacity { enabled: dialog.animate; NumberAnimation { duration: 140 } }
+        Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
     }
 
     enter: Transition {
-        enabled: dialog.animate
         ParallelAnimation {
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
-            NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: 180; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+            NumberAnimation { property: "scale"; from: Motion.enterScale; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
     }
     exit: Transition {
-        enabled: dialog.animate
-        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] }
+        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
     }
 
     // The Basic style places the header and footer outside the dialog's padding,

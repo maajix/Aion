@@ -76,9 +76,10 @@ it is a list of the ways this interface specifically fails.
 
 ## Popups, menus and pickers
 
-- **One card style for all of them**: rounded themed background, 1px themed border, fade plus slight
-  scale in (180ms), fade out (100ms). The goal picker defines it; the rich-notes link popup and the
-  task card's goal menu were unstyled Basic boxes and read as unfinished next to the rest.
+- **One card style for all of them**: rounded themed background, 1px themed border, fade in
+  (`Motion.popover`), fade out (`Motion.exit`). The goal picker defines it; the rich-notes link
+  popup and the task card's goal menu were unstyled Basic boxes and read as unfinished next to
+  the rest.
 - **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
   last. Selection is a 2px ring offset 2px, never a size change.
 
@@ -98,6 +99,26 @@ it is a list of the ways this interface specifically fails.
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
 
+## Motion
+
+- **All timing comes from the `Motion` singleton** (`src/aion/Motion.qml`, module `aion`; screens
+  write `import aion` and read `Motion.fast` etc.). It owns the ease-out bezier `[0.23, 1, 0.32, 1]`
+  and the durations: `fast` 140 (press, hover), `enter` 180 (dialogs, cards, panels entering),
+  `exit` 100 (fade out), `popover` 150 (popups and menus). Dialog enter is opacity plus scale
+  `Motion.enterScale` to 1; exit is opacity only. QML files must not write literal durations or
+  bezier curves. Decorative loops (live-task dot pulse, agenda now-line breathing, celebration
+  sparks) get named tokens (`pulse`, `nowBreath`, `sparkleRise/In/Out`) and are switched off under
+  reduced motion at the call site with `running` / `enabled` instead of shortened.
+- **Reduced motion lives in the token layer, not at call sites.** `Motion.reduceMotion` is fed once
+  from Main (the way `Theme.appearance` is); `window.reduceMotion` is an alias to be deleted next
+  release. When it is on, durations collapse to a 100 ms fade and movement values (`enterScale`,
+  `pressScale`, `riseOffset`) resolve to their end state — reduced motion degrades feedback to
+  opacity fades instead of removing it. Call sites must not write `reduceMotion ? x : y` ternaries
+  for animation durations, curves or offsets; the tokens already answer that.
+- **Hover and press feedback animates colour, opacity and scale only** — never layout properties
+  (width/height/x/y). Movement that is part of an entrance or shake rides a `Translate` transform,
+  not geometry.
+
 ## Verifying a UI change
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
@@ -116,18 +137,14 @@ Recorded so the next pass starts from decisions already made rather than reopeni
   eight characters visible (`Publish…`, never `Publis…`), then the colour dot alone. No second line.
   The tooltip appears on keyboard focus as well as hover, and the card's `Accessible.description`
   carries the full goal name at every width.
-- **Motion values in one place.** Ease-out bezier `[0.23, 1, 0.32, 1]`; durations fast 140 (press,
-  hover), enter 180, exit 100, popover 150; dialog enter is opacity plus scale 0.96 to 1, exit is
-  opacity only; popovers scale from their trigger origin. Everything binds to `preferences.reduceMotion`
-  (exposed as `window.reduceMotion`, already honoured by `PlannerButton`): reduced motion keeps 100ms
-  opacity fades and drops scale and movement instead of removing feedback.
 - **One popup component** (`PlannerPopup`): `surfaceRaised`, 1px border, radius 8, 4px inner padding,
   shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
   inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
   popups consume it.
 - Order of work: ~~theme singleton~~ built (`src/aion/Theme.qml`; the `window.ink/muted/edge/panel/
   accent/faint/danger` aliases are to be deleted next release once callers read `Theme` directly),
-  then motion tokens, `PlannerPopup`, and the danger split and chip ladder.
+  ~~motion tokens~~ built (`src/aion/Motion.qml`; the `window.reduceMotion` alias is to be deleted
+  next release), then `PlannerPopup`, and the danger split and chip ladder.
 
 ## Working rules
 

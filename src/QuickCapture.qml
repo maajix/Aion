@@ -22,11 +22,11 @@ Item {
     transform: Translate { id: shakeShift }
     SequentialAnimation {
         id: shake
-        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: 72 }
+        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: Motion.shake }
     }
 
     property bool dismissed: false
@@ -54,7 +54,7 @@ Item {
     function add(first) {
         if (!shell.setTaskInsertion(first)) return
         if (!input.text.trim()) {
-            if (!(Window.window && Window.window.reduceMotion)) shake.restart()
+            if (!Motion.reduceMotion) shake.restart()
             input.forceActiveFocus()
             return
         }
