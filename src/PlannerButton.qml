@@ -11,6 +11,8 @@ Button {
     property bool danger: false
     readonly property bool darkTheme: palette.window.hslLightness < 0.5
     readonly property color dangerInk: darkTheme ? "#e68e83" : "#963d34"
+    readonly property color dangerFill: darkTheme ? "#c98a7c" : "#963d34"
+    readonly property color dangerButtonInk: darkTheme ? "#251413" : "#ffffff"
     property string iconName: ""
     property string trailingIcon: ""
     property color ink: "#73737a"
@@ -43,7 +45,7 @@ Button {
             elide: Text.ElideRight
             color: control.primary ? control.palette.highlightedText
                 : !control.enabled ? "#606068"
-                : control.danger ? control.dangerInk
+                : control.danger ? control.dangerButtonInk
                 : control.hovered || control.selected ? control.palette.windowText
                 : control.quiet ? control.palette.midlight : control.palette.windowText
         }
@@ -76,14 +78,14 @@ Button {
             border.color: control.danger ? Qt.alpha(control.dangerInk, 0.75) : Qt.alpha(control.palette.highlight, 0.65)
         }
         color: control.primary ? control.palette.highlight
-            : control.danger ? Qt.alpha(control.dangerInk, control.down ? 0.24 : control.hovered ? 0.18 : 0.10)
+            : control.danger ? (control.down ? Qt.darker(control.dangerFill, 1.10) : control.hovered ? Qt.lighter(control.dangerFill, 1.07) : control.dangerFill)
             : control.selected && !control.darkTheme ? "#ffffff"
             : control.down || control.hovered || control.selected ? control.palette.button
             : control.quiet ? "transparent" : control.palette.base
         radius: control.pill ? height / 2 : 5
         border.width: control.danger ? 1
             : (!control.quiet && !control.primary) || (control.selected && !control.darkTheme) ? 1 : 0
-        border.color: control.danger ? Qt.alpha(control.dangerInk, 0.34)
+        border.color: control.danger ? Qt.alpha(control.dangerInk, 0.5)
             : control.selected && !control.darkTheme ? "#14000000" : (control.darkTheme ? "#1fffffff" : "#29000000")
         opacity: control.enabled ? 1 : .58
     }
