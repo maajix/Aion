@@ -14,8 +14,10 @@ it is a list of the ways this interface specifically fails.
   the goal editor's colour rail, error text and the undo toast because they were written as literals.
 - **Contrast is measured in both themes.** `#c8c8cd` value labels looked fine in dark mode and were
   unreadable on a white card. Judge every change against light mode before calling it done.
-- **Destructive colour comes from one place**: `window.danger`, with solid fill and
-  `dangerButtonInk` for buttons, no border. Per-dialog reds drift apart otherwise.
+- **Destructive colour comes from one place**: `window.danger`. Solid fill with `dangerButtonInk`
+  belongs only on the confirm button of an irreversible confirmation dialog; every other destructive
+  entry point is danger-coloured text and icon with no fill or border, `dangerSoft` on hover.
+  Completing a goal is never red. Per-dialog reds drift apart otherwise.
 
 ## Dialogs (Basic style)
 
@@ -36,6 +38,10 @@ it is a list of the ways this interface specifically fails.
 - **`RowLayout` and `ColumnLayout` have no assignable `orientation`.** To reflow a layout at narrow
   widths, use a `GridLayout` with `columns: stacked ? 1 : 2`. Pick the breakpoint from the measured
   minimum width of the sibling column, not a per-dialog guess.
+- **Side panels stack below the primary content when the dialog's content width drops under 720px**,
+  from one shared constant — `PlannerDialog.narrowBodyWidth` — measured on dialog width, not window
+  width; the main window keeps its own 768 and 1024 page breakpoints. Stacked, the panel is full
+  width in the same card style. The constant moves into `Theme` when the theme singleton lands.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
@@ -66,6 +72,8 @@ it is a list of the ways this interface specifically fails.
 - **One card style for all of them**: rounded themed background, 1px themed border, fade plus slight
   scale in (180ms), fade out (100ms). The goal picker defines it; the rich-notes link popup and the
   task card's goal menu were unstyled Basic boxes and read as unfinished next to the rest.
+- **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
+  last. Selection is a 2px ring offset 2px, never a size change.
 
 ## Icons
 
@@ -87,9 +95,7 @@ it is a list of the ways this interface specifically fails.
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
   **dark and light**. Half of the defects above are invisible in exactly one cell of that matrix.
-- Attach before and after images to the pull request (`gh --attach`); do not commit PNGs.
-- `tests/` must pass. `desktopFlows` has a hover-timing flake under load — reproduce it on a clean
-  `main` build in the same session before attributing it to your diff.
+- `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
 
 ## Agreed with the design side, still to build
 
@@ -120,17 +126,10 @@ Recorded so the next pass starts from decisions already made rather than reopeni
   shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
   inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
   popups consume it.
-- **One dialog stacking rule.** Side panels move below the primary content when the dialog's content
-  width drops under 720px, from a single shared constant (`Theme.breakpoints.dialogStack`) measured on
-  dialog width, not window width; the main window keeps its own 768 and 1024 page breakpoints. Stacked,
-  the panel is full width in the same card style.
-- **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
-  last. Selection is a 2px ring offset 2px, never a size change.
 - Order of work: theme singleton and alias migration, motion tokens, `PlannerPopup`, then the danger
-  split and chip ladder — one concern per pull request.
+  split and chip ladder.
 
 ## Working rules
 
-- One concern per pull request. Commit subjects start with an uppercase prefix (`FIX:`, `UPT:`,
-  `CHORE:`).
-- Pull request body is Problem / Change / Verified, under 400 words, no AI attribution.
+Commit prefixes, one concern per pull request, the body format and screenshot handling are the
+working rules in [AGENTS.md](../AGENTS.md); they are not repeated here.
