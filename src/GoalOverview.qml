@@ -287,7 +287,7 @@ ColumnLayout {
                 }
 
                 background: Rectangle {
-                    color: card.hovered ? "#18181b" : overview.shell.panel
+                    color: card.hovered ? (overview.shell.dark ? "#18181b" : "#efece7") : overview.shell.panel
                     border.color: overview.shell.edge
                     radius: 12
                     Rectangle {

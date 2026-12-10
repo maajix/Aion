@@ -39,7 +39,7 @@ PlannerDialog {
     component FieldLabel: Label {
         font.pixelSize: 10
         font.letterSpacing: 1.1
-        color: "#85858e"
+        color: editor.shell.muted
     }
 
     header: Label {
@@ -167,7 +167,7 @@ PlannerDialog {
         Label {
             visible: !editor.entry.id
             text: qsTr("Choose an existing task or create a completed task.")
-            color: "#85858e"
+            color: editor.shell.faint
             font.pixelSize: 11
         }
 
@@ -286,7 +286,7 @@ PlannerDialog {
                 ? qsTr("Duration %1").arg(editor.shell.clockHours(editor.preserveTime
                     ? editor.entry.ended - editor.entry.started : editor.duration * 60))
                 : qsTr("Enter an end time after the start.")
-            color: "#85858e"
+            color: editor.shell.faint
             font.pixelSize: 11
         }
         FieldLabel { visible: !editor.entry.id; Layout.topMargin: 9; text: qsTr("GOAL") }
@@ -310,7 +310,7 @@ PlannerDialog {
             visible: text.length > 0
             text: planner.error
             wrapMode: Text.WordWrap
-            color: "#ffab91"
+            color: editor.shell.danger
         }
         RowLayout {
             Layout.fillWidth: true

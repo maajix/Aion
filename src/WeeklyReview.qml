@@ -7,6 +7,10 @@ ColumnLayout {
     required property var shell
     required property string week
     readonly property bool compact: width < 720
+    // Fills that were dark-mode-only hexes and turned invisible / near-black in light mode.
+    readonly property color barIdle: shell.dark ? "#404046" : "#d9d3cb"
+    readonly property color trackFill: shell.dark ? "#1d1d20" : "#e8e4de"
+    readonly property color valueInk: shell.dark ? "#c8c8cd" : shell.ink
     readonly property var totals: {
         if (!visible) return []
         let tasks = shell.allTasks
@@ -153,7 +157,7 @@ ColumnLayout {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     width: Math.min(parent.width, 30)
                                     height: Math.max(2, parent.height * modelData.seconds / review.peak)
-                                    color: modelData.day === planner.today ? review.shell.accent : "#404046"
+                                    color: modelData.day === planner.today ? review.shell.accent : review.barIdle
                                     radius: 3
                                 }
                             }
@@ -225,7 +229,7 @@ ColumnLayout {
                                 Layout.minimumWidth: 15
                                 height: 7
                                 radius: 4
-                                color: "#1d1d20"
+                                color: review.trackFill
                                 Rectangle {
                                     width: parent.width * modelData.seconds / Math.max(1, review.goalSeconds)
                                     height: parent.height
@@ -259,7 +263,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 26
                         radius: 5
-                        color: "#202024"
+                        color: review.trackFill
                         Rectangle {
                             width: parent.width * review.share
                             height: parent.height
@@ -384,7 +388,7 @@ ColumnLayout {
                                 width: 48
                                 height: Math.max(2, chart.plotHeight * weekCol.modelData.seconds / recentPanel.peak)
                                 y: chart.plotHeight - height
-                                color: weekCol.modelData.current ? review.shell.accent : "#404046"
+                                color: weekCol.modelData.current ? review.shell.accent : review.barIdle
                                 radius: 3
                             }
                             Rectangle {
@@ -399,7 +403,7 @@ ColumnLayout {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 y: chart.plotHeight + 12
                                 spacing: 6
-                                Label { anchors.horizontalCenter: parent.horizontalCenter; text: review.compactTime(weekCol.modelData.seconds); color: "#c8c8cd"; font.pixelSize: 11; font.weight: Font.Medium }
+                                Label { anchors.horizontalCenter: parent.horizontalCenter; text: review.compactTime(weekCol.modelData.seconds); color: review.valueInk; font.pixelSize: 11; font.weight: Font.Medium }
                                 Label { anchors.horizontalCenter: parent.horizontalCenter; text: weekCol.modelData.label; color: review.shell.muted; font.pixelSize: 11 }
                                 Label { anchors.horizontalCenter: parent.horizontalCenter; visible: weekCol.modelData.partial; text: qsTr("So far"); color: review.shell.accent; font.pixelSize: 10 }
                             }
