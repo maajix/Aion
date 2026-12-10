@@ -103,44 +103,54 @@ PlannerDialog {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        RowLayout {
+        GridLayout {
+            id: editorBody
+            // Below this width a fixed-width rail would push the notes column past the
+            // dialog edge, so the colour card drops under the notes instead of beside them.
+            readonly property bool stacked: editor.width < editor.narrowBodyWidth
+            columns: stacked ? 1 : 2
+            columnSpacing: 0
+            rowSpacing: 0
             Layout.fillWidth: true
             Layout.preferredHeight: 338
-            spacing: 0
+            // The title spans both columns so the notes and the colour card below it share
+            // one top edge.
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.columnSpan: editorBody.stacked ? 1 : 2
+                Layout.leftMargin: 24
+                Layout.rightMargin: 24
+                Layout.topMargin: 16
+                spacing: 13
+                PlannerButton {
+                    id: iconButton
+                    text: iconName ? "" : editor.goalIcon
+                    iconName: Icons.goalIconName(editor.goalIcon)
+                    font.pixelSize: 23
+                    ink: editor.goalColor
+                    quiet: true
+                    Accessible.name: qsTr("Choose goal icon")
+                    onClicked: iconMenu.open()
+                }
+                GoalField {
+                    id: goalTitle
+                    Layout.fillWidth: true
+                    bordered: false
+                    background: null
+                    font.pixelSize: 24
+                    font.weight: Font.Medium
+                    placeholderText: qsTr("e.g. Ship the MVP")
+                    Accessible.name: qsTr("Goal name")
+                    onTextEdited: editor.queueSave()
+                    onAccepted: editor.save()
+                }
+            }
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.leftMargin: 24
                 Layout.rightMargin: 24
-                Layout.topMargin: 16
                 Layout.bottomMargin: 14
-                spacing: 14
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 13
-                    PlannerButton {
-                        id: iconButton
-                        text: iconName ? "" : editor.goalIcon
-                        iconName: Icons.goalIconName(editor.goalIcon)
-                        font.pixelSize: 23
-                        ink: editor.goalColor
-                        quiet: true
-                        Accessible.name: qsTr("Choose goal icon")
-                        onClicked: iconMenu.open()
-                    }
-                    GoalField {
-                        id: goalTitle
-                        Layout.fillWidth: true
-                        bordered: false
-                        background: null
-                        font.pixelSize: 24
-                        font.weight: Font.Medium
-                        placeholderText: qsTr("e.g. Ship the MVP")
-                        Accessible.name: qsTr("Goal name")
-                        onTextEdited: editor.queueSave()
-                        onAccepted: editor.save()
-                    }
-                }
                 RichNotes {
                     id: goalNotes
                     onEscapePressed: if (goalTitle.text.trim()) editor.save(); else editor.close()
@@ -148,22 +158,35 @@ PlannerDialog {
                     Layout.fillHeight: true
                 }
             }
+            // A card of its own: inset from the dialog edges and rounded on all four corners,
+            // sized to what it holds. Stretching it to the row's height left a tall empty panel
+            // with one rounded corner floating against the dialog's own radius.
             Rectangle {
-                Layout.preferredWidth: 238
-                Layout.fillHeight: true
+                id: colorRail
+                // 32px of padding plus the swatch grid's own width (6 × 28 + 5 × 8).
+                Layout.preferredWidth: 240
+                Layout.fillWidth: editorBody.stacked
+                Layout.alignment: Qt.AlignTop | (editorBody.stacked ? Qt.AlignLeft : Qt.AlignRight)
+                Layout.leftMargin: editorBody.stacked ? 24 : 0
+                Layout.rightMargin: 24
+                Layout.topMargin: editorBody.stacked ? 10 : 0
+                Layout.bottomMargin: editorBody.stacked ? 14 : 0
+                implicitHeight: railContent.implicitHeight + 32
                 color: editor.railFill
+                border.width: 1
+                border.color: editor.hairline
                 radius: 12
-                Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width - 12; height: parent.height; color: parent.color }
-                Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width; height: parent.height - 12; color: parent.color }
                 ColumnLayout {
+                    id: railContent
                     anchors.fill: parent
-                    anchors.margins: 15
+                    anchors.margins: 16
                     spacing: 10
                     Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: editor.quietInk }
+                    // Fixed six-column grid of equal cells; the row is left aligned rather than
+                    // stretched, so the grid keeps its size when the card spans the full width.
                     GridLayout {
-                        Layout.fillWidth: true
                         columns: 6
-                        columnSpacing: 7
+                        columnSpacing: 8
                         rowSpacing: 8
                         Repeater {
                             model: editor.colors
@@ -179,10 +202,13 @@ PlannerDialog {
                                     color: "transparent"
                                     border.width: swatch.modelData === String(editor.goalColor) ? 2 : 0
                                     border.color: swatch.palette.highlight
+                                    // The disc keeps its size when selected; the ring sits around it
+                                    // with a two pixel offset.
                                     Rectangle {
-                                        anchors.fill: parent
-                                        anchors.margins: 3
-                                        radius: 12
+                                        anchors.centerIn: parent
+                                        width: 20
+                                        height: 20
+                                        radius: 10
                                         color: swatch.modelData
                                     }
                                 }
@@ -190,9 +216,10 @@ PlannerDialog {
                         }
                         PlannerButton {
                             text: "+"
-                            implicitHeight: 27
-                            implicitWidth: 27
+                            implicitHeight: 28
+                            implicitWidth: 28
                             padding: 3
+                            pill: true
                             Accessible.name: qsTr("Custom goal color")
                             onClicked: { hex.text = String(editor.goalColor); colorDialog.open() }
                         }
@@ -245,7 +272,6 @@ PlannerDialog {
                         palette.midlight: editor.dangerInk
                         onClicked: deleteDialog.open()
                     }
-                    Item { Layout.fillHeight: true }
                 }
             }
         }
