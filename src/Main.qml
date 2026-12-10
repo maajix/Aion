@@ -377,6 +377,8 @@ ApplicationWindow {
                 Component {
                     id: filterRowComp
                     PlannerMenuItem {
+                        // Inside a Loader the attached ListView.view is unreliable; size to the delegate.
+                        width: filterDelegate.width
                         label: filterDelegate.modelData.text
                         iconName: filterDelegate.modelData.iconName ?? ""
                         dotColor: filterDelegate.modelData.dot ?? "transparent"
@@ -629,13 +631,43 @@ ApplicationWindow {
         }
     }
 
+    // The app menu has to fit its longest row — icon, label, a 24px gap and the shortcut — so the
+    // shortcut is never crowded by a long or translated label. A Text's implicitWidth is its widest
+    // line, so joining the strings measures the longest one without laying anything out; the fonts
+    // match PlannerMenuItem's (13px label, 10px monospace shortcut).
+    Text {
+        id: appMenuLabelMetrics
+        visible: false
+        font.pixelSize: 13
+        textFormat: Text.PlainText
+        text: (appMenu.entries ?? []).map(entry => entry.label).join("\n")
+    }
+    Text {
+        id: appMenuKeyMetrics
+        visible: false
+        font.family: "monospace"
+        font.pixelSize: 10
+        textFormat: Text.PlainText
+        text: (appMenu.entries ?? []).map(entry => entry.key).join("\n")
+    }
+
     PlannerPopup {
         id: appMenu
         parent: appMenuButton
         trigger: appMenuButton
         alignRight: true
         gap: 7
-        width: 236
+        readonly property var entries: [
+            {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
+                label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+            {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
+            {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
+            {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
+        ]
+        // row paddings 8 + 8, icon slot 16, two 8px layout gaps, popup padding 4 + 4, plus the
+        // rows' minimum 24px label-to-shortcut gap; never narrower than it was on main.
+        width: Math.max(236, 8 + 8 + 16 + 8 + 8 + 24 + 4 + 4
+            + appMenuLabelMetrics.implicitWidth + appMenuKeyMetrics.implicitWidth)
         returnFocusOnClose: true
         onOpened: appMenuList.forceActiveFocus()
         contentItem: ListView {
@@ -643,13 +675,7 @@ ApplicationWindow {
             clip: true
             spacing: 0
             implicitHeight: contentHeight
-            model: [
-                {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
-                    label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
-                {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
-                {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
-                {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
-            ]
+            model: appMenu.entries
             Keys.onReturnPressed: if (currentItem) currentItem.clicked()
             Keys.onSpacePressed: if (currentItem) currentItem.clicked()
             delegate: PlannerMenuItem {

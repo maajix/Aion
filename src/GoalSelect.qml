@@ -48,7 +48,6 @@ ComboBox {
 
     delegate: PlannerMenuItem {
         required property int index
-        width: ListView.view ? ListView.view.width : select.width
         label: select.textAt(index)
         selected: select.currentIndex === index
         active: select.highlightedIndex === index

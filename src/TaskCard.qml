@@ -383,7 +383,6 @@ Rectangle {
                         model: [{id: 0, title: qsTr("No goal"), color: card.shell.faint}].concat(planner.goals.filter(goal => !goal.archived))
                         delegate: PlannerMenuItem {
                             required property var modelData
-                            width: goalList.width
                             label: modelData.title
                             dotColor: String(modelData.color || "transparent")
                             selected: (modelData.id || 0) === (card.task.goal || 0)

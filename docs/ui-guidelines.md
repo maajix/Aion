@@ -94,6 +94,16 @@ it is a list of the ways this interface specifically fails.
 - **Menus that move by keyboard are `ListView`s**, not `ColumnLayout` + `Repeater`: arrow keys need
   `currentItem`, and `Keys.onReturnPressed: currentItem?.clicked()` with the index seeded on open.
   The app menu, goal filters and the time editor's goal menu were `Repeater`s and could not be walked.
+- **A `ListView` does not size its delegates.** A row left to its own devices is exactly as wide as
+  its text, so the highlight stopped short of the popup edge and a trailing shortcut trailed the label
+  ("Settings Ctrl+,") instead of sitting at the row end. `PlannerMenuItem` binds its own width to
+  `ListView.view.width`, and inside a `Loader` delegate — where the attached view is not reliable — to
+  the loader's width. Call sites must not restate it.
+- **A trailing shortcut is pinned to the row end**: label `Layout.fillWidth`, 8px right padding on the
+  row, and a minimum 24px gap from the label (`Layout.leftMargin: 16` on top of the layout's 8px
+  spacing, so it holds when the label elides). The popup is then wide enough for its longest row —
+  icon + longest label + gap + longest shortcut — measured with hidden `Text` elements whose
+  `implicitWidth` is the widest joined line; never narrower than that.
 - **Shadow is drawn, not blurred.** `MultiEffect`'s shadow pass renders nothing on this software GL
   stack (and Qt5Compat is not available), so elevation is two translucent offset fills behind the
   card. Do not reach for a shader shadow here.
@@ -111,6 +121,9 @@ it is a list of the ways this interface specifically fails.
 - **A `Rectangle` with no `color` is white**, so a separator or shadow slab drawn as a bare
   `Rectangle { color: Theme.border }` in a themed popup reads as a white bar. Set the colour in the
   declaration, and give overlay slabs `"transparent"` until they are positioned.
+- **Layout children have margins, not padding.** `Layout.leftPadding` does not exist and fails at load
+  with `Cannot assign to non-existent property`; per-item spacing adjustments are `Layout.leftMargin`
+  (which, unlike a bare gap, also counts towards the layout's implicit width).
 - **A shell that clamps its own height must remember what it clamped to** (`clampedHeight`) before
   restoring `implicitHeight`. Unconditionally assigning `height = implicitHeight` on re-placement
   collapses a popup whose size comes from a content binding (`Math.min(count, 8) * rowHeight`).

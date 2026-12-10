@@ -357,7 +357,6 @@ PlannerDialog {
             model: editor.shownChoices.slice(0, 7)
             delegate: PlannerMenuItem {
                 required property var modelData
-                width: taskChoiceList.width
                 label: modelData.title
                 reserveCheckSlot: false
                 onClicked: editor.chooseTask(modelData)
@@ -385,7 +384,6 @@ PlannerDialog {
             ScrollBar.vertical: ScrollBar {}
             delegate: PlannerMenuItem {
                 required property var modelData
-                width: goalOptions.width
                 label: modelData.title
                 dotColor: String(modelData.color || "transparent")
                 selected: editor.goalId === modelData.id

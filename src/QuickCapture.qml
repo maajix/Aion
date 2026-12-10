@@ -220,7 +220,6 @@ Item {
                 delegate: PlannerMenuItem {
                     required property var modelData
                     required property int index
-                    width: suggestionList.width
                     label: modelData.title
                     dotColor: String(modelData.color || "#606067")
                     reserveCheckSlot: false

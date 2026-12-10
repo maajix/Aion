@@ -27,6 +27,10 @@ ItemDelegate {
     property bool reserveCheckSlot: true     // false for menus that never check rows
     property bool active: false              // external highlight (typeahead lists)
 
+    // A vertical ListView sizes delegates to their content, so a row inside one would be only as
+    // wide as its text: the highlight stopped short and a trailing shortcut trailed the label
+    // instead of sitting at the row end. Outside a view the caller or layout decides.
+    width: ListView.view ? ListView.view.width : implicitWidth
     implicitHeight: 32
     horizontalPadding: 8
     verticalPadding: 0
@@ -84,6 +88,10 @@ ItemDelegate {
         }
         Label {
             visible: row.shortcutText !== ""
+            // RowLayout spacing is 8; this margin is on top of it, so the gap between label and
+            // shortcut never falls below 24px even when the label elides, and layout margins count
+            // towards implicitWidth, i.e. towards the width a popup sizes itself to.
+            Layout.leftMargin: 16
             text: row.shortcutText
             textFormat: Text.PlainText
             color: Theme.textTertiary
