@@ -103,10 +103,16 @@ PlannerDialog {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-        RowLayout {
+        GridLayout {
+            id: editorBody
+            // Below this width a 238px rail would push the notes column past the dialog edge,
+            // so the colour card drops under the notes instead of sitting beside them.
+            readonly property bool stacked: editor.width < 720
+            columns: stacked ? 1 : 2
+            columnSpacing: 0
+            rowSpacing: 0
             Layout.fillWidth: true
             Layout.preferredHeight: 338
-            spacing: 0
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -148,16 +154,27 @@ PlannerDialog {
                     Layout.fillHeight: true
                 }
             }
+            // A card of its own: inset from the dialog edges and rounded on all four corners,
+            // sized to what it holds. Stretching it to the row's height left a tall empty panel
+            // with one rounded corner floating against the dialog's own radius.
             Rectangle {
+                id: colorRail
                 Layout.preferredWidth: 238
-                Layout.fillHeight: true
+                Layout.fillWidth: editorBody.stacked
+                Layout.alignment: Qt.AlignTop | (editorBody.stacked ? Qt.AlignLeft : Qt.AlignRight)
+                Layout.leftMargin: editorBody.stacked ? 24 : 0
+                Layout.rightMargin: 24
+                Layout.topMargin: editorBody.stacked ? 10 : 16
+                Layout.bottomMargin: editorBody.stacked ? 10 : 0
+                implicitHeight: railContent.implicitHeight + 32
                 color: editor.railFill
+                border.width: 1
+                border.color: editor.hairline
                 radius: 12
-                Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width - 12; height: parent.height; color: parent.color }
-                Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width; height: parent.height - 12; color: parent.color }
                 ColumnLayout {
+                    id: railContent
                     anchors.fill: parent
-                    anchors.margins: 15
+                    anchors.margins: 16
                     spacing: 10
                     Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: editor.quietInk }
                     GridLayout {
@@ -190,9 +207,10 @@ PlannerDialog {
                         }
                         PlannerButton {
                             text: "+"
-                            implicitHeight: 27
-                            implicitWidth: 27
+                            implicitHeight: 28
+                            implicitWidth: 28
                             padding: 3
+                            pill: true
                             Accessible.name: qsTr("Custom goal color")
                             onClicked: { hex.text = String(editor.goalColor); colorDialog.open() }
                         }
@@ -245,7 +263,6 @@ PlannerDialog {
                         palette.midlight: editor.dangerInk
                         onClicked: deleteDialog.open()
                     }
-                    Item { Layout.fillHeight: true }
                 }
             }
         }
