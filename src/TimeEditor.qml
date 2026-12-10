@@ -343,64 +343,52 @@ PlannerDialog {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: taskMenu
         parent: taskSearch
-        y: taskSearch.height + 5
-        width: taskSearch.width
-        padding: 5
-        background: Rectangle { color: editor.palette.alternateBase; border.color: editor.palette.mid; radius: 6 }
-        contentItem: ColumnLayout {
-            Repeater {
-                model: editor.shownChoices.slice(0, 7)
-                delegate: ItemDelegate {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    text: modelData.title
-                    onClicked: editor.chooseTask(modelData)
-                }
+        gap: 5
+        matchWidth: true
+        contentItem: ListView {
+            id: taskChoiceList
+            clip: true
+            spacing: 0
+            implicitHeight: Math.min(contentHeight, 7 * 32)
+            ScrollBar.vertical: ScrollBar {}
+            model: editor.shownChoices.slice(0, 7)
+            delegate: PlannerMenuItem {
+                required property var modelData
+                width: taskChoiceList.width
+                label: modelData.title
+                reserveCheckSlot: false
+                onClicked: editor.chooseTask(modelData)
             }
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: goalMenu
         parent: addGoal
-        y: addGoal.height + 5
+        gap: 5
         width: 210
-        padding: 5
-        focus: true
         onOpened: {
             goalOptions.currentIndex = Math.max(0, editor.goals.findIndex(goal => goal.id === editor.goalId))
             goalOptions.forceActiveFocus()
         }
-        background: Rectangle { color: editor.palette.alternateBase; border.color: editor.palette.mid; radius: 6 }
         contentItem: ListView {
             id: goalOptions
-            implicitHeight: Math.min(count, 6) * 44
+            implicitHeight: Math.min(count * 32, 6 * 32)
             clip: true
+            spacing: 0
             model: editor.goals
             Keys.onReturnPressed: currentItem?.clicked()
             Keys.onSpacePressed: currentItem?.clicked()
             ScrollBar.vertical: ScrollBar {}
-            delegate: ItemDelegate {
-                id: goalOption
+            delegate: PlannerMenuItem {
                 required property var modelData
                 width: goalOptions.width
-                height: 44
-                text: modelData.title
-                contentItem: Label {
-                    text: parent.text
-                    textFormat: Text.PlainText
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                }
-                background: Rectangle {
-                    radius: 4
-                    color: goalOption.hovered || goalOption.down ? editor.palette.button : "transparent"
-                    border.color: goalOption.ListView.isCurrentItem && goalOptions.activeFocus
-                        ? editor.palette.midlight : "transparent"
-                }
+                label: modelData.title
+                dotColor: String(modelData.color || "transparent")
+                selected: editor.goalId === modelData.id
                 onClicked: { editor.goalId = modelData.id; goalMenu.close() }
             }
         }

@@ -326,86 +326,79 @@ ApplicationWindow {
         onTriggered: if (window.page === "plan") weekBoard.reveal(planner.today)
     }
 
-    Popup {
+    PlannerPopup {
         id: goalFilters
-        y: parent ? parent.height + 6 : 0
-        x: parent ? parent.width - width : 0
+        alignRight: true
+        gap: 6
         width: 224
-        padding: 6
-        background: Rectangle {
-            color: Theme.dark ? Theme.fillSelected : Theme.surface
-            border.color: Theme.borderElevated
-            radius: 8
-        }
-        contentItem: ColumnLayout {
-            spacing: 2
-            component FilterRow: ItemDelegate {
-                id: frow
-                property string iconName: ""
-                property color dot: "transparent"
-                property bool selected: false
-                Layout.fillWidth: true
-                implicitHeight: 32
-                horizontalPadding: 10
-                verticalPadding: 0
-                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (Theme.fillHover) : "transparent"; Behavior on color { ColorAnimation { duration: Motion.fast } } }
-                contentItem: RowLayout {
-                    spacing: 8
-                    Item {
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                        LineIcon { anchors.centerIn: parent; visible: frow.iconName !== ""; name: frow.iconName; ink: window.muted; width: 14; height: 14 }
-                        Rectangle { anchors.centerIn: parent; visible: frow.iconName === ""; width: 7; height: 7; radius: 4; color: frow.dot }
-                    }
-                    Label { Layout.fillWidth: true; text: frow.text; textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: 13; font.weight: frow.selected && frow.iconName ? Font.Medium : Font.Normal; color: frow.selected || frow.hovered ? window.ink : window.muted }
-                    LineIcon { opacity: frow.selected ? 1 : 0; name: "check"; ink: window.faint; Layout.preferredWidth: 14; Layout.preferredHeight: 14 }
+        returnFocusOnClose: true
+        onOpened: goalFilterList.forceActiveFocus()
+        contentItem: ListView {
+            id: goalFilterList
+            clip: true
+            spacing: 0
+            implicitHeight: contentHeight
+            ScrollBar.vertical: ScrollBar {}
+            model: {
+                const rows = [{ text: qsTr("All goals"), iconName: "filter", ids: [], clear: true,
+                                checked: window.visibleGoals.length === 0 },
+                              { sep: true }]
+                const goals = planner.goals.filter(goal => !goal.archived)
+                if (!window.namedColors) {
+                    for (const goal of goals)
+                        rows.push({ text: goal.title, dot: String(goal.color), ids: [goal.id],
+                                    checked: window.visibleGoals.includes(goal.id) })
+                    return rows
                 }
-            }
-            FilterRow {
-                text: qsTr("All goals")
-                iconName: "filter"
-                selected: window.visibleGoals.length === 0
-                onClicked: window.visibleGoals = []
-            }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: window.edge }
-            Repeater {
-                model: {
-                    const goals = planner.goals.filter(goal => !goal.archived)
-                    if (!window.namedColors) return goals.map(goal => ({ goal }))
-                    const groups = new Map()
-                    for (const goal of goals) {
-                        const key = String(goal.color).toLowerCase()
-                        if (!groups.has(key)) groups.set(key, [])
-                        groups.get(key).push(goal)
-                    }
-                    const items = []
-                    for (const [key, list] of groups) {
-                        items.push({ header: planner.colorTags[key] || qsTr("Unnamed color"), color: key,
-                                     ids: list.map(goal => goal.id) })
-                        for (const goal of list) items.push({ goal })
-                    }
-                    return items
+                const groups = new Map()
+                for (const goal of goals) {
+                    const key = String(goal.color).toLowerCase()
+                    if (!groups.has(key)) groups.set(key, [])
+                    groups.get(key).push(goal)
                 }
-                delegate: Loader {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    sourceComponent: modelData.header !== undefined ? tagHeader : goalRow
-                    Component {
-                    id: tagHeader
-                    FilterRow {
-                        text: modelData.header
-                        dot: modelData.color
-                        selected: modelData.ids.every(id => window.visibleGoals.includes(id))
-                        onClicked: window.toggleGoalFilter(modelData.ids)
+                for (const [key, list] of groups) {
+                    const ids = list.map(goal => goal.id)
+                    rows.push({ text: planner.colorTags[key] || qsTr("Unnamed color"), dot: key, ids: ids,
+                                checked: ids.every(id => window.visibleGoals.includes(id)) })
+                    for (const goal of list)
+                        rows.push({ text: goal.title, dot: String(goal.color), ids: [goal.id],
+                                    checked: window.visibleGoals.includes(goal.id) })
+                }
+                return rows
+            }
+            Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+            Keys.onSpacePressed: if (currentItem) currentItem.clicked()
+            delegate: Loader {
+                id: filterDelegate
+                required property var modelData
+                width: goalFilterList.width
+                height: item ? item.implicitHeight : 0
+                sourceComponent: modelData.sep ? separatorComp : filterRowComp
+                Component {
+                    id: filterRowComp
+                    PlannerMenuItem {
+                        label: filterDelegate.modelData.text
+                        iconName: filterDelegate.modelData.iconName ?? ""
+                        dotColor: filterDelegate.modelData.dot ?? "transparent"
+                        selected: filterDelegate.modelData.checked
+                        onClicked: {
+                            if (filterDelegate.modelData.clear) window.visibleGoals = []
+                            else window.toggleGoalFilter(filterDelegate.modelData.ids)
                         }
                     }
-                    Component {
-                        id: goalRow
-                        FilterRow {
-                            text: modelData.goal.title
-                            dot: modelData.goal.color
-                            selected: window.visibleGoals.includes(modelData.goal.id)
-                            onClicked: window.toggleGoalFilter([modelData.goal.id])
+                }
+                Component {
+                    id: separatorComp
+                    Rectangle {
+                        implicitWidth: goalFilterList.width
+                        implicitHeight: 9
+                        color: "transparent"
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 1
+                            color: Theme.menuDivider
                         }
                     }
                 }
@@ -636,49 +629,40 @@ ApplicationWindow {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: appMenu
         parent: appMenuButton
-        x: appMenuButton.width - width
-        y: appMenuButton.height + 7
+        trigger: appMenuButton
+        alignRight: true
+        gap: 7
         width: 236
-        padding: 0
-        background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: Theme.borderElevated }
-        contentItem: ColumnLayout {
+        returnFocusOnClose: true
+        onOpened: appMenuList.forceActiveFocus()
+        contentItem: ListView {
+            id: appMenuList
+            clip: true
             spacing: 0
-            Repeater {
-                model: [
-                    {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
-                        label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
-                    {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
-                    {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
-                    {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
-                ]
-                delegate: ItemDelegate {
-                    id: row
-                    required property var modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 6
-                    Layout.rightMargin: 6
-                    Layout.topMargin: index === 0 ? 6 : 0
-                    Layout.bottomMargin: index === 3 ? 6 : 0
-                    implicitHeight: 34
-                    horizontalPadding: 10
-                    verticalPadding: 0
-                    background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? window.palette.button : "transparent"; Behavior on color { ColorAnimation { duration: Motion.fast } } }
-                    contentItem: RowLayout {
-                        spacing: 12
-                        LineIcon { name: row.modelData.icon; ink: window.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
-                        Label { Layout.fillWidth: true; text: row.modelData.label; font.pixelSize: 13; color: window.ink }
-                        Label { visible: !!row.modelData.key; text: row.modelData.key; font.family: "monospace"; font.pixelSize: 10; color: window.faint }
-                    }
-                    onClicked: {
-                        appMenu.close()
-                        if (modelData.act === "theme") window.toggleTheme()
-                        else if (modelData.act === "shortcuts") shortcuts.open()
-                        else window.navigate(modelData.act)
-                    }
+            implicitHeight: contentHeight
+            model: [
+                {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
+                    label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+                {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
+                {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
+                {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
+            ]
+            Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+            Keys.onSpacePressed: if (currentItem) currentItem.clicked()
+            delegate: PlannerMenuItem {
+                required property var modelData
+                label: modelData.label
+                iconName: modelData.icon
+                shortcutText: modelData.key
+                reserveCheckSlot: false
+                onClicked: {
+                    appMenu.close()
+                    if (modelData.act === "theme") window.toggleTheme()
+                    else if (modelData.act === "shortcuts") shortcuts.open()
+                    else window.navigate(modelData.act)
                 }
             }
         }
@@ -1351,16 +1335,19 @@ ApplicationWindow {
         onClicked: helpMenu.open()
     }
 
-    Popup {
+    PlannerPopup {
         id: helpMenu
         parent: helpButton
-        x: helpButton.width - width
-        y: -height - 7
+        trigger: helpButton
+        alignRight: true
+        preferAbove: true
+        gap: 7
         width: 200
-        padding: 8
-        background: Rectangle { radius: 7; color: window.palette.alternateBase; border.color: window.edge }
-        contentItem: ColumnLayout {
-            PlannerButton { Layout.fillWidth: true; text: qsTr("Keyboard shortcuts"); quiet: true; onClicked: { helpMenu.close(); shortcuts.open() } }
+        returnFocusOnClose: true
+        contentItem: PlannerMenuItem {
+            label: qsTr("Keyboard shortcuts")
+            reserveCheckSlot: false
+            onClicked: { helpMenu.close(); shortcuts.open() }
         }
     }
 

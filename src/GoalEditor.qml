@@ -301,14 +301,12 @@ PlannerDialog {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: iconMenu
         parent: iconButton
-        y: iconButton.height + 4
+        gap: 4
         width: 280
-        padding: 8
         focus: true
-        background: Rectangle { radius: 8; color: iconMenu.palette.alternateBase; border.color: iconMenu.palette.mid }
         contentItem: ColumnLayout {
             GridLayout {
                 Layout.fillWidth: true

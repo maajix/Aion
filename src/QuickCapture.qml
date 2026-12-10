@@ -186,17 +186,16 @@ Item {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: suggestMenu
         readonly property bool noActiveGoals: capture.choosingGoal && capture.tokenQuery === "" && !capture.suggestions.length
         parent: capture
-        y: capture.height + 4
-        width: capture.width
+        gap: 4
+        matchWidth: true
         padding: 5
         visible: input.activeFocus && !capture.dismissed && (capture.suggestions.length > 0 || noActiveGoals)
         closePolicy: Popup.NoAutoClose
         focus: false
-        background: Rectangle { color: Theme.surfaceRaised; border.color: capture.palette.mid; radius: 8 }
         contentItem: ColumnLayout {
             spacing: 0
             Label {
@@ -204,51 +203,32 @@ Item {
                 Layout.fillWidth: true
                 padding: 8
                 text: qsTr("No active goals — create one on the Goals screen.")
-                color: capture.palette.midlight
+                color: Theme.textTertiary
                 wrapMode: Text.WordWrap
             }
             ListView {
                 id: suggestionList
                 visible: count > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(0, Math.min(count, 8) * 33 - 1)
+                implicitHeight: Math.min(count, 8) * 32 + Math.max(0, Math.min(count, 8) - 1)
                 clip: true
                 spacing: 1
                 model: capture.suggestions
                 currentIndex: capture.highlighted
                 onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                 ScrollBar.vertical: ScrollBar {}
-                delegate: Rectangle {
+                delegate: PlannerMenuItem {
                     required property var modelData
                     required property int index
                     width: suggestionList.width
-                    height: 32
-                    radius: 5
-                    color: capture.highlighted === index ? (Theme.itemSelected) : "transparent"
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: 8
-                        spacing: 8
-                        Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: modelData.color || "#606067" }
-                        Label {
-                            width: Math.max(0, parent.parent.width - 32)
-                            text: modelData.title
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            color: capture.palette.windowText
-                            font.pixelSize: 13
-                        }
-                    }
+                    label: modelData.title
+                    dotColor: String(modelData.color || "#606067")
+                    reserveCheckSlot: false
+                    active: capture.highlighted === index
+                    // Hover drives the same highlight the arrow keys move.
+                    onHoveredChanged: if (hovered) capture.highlighted = index
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: modelData.title
-                    Accessible.onPressAction: capture.pick(modelData)
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: capture.highlighted = index
-                        onClicked: capture.pick(modelData)
-                    }
+                    onClicked: capture.pick(modelData)
                 }
             }
         }

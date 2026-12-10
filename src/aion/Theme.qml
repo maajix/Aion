@@ -64,6 +64,8 @@ QtObject {
     readonly property color controlHover: dark ? "#2c2c33" : "#e5e4e5"
     readonly property color pillBorder: dark ? "#303035" : "#d8d4ce"
     readonly property color menuDivider: dark ? "#323238" : "#14000000"
+    // Base ink for PlannerPopup's offset drop shadow; alpha is derived at the call site.
+    readonly property color popupShadow: dark ? "#000000" : "#2a211b"
 
     // Hairlines, weakest to strongest.
     readonly property color borderFaint: dark ? "#0affffff" : "#12000000"
