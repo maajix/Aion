@@ -35,10 +35,11 @@ Dialog {
     header: Label {
         text: dialog.title
         color: dialog.palette.windowText
-        font.pixelSize: 23
+        font.pixelSize: 17
         font.weight: Font.DemiBold
         padding: 20
-        bottomPadding: 5
+        topPadding: 22
+        bottomPadding: 8
         wrapMode: Text.WordWrap
     }
 }
