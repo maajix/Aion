@@ -33,9 +33,23 @@ it is a list of the ways this interface specifically fails.
 - **`Layout` has no `padding`, `leftPadding` or `bottomInset`.** Those assignments fail at load.
   Use item-level `padding` / `leftPadding` and `Layout.leftMargin` / `rightMargin` / `topMargin` /
   `bottomMargin` on the children instead.
+- **`RowLayout` and `ColumnLayout` have no assignable `orientation`.** To reflow a layout at narrow
+  widths, use a `GridLayout` with `columns: stacked ? 1 : 2`. Pick the breakpoint from the measured
+  minimum width of the sibling column, not a per-dialog guess.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
+
+## Panels and rails
+
+- **A tinted panel either hugs its content or bleeds to an edge.** The goal editor's colour rail did
+  neither: it stretched to the height of the notes column, so two hundred pixels of empty fill sat
+  under ten swatches. Size a panel to what it holds (`implicitHeight` from its own content), or let
+  it run flush to the dialog edges — floating in between reads as unfinished.
+- **Never square off corners with overlapping rectangles.** Two same-colour rectangles placed over a
+  rounded `Rectangle` to keep one corner round leave a rounded corner floating against another
+  radius, which looks like a rendering bug. Round all corners, or clip the panel to the container's
+  own radius.
 
 ## Overflow and elision
 
