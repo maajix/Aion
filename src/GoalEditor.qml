@@ -17,6 +17,14 @@ PlannerDialog {
     property bool saved: false
     signal showTasks(int goalId)
 
+    // The right-hand rail, section labels and helper text were dark-mode-only hexes.
+    readonly property bool isDark: palette.window.hslLightness < 0.5
+    readonly property color quietInk: isDark ? "#85858d" : "#6b6560"
+    readonly property color faintInk: isDark ? "#6a6a72" : "#716c68"
+    readonly property color railFill: isDark ? "#151517" : "#f6f4f1"
+    readonly property color hairline: isDark ? "#1fffffff" : "#14000000"
+    readonly property color dangerInk: isDark ? "#c98a7c" : "#963d34"
+
     Timer {
         id: autoSave
         interval: 450
@@ -63,7 +71,7 @@ PlannerDialog {
     header: Rectangle {
         implicitHeight: 58
         color: "transparent"
-        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: "#1fffffff" }
+        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: editor.hairline }
         RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 24
@@ -71,7 +79,7 @@ PlannerDialog {
             Label {
                 text: editor.item.id ? qsTr("EDIT GOAL") : qsTr("NEW GOAL")
                 Layout.fillWidth: true
-                color: "#85858d"
+                color: editor.quietInk
                 font.pixelSize: 11
                 font.letterSpacing: 1.2
                 font.weight: Font.Medium
@@ -79,7 +87,7 @@ PlannerDialog {
             Label {
                 visible: !!editor.item.id && editor.saved
                 text: qsTr("Saved")
-                color: "#6a6a72"
+                color: editor.faintInk
                 font.pixelSize: 14
                 Layout.rightMargin: 6
             }
@@ -143,7 +151,7 @@ PlannerDialog {
             Rectangle {
                 Layout.preferredWidth: 238
                 Layout.fillHeight: true
-                color: "#151517"
+                color: editor.railFill
                 radius: 12
                 Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width - 12; height: parent.height; color: parent.color }
                 Rectangle { anchors.top: parent.top; anchors.left: parent.left; width: parent.width; height: parent.height - 12; color: parent.color }
@@ -151,7 +159,7 @@ PlannerDialog {
                     anchors.fill: parent
                     anchors.margins: 15
                     spacing: 10
-                    Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: "#85858d" }
+                    Label { text: qsTr("COLOR"); font.pixelSize: 11; font.letterSpacing: 1; color: editor.quietInk }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: 6
@@ -194,7 +202,7 @@ PlannerDialog {
                         visible: !!Window.window && Window.window.namedColors
                         Layout.fillWidth: true
                         spacing: 6
-                        Label { text: qsTr("Color tag name"); font.pixelSize: 11; color: "#85858d" }
+                        Label { text: qsTr("Color tag name"); font.pixelSize: 11; color: editor.quietInk }
                         GoalField {
                             id: tagName
                             Layout.fillWidth: true
@@ -208,7 +216,7 @@ PlannerDialog {
                             Layout.fillWidth: true
                             wrapMode: Text.Wrap
                             font.pixelSize: 11
-                            color: "#6a6a72"
+                            color: editor.faintInk
                             text: qsTr("Give this color a name, like Work or Personal. Goals with this color will share it.")
                         }
                     }
@@ -216,7 +224,7 @@ PlannerDialog {
                         visible: !!editor.item.id
                         Layout.fillWidth: true
                         iconName: editor.item.archived ? "" : "check"
-                        ink: "#f4f4f5"
+                        ink: editor.palette.windowText
                         text: editor.item.archived ? qsTr("Reopen goal") : qsTr("Complete goal")
                         onClicked: {
                             if (planner.saveGoal(editor.item.id, goalTitle.text, goalNotes.text, String(editor.goalColor), editor.goalIcon)
@@ -231,23 +239,23 @@ PlannerDialog {
                     PlannerButton {
                         visible: !!editor.item.id
                         iconName: "trash"
-                        ink: "#c98a7c"
+                        ink: editor.dangerInk
                         text: qsTr("Delete")
                         quiet: true
-                        palette.midlight: "#c98a7c"
+                        palette.midlight: editor.dangerInk
                         onClicked: deleteDialog.open()
                     }
                     Item { Layout.fillHeight: true }
                 }
             }
         }
-        Rectangle { visible: !editor.item.id; Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#1fffffff" }
+        Rectangle { visible: !editor.item.id; Layout.fillWidth: true; Layout.preferredHeight: 1; color: editor.hairline }
         Label {
             visible: !!planner.error
             Layout.fillWidth: true
             Layout.leftMargin: 23
             text: planner.error
-            color: "#e68e83"
+            color: editor.dangerInk
             wrapMode: Text.WordWrap
         }
         RowLayout {
@@ -367,7 +375,7 @@ PlannerDialog {
         ColumnLayout {
             width: parent.width
             spacing: 10
-            Label { text: qsTr("Your tasks and logged time will be kept."); color: "#9b9ba3"; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Label { text: qsTr("Your tasks and logged time will be kept."); color: editor.palette.midlight; Layout.fillWidth: true; wrapMode: Text.WordWrap }
             Label { text: qsTr("Where should this goal’s tasks go?"); color: deleteDialog.palette.windowText; Layout.fillWidth: true; wrapMode: Text.WordWrap }
             RadioButton {
                 id: move
@@ -380,7 +388,7 @@ PlannerDialog {
                 Layout.leftMargin: 26
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: "#6a6a72"
+                color: editor.faintInk
                 font.pixelSize: 12
                 text: qsTr("All tasks move together. Their logged hours count toward the destination goal.")
             }
@@ -418,7 +426,7 @@ PlannerDialog {
                 Layout.leftMargin: 26
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: "#6a6a72"
+                color: editor.faintInk
                 font.pixelSize: 12
                 text: qsTr("Keep every task without a goal. Their logged time becomes non-goal hours.")
             }
@@ -426,7 +434,7 @@ PlannerDialog {
                 visible: deleteDialog.hasPast
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                color: "#6a6a72"
+                color: editor.faintInk
                 font.pixelSize: 12
                 text: qsTr("This goal has hours in previous weeks. This choice also updates how those hours appear in your past reports.")
             }
@@ -438,7 +446,7 @@ PlannerDialog {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
-                Label { text: qsTr("You can undo this."); color: "#6a6a72"; font.pixelSize: 12 }
+                Label { text: qsTr("You can undo this."); color: editor.faintInk; font.pixelSize: 12 }
                 Item { Layout.fillWidth: true }
                 PlannerButton { text: qsTr("Cancel deletion"); quiet: true; onClicked: deleteDialog.close() }
                 PlannerButton {

@@ -17,7 +17,10 @@ Rectangle {
     signal toggleCompleted()
     property bool editing: false
     readonly property bool done: !!card.task.done
-    readonly property color goalInk: card.task.goalColor || "#62626b"
+    readonly property color goalInk: card.task.goalColor || shell.faint
+    readonly property color hairline: shell.dark ? "#3a3a40" : "#d6d0c9"
+    readonly property color hairlineHover: shell.dark ? "#62626b" : "#8d877f"
+    readonly property color checkIdleInk: shell.dark ? "#3e3e44" : "#b8b2aa"
     implicitHeight: body.implicitHeight + 20
     color: hover.hovered ? shell.palette.button : shell.panel
     border.color: shell.active.task === task.id ? "#71583a" : shell.edge
@@ -171,7 +174,7 @@ Rectangle {
                 id: titleText
                 visible: !card.editing
                 width: parent.width - 24
-                color: card.done ? "#66666d" : card.shell.ink
+                color: card.done ? card.shell.faint : card.shell.ink
                 font.pixelSize: 13
                 lineHeight: 1.3
                 lineHeightMode: Text.ProportionalHeight
@@ -263,22 +266,54 @@ Rectangle {
                     radius: 10
                     color: card.done ? card.goalInk : "transparent"
                     border.width: 1.5
-                    border.color: card.done ? card.goalInk : (check.hovered ? "#62626b" : "#3a3a40")
+                    border.color: card.done ? card.goalInk : (check.hovered ? card.hairlineHover : card.hairline)
                     Behavior on color { ColorAnimation { duration: 150 } }
                 }
                 contentItem: LineIcon {
                     width: 12
                     height: 12
                     name: "check"
-                    ink: card.done ? "#141416" : (check.hovered ? card.shell.muted : "#3e3e44")
+                    ink: card.done ? (card.shell.dark ? "#141416" : "#ffffff") : (check.hovered ? card.shell.muted : card.checkIdleInk)
                 }
             }
 
             Item {
                 id: chip
                 readonly property bool linked: !!card.task.goalTitle
-                Layout.preferredWidth: Math.min(chipLabel.implicitWidth + 28, card.compact ? Math.max(32, card.width - 99 - (card.shell.active.task === card.task.id ? 72 : 0) - (card.task.hasNextOccurrence ? 23 : 0)) : 195)
+                readonly property int cap: card.compact
+                    ? Math.max(32, card.width - 99 - (card.shell.active.task === card.task.id ? 72 : 0)
+                        - (card.task.hasNextOccurrence ? 23 : 0))
+                    : 195
+                // A goal name that would only fit as "Publis…" reads as noise: show the
+                // colour dot alone and reveal the full title in a tooltip.
+                readonly property bool dotOnly: linked && chipLabel.implicitWidth > cap - 28
+                Layout.preferredWidth: dotOnly ? 24 : Math.min(chipLabel.implicitWidth + 28, cap)
                 Layout.preferredHeight: 20
+                // The card sits inside a clipped flickable, so the tooltip lives in the
+                // overlay and is positioned from the chip; style matches the goal picker.
+                ToolTip {
+                    id: chipTip
+                    parent: Overlay.overlay
+                    visible: chipArea.containsMouse && chip.dotOnly
+                    delay: 350
+                    padding: 8
+                    text: card.task.goalTitle || ""
+                    readonly property point origin: chipArea.containsMouse
+                        ? chip.mapToItem(Overlay.overlay, 0, chip.height + 6) : Qt.point(0, 0)
+                    x: origin.x
+                    y: origin.y
+                    background: Rectangle {
+                        radius: 6
+                        color: card.shell.palette.alternateBase
+                        border.color: card.shell.edge
+                    }
+                    contentItem: Label {
+                        text: chipTip.text
+                        textFormat: Text.PlainText
+                        color: card.shell.ink
+                        font.pixelSize: 12
+                    }
+                }
                 Rectangle {
                     anchors.fill: parent
                     radius: 10
@@ -291,7 +326,7 @@ Rectangle {
                     anchors.fill: parent
                     ShapePath {
                         strokeWidth: 1
-                        strokeColor: chipArea.containsMouse ? "#55555c" : "#3a3a40"
+                        strokeColor: chipArea.containsMouse ? card.hairlineHover : card.hairline
                         fillColor: "transparent"
                         strokeStyle: ShapePath.DashLine
                         dashPattern: [3, 2]
@@ -307,9 +342,10 @@ Rectangle {
                     anchors.leftMargin: 8
                     anchors.rightMargin: 6
                     spacing: 6
-                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: chip.linked ? (card.task.goalColor || "#777780") : "#62626b" }
+                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: chip.linked ? (card.task.goalColor || card.shell.faint) : card.shell.faint }
                     Label {
                         id: chipLabel
+                        visible: !chip.dotOnly
                         Layout.fillWidth: true
                         text: chip.linked ? card.task.goalTitle : qsTr("Add goal")
                         textFormat: Text.PlainText
@@ -324,26 +360,36 @@ Rectangle {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
-                    Accessible.name: qsTr("Assign goal")
+                    Accessible.name: chip.linked
+                        ? qsTr("Goal: %1. Assign goal").arg(card.task.goalTitle || "")
+                        : qsTr("Add goal")
                     onClicked: { goalMenu.y = chip.height + 4; goalMenu.open() }
                 }
                 Popup {
                     id: goalMenu
-                    padding: 6
+                    padding: 4
                     width: 224
                     margins: 8
                     height: Math.min(goalList.contentHeight + 2 * padding, card.shell.height - 2 * margins)
                     background: Rectangle {
-                        color: card.shell.dark ? "#1c1c20" : "#ffffff"
-                        border.color: card.shell.edge
-                        radius: 6
+                        color: card.shell.palette.alternateBase
+                        border.color: card.shell.dark ? "#26ffffff" : "#22000000"
+                        radius: 8
+                    }
+                    enter: Transition {
+                        enabled: !card.shell.reduceMotion
+                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+                    }
+                    exit: Transition {
+                        enabled: !card.shell.reduceMotion
+                        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
                     }
                     contentItem: ListView {
                         id: goalList
                         clip: true
                         spacing: 2
                         ScrollBar.vertical: ScrollBar {}
-                        model: [{id: 0, title: qsTr("No goal"), color: "#62626b"}].concat(planner.goals.filter(goal => !goal.archived))
+                        model: [{id: 0, title: qsTr("No goal"), color: card.shell.faint}].concat(planner.goals.filter(goal => !goal.archived))
                         delegate: ItemDelegate {
                             id: goalRow
                             required property var modelData
@@ -373,7 +419,7 @@ Rectangle {
                 Layout.preferredWidth: 13
                 Layout.preferredHeight: 13
                 name: "repeat"
-                ink: "#4a4a50"
+                ink: card.shell.faint
             }
 
             Item { Layout.fillWidth: true }

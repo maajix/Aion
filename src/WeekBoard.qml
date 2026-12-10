@@ -23,7 +23,7 @@ ListView {
         minimumSize: 0.08
         height: 8
         padding: 1
-        contentItem: Rectangle { color: "#27272d"; radius: 3 }
+        contentItem: Rectangle { color: board.shell.dark ? "#27272d" : "#cfc9c1"; radius: 3 }
     }
     clip: true
 

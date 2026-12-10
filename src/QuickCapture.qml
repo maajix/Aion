@@ -113,7 +113,7 @@ Item {
             Layout.fillWidth: true
             Layout.minimumWidth: 40
             bordered: false
-            placeholderTextColor: "#535359"
+            placeholderTextColor: capture.dark ? "#535359" : "#8d877f"
             font.pixelSize: 13
             placeholderText: capture.hint
             Accessible.name: placeholderText
