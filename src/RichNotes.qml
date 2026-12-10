@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
 import aion
 
 ColumnLayout {
@@ -60,12 +59,10 @@ ColumnLayout {
             border.color: Theme.borderSoft
         }
         enter: Transition {
-            enabled: !(Window.window && Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Motion.popover; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         exit: Transition {
-            enabled: !(Window.window && Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
+            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Motion.exit; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         onAboutToShow: { linkField.text = "https://"; linkField.selectAll() }
         onOpened: linkField.forceActiveFocus()

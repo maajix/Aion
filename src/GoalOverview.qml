@@ -77,17 +77,17 @@ ColumnLayout {
         border.color: Qt.alpha(overview.shell.accent, 0.4)
         clip: true
         opacity: 0
-        transform: Translate { id: celebShift; y: 6 }
+        transform: Translate { id: celebShift; y: Motion.riseOffset }
         property bool sparkling: false
         onVisibleChanged: if (visible) {
-            sparkling = !overview.shell.reduceMotion
+            sparkling = !Motion.reduceMotion
             sparkTimer.restart()
-            if (overview.shell.reduceMotion) { opacity = 1; celebShift.y = 0 } else enter.restart()
-        } else { opacity = 0; celebShift.y = 6 }
+            enter.restart()
+        } else { opacity = 0; celebShift.y = Motion.riseOffset }
         ParallelAnimation {
             id: enter
-            NumberAnimation { target: celebration; property: "opacity"; to: 1; duration: 260; easing.type: Easing.OutQuad }
-            NumberAnimation { target: celebShift; property: "y"; to: 0; duration: 260; easing.type: Easing.OutQuad }
+            NumberAnimation { target: celebration; property: "opacity"; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+            NumberAnimation { target: celebShift; property: "y"; to: 0; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         Timer { id: sparkTimer; interval: 1800; onTriggered: celebration.sparkling = false }
         Rectangle {
@@ -127,11 +127,11 @@ ColumnLayout {
                             scale: 0.5
                             ParallelAnimation {
                                 running: true
-                                NumberAnimation { target: bar; property: "y"; from: -19.5; to: -50.5; duration: 1200; easing.type: Easing.OutCubic }
-                                NumberAnimation { target: bar; property: "scale"; from: 0.5; to: 0.4; duration: 1200 }
+                                NumberAnimation { target: bar; property: "y"; from: -19.5; to: -50.5; duration: Motion.sparkleRise; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: bar; property: "scale"; from: 0.5; to: 0.4; duration: Motion.sparkleRise }
                                 SequentialAnimation {
-                                    NumberAnimation { target: bar; property: "opacity"; from: 0; to: 0.9; duration: 240 }
-                                    NumberAnimation { target: bar; property: "opacity"; to: 0; duration: 960 }
+                                    NumberAnimation { target: bar; property: "opacity"; from: 0; to: 0.9; duration: Motion.sparkleIn }
+                                    NumberAnimation { target: bar; property: "opacity"; to: 0; duration: Motion.sparkleOut }
                                 }
                             }
                         }

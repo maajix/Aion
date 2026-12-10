@@ -761,8 +761,8 @@ PlannerDialog {
                                         : parent.hovered ? Qt.alpha(parent.palette.windowText, 0.05) : "transparent"
                                     border.width: 1
                                     border.color: parent.selected ? Qt.alpha(parent.palette.highlight, 0.7) : parent.palette.mid
-                                    Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                                    Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                                    Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
+                                    Behavior on border.color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
                                 }
                                 onClicked: {
                                     const copy = editor.weekDays.slice()
@@ -1099,8 +1099,8 @@ PlannerDialog {
                             : scopeOption.hovered ? Qt.alpha(deleteDialog.palette.windowText, 0.04) : "transparent"
                         border.width: 1
                         border.color: scopeOption.checked ? Qt.alpha(deleteDialog.palette.highlight, 0.65) : deleteDialog.palette.mid
-                        Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
-                        Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
+                        Behavior on border.color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
                     }
                     indicator: Rectangle {
                         x: 12
@@ -1110,14 +1110,14 @@ PlannerDialog {
                         color: "transparent"
                         border.width: 2
                         border.color: scopeOption.checked ? deleteDialog.palette.highlight : deleteDialog.palette.mid
-                        Behavior on border.color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                        Behavior on border.color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
                         Rectangle {
                             anchors.centerIn: parent
                             width: 8; height: 8
                             radius: 4
                             color: deleteDialog.palette.highlight
                             opacity: scopeOption.checked ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: 120; easing.type: Easing.OutCubic } }
+                            Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
                         }
                     }
                     contentItem: Text {

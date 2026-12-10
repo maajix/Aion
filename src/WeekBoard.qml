@@ -18,7 +18,7 @@ ListView {
     orientation: ListView.Horizontal
     spacing: 12
     boundsBehavior: Flickable.StopAtBounds
-    flickDeceleration: shell.reduceMotion ? 7500 : 1500
+    flickDeceleration: Motion.reduceMotion ? 7500 : 1500
     ScrollBar.horizontal: ScrollBar {
         policy: ScrollBar.AlwaysOn
         minimumSize: 0.08
