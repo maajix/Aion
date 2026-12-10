@@ -741,8 +741,8 @@ PlannerDialog {
                     RowLayout {
                         visible: unit.currentIndex === 1
                         Layout.fillWidth: true
+                        Layout.leftMargin: repeatDialog.labelW + 12
                         spacing: 5
-                        Item { Layout.preferredWidth: repeatDialog.labelW }
                         Repeater {
                             model: editor.dayNames
                             delegate: PlannerButton {
@@ -962,7 +962,7 @@ PlannerDialog {
                 }
             }
         }
-        onOpened: reattributeOk.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: reattributeOk.forceActiveFocus()
         onAccepted: { goal.currentIndex = editor.pendingGoal; editor.queueSave() }
     }
 
@@ -1047,7 +1047,7 @@ PlannerDialog {
                 color: pastDelete.palette.window.hslLightness < 0.5 ? "#e68e83" : "#963d34"
             }
         }
-        onOpened: cancelPastDelete.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: cancelPastDelete.forceActiveFocus()
     }
 
     PlannerDialog {
@@ -1061,6 +1061,13 @@ PlannerDialog {
 
         contentItem: ColumnLayout {
             spacing: 8
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Time logged to deleted occurrences is removed too.")
+                font.pixelSize: 12
+                wrapMode: Text.WordWrap
+                color: deleteDialog.palette.midlight
+            }
             ButtonGroup { id: deleteScopeGroup }
             Repeater {
                 model: [qsTr("This occurrence"), qsTr("This and future occurrences"), qsTr("All occurrences")]
@@ -1142,6 +1149,6 @@ PlannerDialog {
                 }
             }
         }
-        onOpened: deleteConfirm.forceActiveFocus(Qt.TabFocusReason)
+        onOpened: deleteConfirm.forceActiveFocus()
     }
 }

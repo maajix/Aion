@@ -19,7 +19,7 @@ CheckBox {
         implicitWidth: 18
         implicitHeight: 18
         radius: 4
-        color: control.checked ? control.palette.highlight : "transparent"
+        color: control.checked ? control.palette.highlight : control.palette.button
         border.width: 1
         border.color: control.checked ? control.palette.highlight : control.palette.mid
         Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
@@ -50,6 +50,8 @@ CheckBox {
     contentItem: Label {
         text: control.text
         font: control.font
+        leftPadding: control.indicator && !control.mirrored ? control.indicator.width + control.spacing : 0
+        rightPadding: control.indicator && control.mirrored ? control.indicator.width + control.spacing : 0
         color: control.enabled ? control.palette.windowText : control.palette.midlight
         verticalAlignment: Text.AlignVCenter
     }

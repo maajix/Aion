@@ -73,7 +73,7 @@ Button {
             radius: parent.radius + 3
             color: "transparent"
             border.width: 2
-            border.color: Qt.alpha(control.palette.highlight, 0.65)
+            border.color: control.danger ? Qt.alpha(control.dangerInk, 0.75) : Qt.alpha(control.palette.highlight, 0.65)
         }
         color: control.primary ? control.palette.highlight
             : control.danger ? Qt.alpha(control.dangerInk, control.down ? 0.24 : control.hovered ? 0.18 : 0.10)
