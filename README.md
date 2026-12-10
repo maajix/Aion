@@ -118,7 +118,7 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Updates
 
-Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases. A stable version supersedes previews with the same version number, such as `v0.1.3-experimental.2` → `v0.1.3`. The check sends no planner data.
+Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases: `vX.Y.Z-rcN` release candidates and the older `vX.Y.Z-experimental.N` builds, which are always ordered experimental < rc < final within one version. A stable version supersedes previews with the same version number, such as `v0.1.6-rc2` → `v0.1.6`. The check sends no planner data.
 
 Choose **Skip this version** in Settings to hide the update notice until a newer release appears. Releases whose title contains "security" cannot be skipped and show a **Security update** notice.
 
@@ -128,9 +128,9 @@ On Arch or Omarchy, choose **Install update**, authorize the installation in the
 
 To enable direct installation for an Arch release, attach the package and its detached signature with matching names, for example `aion-x86_64.pkg.tar.zst` and `aion-x86_64.pkg.tar.zst.sig`. Pacman verifies the signature against the system keyring.
 
-Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.3-experimental.1` from `experimental`. Run `bin/release X.Y.Z` or `bin/release X.Y.Z-experimental.N` to set `VERSION` and the PKGBUILD version together (prereleases become `rcN` so pacman can upgrade them) and create the tag.
+Maintainers publish stable tags such as `v0.1.2` from `main` and GitHub prereleases such as `v0.1.6-rc1` (older previews used `v0.1.3-experimental.1`) from `experimental`. Run `bin/release X.Y.Z`, `bin/release X.Y.Z-rcN`, or `bin/release X.Y.Z-experimental.N` to set `VERSION` and the PKGBUILD version together (prereleases become `X.Y.ZrcN` so pacman can upgrade them) and create the tag.
 
-Fetch the current branches and tags before releasing. Use a stable version at least as high as the latest experimental version’s base so preview users receive the stable update. After publishing, merge `main` into `experimental` and use a higher base version for the next preview. Publish stable tags as regular GitHub Releases so both channels can detect them.
+Fetch the current branches and tags before releasing. Use a stable version at least as high as the latest preview’s base — rc or experimental — so preview users receive the stable update. After publishing, merge `main` into `experimental` and use a higher base version for the next preview. Publish stable tags as regular GitHub Releases so both channels can detect them.
 
 New features generally go through `experimental` first. Bundle docs, internal cleanup, and small polish changes into the next release. Give a security fix a release title containing "security".
 

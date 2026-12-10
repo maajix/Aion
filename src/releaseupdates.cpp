@@ -10,12 +10,26 @@
 #include <QSysInfo>
 #include <QTimer>
 #include <QVersionNumber>
-#include <limits>
 #include <optional>
 #include <utility>
 
 namespace {
-using Version = std::pair<QVersionNumber, int>;
+struct Version
+{
+    // Ordering inside one base: Final > ReleaseCandidate > Experimental, numerically per stage.
+    enum Stage { Experimental = 0, ReleaseCandidate = 1, Final = 2 };
+    QVersionNumber base;
+    Stage stage;
+    int sequence;
+    friend bool operator<(const Version &lhs, const Version &rhs)
+    {
+        if (const int order = QVersionNumber::compare(lhs.base, rhs.base); order != 0)
+            return order < 0;
+        if (lhs.stage != rhs.stage)
+            return lhs.stage < rhs.stage;
+        return lhs.sequence < rhs.sequence;
+    }
+};
 const QString releaseBase = "https://github.com/maajix/Aion/releases/";
 
 bool requiresTrustedRemotePackages()
@@ -34,13 +48,19 @@ bool requiresTrustedRemotePackages()
 std::optional<Version> parseVersion(const QString &tag)
 {
     static const QRegularExpression pattern(
-        R"(^v?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})(?:-experimental\.([1-9][0-9]{0,8}))?\z)");
+        R"(^v?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})(?:-(?:experimental\.([1-9][0-9]{0,8})|rc([1-9][0-9]{0,8})))?\z)");
     const auto match = pattern.match(tag);
     if (!match.hasMatch())
         return std::nullopt;
-    const int sequence = match.captured(2).isEmpty()
-        ? std::numeric_limits<int>::max() : match.captured(2).toInt();
-    return Version{QVersionNumber::fromString(match.captured(1)), sequence};
+    Version version{QVersionNumber::fromString(match.captured(1)), Version::Final, 0};
+    if (!match.captured(2).isEmpty()) {
+        version.stage = Version::Experimental;
+        version.sequence = match.captured(2).toInt();
+    } else if (!match.captured(3).isEmpty()) {
+        version.stage = Version::ReleaseCandidate;
+        version.sequence = match.captured(3).toInt();
+    }
+    return version;
 }
 }
 
@@ -87,7 +107,7 @@ QString ReleaseUpdates::selectUpdate(const QJsonArray &releases, const QString &
         if (!candidate.startsWith('v') || !version || !(*latest < *version)
                 || release.value("draft") != QJsonValue(false))
             continue;
-        const bool prerelease = version->second != std::numeric_limits<int>::max();
+        const bool prerelease = version->stage != Version::Final;
         if (release.value("prerelease") != QJsonValue(prerelease) || (prerelease && !experimental))
             continue;
         latest = version;

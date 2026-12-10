@@ -83,6 +83,7 @@ private slots:
     void staleTimer();
     void preferences();
     void updateChannels();
+    void releaseCandidateUpdates();
     void signedReleaseAssets();
     void updateChannelSetting();
     void restartAfterUpdate();
@@ -154,6 +155,62 @@ void Regressions::updateChannels()
     QVERIFY(ReleaseUpdates::isSecurityRelease(titled, "v0.1.11"));
     QVERIFY(!ReleaseUpdates::isSecurityRelease(titled, "v0.1.10"));
     QVERIFY(!ReleaseUpdates::isSecurityRelease(titled, "v9.9.9"));
+}
+
+void Regressions::releaseCandidateUpdates()
+{
+    const auto release = [](const QString &tag, bool preview = false, bool draft = false) {
+        return QJsonObject{{"tag_name", tag}, {"prerelease", preview}, {"draft", draft}};
+    };
+
+    // Ordering inside one base: final > -rcN > -experimental.M, numerically per kind.
+    QCOMPARE(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1", true)}, "0.1.5-experimental.2", true),
+        QString("v0.1.5-rc1"));  // rc1 > experimental.2
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-experimental.9", true)}, "0.1.5-rc1", true).isEmpty());
+    QCOMPARE(ReleaseUpdates::selectUpdate({release("v0.1.5")}, "0.1.5-rc1", false), QString("v0.1.5"));
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1", true)}, "0.1.5-rc1", true).isEmpty());  // equal is not newer
+    QCOMPARE(ReleaseUpdates::selectUpdate({release("v0.1.5-rc2", true)}, "0.1.5-rc1", true), QString("v0.1.5-rc2"));
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1", true)}, "0.1.5-rc2", true).isEmpty());  // rc1 < rc2
+    QCOMPARE(ReleaseUpdates::selectUpdate(
+        {release("v0.1.5-experimental.999999999", true), release("v0.1.5-rc1", true)}, "0.1.4", true),
+        QString("v0.1.5-rc1"));  // every rc outranks every experimental of the same base
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-experimental.999999999", true)}, "0.1.5-rc1", true).isEmpty());
+    QCOMPARE(ReleaseUpdates::selectUpdate({release("v0.1.6-rc1", true)}, "0.1.5", true), QString("v0.1.6-rc1"));
+
+    // rc is a prerelease: the GitHub flag must agree, and prereleases only surface on the
+    // experimental channel; drafts never do.
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1")}, "0.1.4", false).isEmpty());  // hidden on stable channel
+    QCOMPARE(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1", true)}, "0.1.4", true), QString("v0.1.5-rc1"));
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1")}, "0.1.4", true).isEmpty());  // flag mismatch: rc marked final
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5", true)}, "0.1.4", true).isEmpty());  // flag mismatch: final marked rc
+    QVERIFY(ReleaseUpdates::selectUpdate({release("v0.1.5-rc1", true, true)}, "0.1.4", true).isEmpty());
+
+    // Malformed forms stay rejected as candidates…
+    const QStringList malformed{"v0.1.5-RC1", "v0.1.5-rc0", "v0.1.5-rc1.2", "v0.1.5-rc", "v0.1.5-rc01",
+        "v0.1.5-experimental.rc1", "v0.1.5-rc1-experimental.2"};
+    for (const auto &tag : malformed)
+        QVERIFY2(ReleaseUpdates::selectUpdate({release(tag, true)}, "0.1.4", true).isEmpty(), qPrintable(tag));
+    // …and as installed versions: nothing can be compared against them.
+    for (const auto &installed : QStringList{"0.1.5-rc", "0.1.5-RC1", "0.1.5-rc0"})
+        QVERIFY2(ReleaseUpdates::selectUpdate({release("v0.1.6")}, installed, false).isEmpty(), qPrintable(installed));
+
+    // Security detection and signed packages work for rc tags the same way as for finals.
+    const QJsonArray titled{
+        QJsonObject{{"tag_name", "v0.1.6-rc2"}, {"name", "Aion 0.1.6 RC 2 security fix"}},
+        QJsonObject{{"tag_name", "v0.1.6-rc1"}, {"name", "Aion 0.1.6 RC 1"}}};
+    QVERIFY(ReleaseUpdates::isSecurityRelease(titled, "v0.1.6-rc2"));
+    QVERIFY(!ReleaseUpdates::isSecurityRelease(titled, "v0.1.6-rc1"));
+
+    const QString package = "aion-x86_64.pkg.tar.zst";
+    const auto asset = [](const QString &name) {
+        return QJsonObject{{"name", name}, {"state", "uploaded"}, {"size", 100}};
+    };
+    const QString rcTag = "v0.1.6-rc1";
+    const QJsonArray rcRelease{QJsonObject{{"tag_name", rcTag}, {"prerelease", true},
+        {"assets", QJsonArray{asset(package), asset(package + ".sig")}}}};
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(rcRelease, rcTag, "x86_64"),
+        QUrl("https://github.com/maajix/Aion/releases/download/" + rcTag + "/" + package));
+    QVERIFY(ReleaseUpdates::signedPackageUrl(rcRelease, "v0.1.6-rc0", "x86_64").isEmpty());  // malformed tag never resolves
 }
 
 void Regressions::updateChannelSetting()
