@@ -91,6 +91,44 @@ it is a list of the ways this interface specifically fails.
 - `tests/` must pass. `desktopFlows` has a hover-timing flake under load — reproduce it on a clean
   `main` build in the same session before attributing it to your diff.
 
+## Agreed with the design side, still to build
+
+Recorded so the next pass starts from decisions already made rather than reopening them.
+
+- **One theme singleton.** `Theme.qml` with `pragma Singleton`, registered as a QML module, owning
+  about fifteen named roles: `bg`, `surface`, `surfaceRaised`, `surfaceSunken`, `border`,
+  `borderStrong`, `textPrimary`, `textSecondary`, `textTertiary`, `accent`, `accentSoft`, `onAccent`,
+  `danger`, `dangerSoft`, `chartIdle`. Each resolves dark and light inside the singleton. Screens may
+  derive inline (`Qt.alpha(Theme.border, 0.5)`), but a new named colour means adding a role, not a
+  local property. `window.ink/muted/edge/panel/accent/faint` stay as aliases for one release, then go;
+  hairline migrates first because `TaskCard` and `GoalEditor` already disagree on it. Goal colours are
+  data, not tokens.
+- **Danger is split.** Solid danger fill only on the confirm button of an irreversible confirmation
+  (delete task, delete recurring, delete past time). Every other destructive entry point is
+  danger-coloured text and icon with no fill or border, hover gets `dangerSoft`. Completing a goal is
+  not destructive: normal secondary button, never red.
+- **Goal chip ladder by available width.** Full name, then elided at a word boundary with at least
+  eight characters visible (`Publish…`, never `Publis…`), then the colour dot alone. No second line.
+  The tooltip appears on keyboard focus as well as hover, and the card's `Accessible.description`
+  carries the full goal name at every width.
+- **Motion values in one place.** Ease-out bezier `[0.23, 1, 0.32, 1]`; durations fast 140 (press,
+  hover), enter 180, exit 100, popover 150; dialog enter is opacity plus scale 0.96 to 1, exit is
+  opacity only; popovers scale from their trigger origin. Everything binds to `preferences.reduceMotion`
+  (exposed as `window.reduceMotion`, already honoured by `PlannerButton`): reduced motion keeps 100ms
+  opacity fades and drops scale and movement instead of removing feedback.
+- **One popup component** (`PlannerPopup`): `surfaceRaised`, 1px border, radius 8, 4px inner padding,
+  shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
+  inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
+  popups consume it.
+- **One dialog stacking rule.** Side panels move below the primary content when the dialog's content
+  width drops under 720px, from a single shared constant (`Theme.breakpoints.dialogStack`) measured on
+  dialog width, not window width; the main window keeps its own 768 and 1024 page breakpoints. Stacked,
+  the panel is full width in the same card style.
+- **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
+  last. Selection is a 2px ring offset 2px, never a size change.
+- Order of work: theme singleton and alias migration, motion tokens, `PlannerPopup`, then the danger
+  split and chip ladder — one concern per pull request.
+
 ## Working rules
 
 - One concern per pull request. Commit subjects start with an uppercase prefix (`FIX:`, `UPT:`,
