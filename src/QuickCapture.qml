@@ -40,6 +40,10 @@ Item {
 
     property bool dismissed: false
     property int highlighted: 0
+    // True while the arrow keys own the suggestion highlight. A pointer that merely rests
+    // in the list — including one a scroll slides new rows under — must not paint a second
+    // highlight or steal it back; real pointer motion (positionChanged) hands control back.
+    property bool keyboardDriven: false
     property bool choosingGoal: false
     readonly property var tokenQuery: Token.query(input.text)
     readonly property var suggestions: tokenQuery === null || dismissed ? [] : Token.suggestions(store.goals, tokenQuery)
@@ -133,6 +137,7 @@ Item {
                 if (capture.tokenQuery === null) capture.choosingGoal = false
                 capture.dismissed = false
                 capture.highlighted = 0
+                capture.keyboardDriven = false
             }
             onAccepted: {
                 if (capture.suggestions.length) capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)])
@@ -146,8 +151,8 @@ Item {
                     return
                 }
                 if (!capture.suggestions.length) return
-                if (event.key === Qt.Key_Down) { capture.highlighted = Math.min(capture.suggestions.length - 1, capture.highlighted + 1); event.accepted = true }
-                else if (event.key === Qt.Key_Up) { capture.highlighted = Math.max(0, capture.highlighted - 1); event.accepted = true }
+                if (event.key === Qt.Key_Down) { capture.keyboardDriven = true; capture.highlighted = Math.min(capture.suggestions.length - 1, capture.highlighted + 1); event.accepted = true }
+                else if (event.key === Qt.Key_Up) { capture.keyboardDriven = true; capture.highlighted = Math.max(0, capture.highlighted - 1); event.accepted = true }
                 else if (event.key === Qt.Key_Tab) { capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)]); event.accepted = true }
             }
         }
@@ -238,8 +243,23 @@ Item {
                     dotColor: String(modelData.color || "#606067")
                     reserveCheckSlot: false
                     active: capture.highlighted === index
-                    // Hover drives the same highlight the arrow keys move.
-                    onHoveredChanged: if (hovered) capture.highlighted = index
+                    // One paint source. Hover only *moves* the shared highlight; the fill follows
+                    // `active` alone — otherwise a row under a resting pointer keeps its hover fill
+                    // while the arrow keys light another row, and two rows look selected at once.
+                    // The button-less overlay also catches real pointer motion, which hands control
+                    // back from the keyboard even when a scroll slid this row under a still cursor.
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        hoverEnabled: true
+                        onEntered: if (!capture.keyboardDriven) capture.highlighted = index
+                        onPositionChanged: {
+                            // Real pointer motion (never a scroll under a resting cursor)
+                            // resumes pointer control and lights this row at once.
+                            capture.keyboardDriven = false
+                            capture.highlighted = index
+                        }
+                    }
                     Accessible.role: Accessible.ListItem
                     onClicked: capture.pick(modelData)
                 }

@@ -14,6 +14,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -112,6 +113,7 @@ private slots:
     void navBadgeRoundCentredAndSpaced();
     void inboxTriage();
     void inboxCaptureFlow();
+    void captureSuggestionSingleHighlight();
     void startPagePreference();
 };
 
@@ -1327,6 +1329,70 @@ void Regressions::inboxCaptureFlow()
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(undoButton));
     QTRY_VERIFY(findRow(planner.tasks(), "title", "Buy milk").isEmpty());
     QCOMPARE(window->property("inboxCount").toInt(), 1);
+}
+
+void Regressions::captureSuggestionSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Alpha", "", "#a855f7", ""));
+    QVERIFY(planner.saveGoal(0, "Beta", "", "#3b82f6", ""));
+    QVERIFY(planner.saveGoal(0, "Gamma", "", "#22c55e", ""));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    // The "#" token opens the goal picker with every active goal.
+    field->setProperty("text", QStringLiteral("#"));
+    auto collectRows = [&]() {
+        QVector<QQuickItem *> rows;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+            if (QString(it->metaObject()->className()).contains(QStringLiteral("PlannerMenuItem"))
+                && it->isVisible())
+                rows.append(it);
+            for (auto *c : it->childItems())
+                walk(c);
+        };
+        walk(window->contentItem());
+        std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+        return rows;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() == 3, 2000);
+    auto rows = collectRows();
+    QCOMPARE(rows.size(), 3);
+
+    // Hover moves the highlight (pointer control).
+    QTest::mouseMove(window, centerOf(rows.at(1)));
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 1);
+
+    // Arrow keys take over. Exactly one row may still paint as highlighted afterwards:
+    // the hovered row must not keep its fill next to the keyboard row (owner report of
+    // two selected projects at once).
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 2);
+    int painted = 0;
+    for (auto *row : collectRows())
+        if (row->property("highlighted").toBool())
+            ++painted;
+    QCOMPARE(painted, 1);
+
+    // Real pointer motion hands control back to hover (a single teleport only enters).
+    const QPoint top = centerOf(rows.at(0));
+    QTest::mouseMove(window, top);
+    QTest::mouseMove(window, top + QPoint(2, 0));
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 0);
 }
 
 void Regressions::startPagePreference()
