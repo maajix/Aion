@@ -640,6 +640,7 @@ void BackupTests::germanTranslationsCoverEveryNewString()
         "Could not back up before updating the database: %1",
         "Restore failed: %1",
         "Restore %1",
+        "Could not open the backup folder.",
     };
     for (const auto &source : sources) {
         const auto translation = words.value(source).toString();

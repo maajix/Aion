@@ -1,5 +1,7 @@
 #include "planner.h"
 
+#include "folderopener.h"
+
 #include <QColor>
 #include <QDir>
 #include <QFile>
@@ -1603,6 +1605,11 @@ QString Planner::backupDirectory() const
                                           | QFileDevice::ExeOwner);
     }
     return dirPath;
+}
+
+bool Planner::openBackupFolder()
+{
+    return FolderOpener().open(backupDirectory()) == FolderOpener::Status::Opened;
 }
 
 QVariantMap Planner::takeRestoreNotice()

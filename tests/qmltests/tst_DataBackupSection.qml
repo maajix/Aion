@@ -15,7 +15,8 @@ TestCase {
     property var stub: StubPlanner {}
     property var shell: ({
         dark: true, ink: "#f4f4f5", muted: "#9b9ba3", edge: "#12ffffff",
-        panel: "#151517", accent: "#b99aff", faint: "#6a6a72", reduceMotion: true
+        panel: "#151517", accent: "#b99aff", faint: "#6a6a72", danger: "#ffab91",
+        reduceMotion: true
     })
 
     Window {
@@ -35,6 +36,17 @@ TestCase {
     function init() {
         testCase.stub.items = []
         testCase.stub.restoredIds = []
+        testCase.stub.openFolderResult = true
+        // Earlier tests leave dialogs open, and their modal overlay would eat
+        // a click in later ones. Closing fades out (exit transition), so wait
+        // for the popup to actually go away before continuing.
+        const dialogs = [findChild(section, "backupManageDialog"), findChild(section, "backupRestoreConfirm")]
+        for (const dialog of dialogs) {
+            if (dialog && dialog.visible) {
+                dialog.close()
+                tryCompare(dialog, "visible", false, 2000)
+            }
+        }
         section.refresh()
     }
 
@@ -116,5 +128,37 @@ TestCase {
         compare(section.kindLabel("manual"), "Manual")
         compare(section.kindLabel("pre-migration"), "Before update")
         compare(section.kindLabel("pre-restore"), "Before restore")
+    }
+
+    // Issue #6 follow-up: clicking "Open folder" must never be a silent
+    // no-op. When the planner cannot open anything (no file:// handler,
+    // xdg-open missing, folder gone), the existing banner explains it.
+    function test_open_folder_failure_shows_clear_message() {
+        testCase.stub.openFolderResult = false
+        section.openFolder()
+        verify(section.visibleErrorText)
+        verify(section.errorText.includes("Could not open"))
+    }
+
+    // A successful open stays quiet and clears an earlier failure.
+    function test_open_folder_success_leaves_no_feedback() {
+        testCase.stub.openFolderResult = false
+        section.openFolder()
+        verify(section.visibleErrorText)
+        testCase.stub.openFolderResult = true
+        section.openFolder()
+        compare(section.errorText, "")
+        verify(!section.visibleErrorText)
+    }
+
+    // The reported bug was the button itself doing nothing, so the wiring
+    // from the real click to the planner is pinned too.
+    function test_open_folder_button_click_reaches_the_planner() {
+        testCase.stub.openFolderResult = false
+        const button = findChild(section, "openFolderButton")
+        verify(!!button)
+        verify(button.enabled)
+        mouseClick(button)
+        verify(section.visibleErrorText)
     }
 }
