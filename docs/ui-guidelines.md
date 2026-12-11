@@ -59,10 +59,21 @@ it is a list of the ways this interface specifically fails.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
-- **A count pill on a nav label reserves its own width in that label's padding.** The Inbox badge is
-  anchored inside the tab button; without `rightPadding: 6 + badge.implicitWidth` when it shows, the
-  label runs under the number as the count changes. Keep the number out of the visual label and in
-  the accessible name (`"Inbox, %1 waiting"`), so screen readers get one clean phrase.
+- **A count pill on a nav label reserves its own width in that button's padding — measured from the
+  edge you actually anchor to.** The Inbox badge is anchored inside the tab button; without reserved
+  `rightPadding` while it shows, the label runs under the number as the count changes. Keep the number
+  out of the visual label and in the accessible name (`"Inbox, %1 waiting"`), so screen readers get
+  one clean phrase. The trap: a control that assigns its own custom `contentItem` keeps declared
+  children as children of **the control**, not the content item — so with `rightPadding: 6 + w` and
+  `anchors.rightMargin: 5` the pill ended up 1px from the label, not 6. Reserve
+  `inset + gap + width` against the anchored edge (`12 + w`, margin 6).
+- **A badge that must read as a circle gets equal width and height, and its number is centred
+  optically, not by the line box.** The Inbox pill was `max(17, text+9)` wide against height 16 — an
+  ellipse — and `anchors.centerIn` left the digit ~1px high because digits have no descender. Use
+  `implicitWidth: max(implicitHeight, text + sidePadding)` (longer counts grow into a capsule) and
+  `anchors.verticalCenterOffset: 1`. Verify at pixel level (`pill bbox` vs `digit ink bbox`), not by
+  eye — the offset is invisible until measured. `navBadgeRoundCentredAndSpaced` locks roundness,
+  margins and label gap; the optical nudge itself is a screenshot judgement.
 - **A block at the top of a page rides the page's rhythm — its side insets and its vertical spacing —
   not the nav edge.** The Inbox capture field was pinned outside the scroll area: flush against the
   navigation bar (0px above, while every other page opens its first content 45px below the header)
