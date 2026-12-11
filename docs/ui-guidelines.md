@@ -106,6 +106,12 @@ it is a list of the ways this interface specifically fails.
   no environment luck), then move the pointer; that is how `captureSuggestionSingleHighlight` stays
   red without the fix. CI additionally runs the whole regression suite with
   `QT_QUICK_CONTROLS_HOVER_ENABLED=1` so desktop hover cannot hide a regression.
+- **A Controls `TextField` does not expose the `TextInput` metrics.** Reading `contentX` or
+  `availableHeight` off a `TextField` yields `undefined` — no load error, no warning — and every
+  position computed from it collapses to `(0, 0)`. The capture field's date-word marks all piled up
+  in the field's top-left corner until rewritten as `leftPadding + preMark.width` and
+  `topPadding + (height - topPadding - bottomPadding - markHeight) / 2`; when the text does scroll,
+  hide the overlay (`contentWidth <= innerWidth`) instead of misplacing it.
 
 ## Reference measurements (Referenzmaße)
 
@@ -264,6 +270,10 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   fix attached as a comment to the issue, not only described in text. The Inbox padding defect lived
   for a whole round of review inside screenshots nobody had looked at on the issue.
 - `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
+- **Assert overlay geometry, not just existence** — a mark or badge that collapsed to `(0, 0)` is
+  “visible” to every property check and only looks wrong in the grab. And when C++ walks QML items,
+  remember `Repeater` delegates hang in the *visual* tree: `findChildren()` misses them, walk
+  `childItems()` recursively instead.
 
 ## Working rules
 
