@@ -16,6 +16,7 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLocale>
 #include <QRegularExpression>
 #include <QSignalSpy>
 #include <QSqlDatabase>
@@ -245,7 +246,16 @@ void BackupTests::backupNowSnapshotsLiveDataIncludingWal()
     QVERIFY(planner.saveTask(0, {{"title", "Snapshot task"}, {"day", planner.today()}}));
     QVERIFY(planner.saveTask(0, {{"title", "Timed task"}, {"day", planner.today()}}));
     const auto timed = planner.tasks().last().toMap().value("id").toInt();
-    QVERIFY(planner.saveTime(0, timed, {}, planner.today(), "10:00", 30));
+    // Issue #23: saveTime refuses entries that end in the future (real app
+    // behaviour), so a hard-coded "10:00 + 30 min" failed whenever the suite
+    // ran before 10:30. Derive the entry from the current instant instead —
+    // started two hours ago, thirty minutes long, so it always ends in the
+    // past no matter where the wall clock stands. Day and clock time come
+    // from the same QDateTime: across a midnight boundary they move together
+    // and the passed day stays consistent with the time it carries.
+    const auto timedStart = QDateTime::currentDateTime().addSecs(-2 * 3600);
+    QVERIFY(planner.saveTime(0, timed, {}, timedStart.date().toString(Qt::ISODate),
+                             QLocale::c().toString(timedStart.time(), "HH:mm"), 30));
     QVERIFY(QFile::exists(path + "-wal")); // the new rows really live in the WAL right now
 
     QSignalSpy finished(&planner, &Planner::backupFinished);
