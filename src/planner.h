@@ -97,6 +97,7 @@ public:
     Q_INVOKABLE QVariantList backups() const;
     Q_INVOKABLE bool restoreBackup(const QString &id);
     Q_INVOKABLE QString backupDirectory() const;
+    Q_INVOKABLE bool openBackupFolder();
     Q_INVOKABLE QVariantMap takeRestoreNotice();
 
 signals:

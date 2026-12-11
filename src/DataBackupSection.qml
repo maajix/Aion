@@ -31,6 +31,7 @@ ColumnLayout {
     }
     function showError(message) { errorText = qsTr("Backup failed: %1").arg(message) }
     function showRestoreError(message) { errorText = qsTr("Restore failed: %1").arg(message) }
+    function showOpenFolderError() { errorText = qsTr("Could not open the backup folder.") }
     function clearError() { errorText = "" }
     function kindLabel(kind) {
         switch (kind) {
@@ -43,6 +44,14 @@ ColumnLayout {
     function sizeLabel(bytes) { return (bytes / 1048576).toFixed(1) }
 
     function showManage() { refresh(); manageDialog.open() }
+    // Opening the folder must never be a silent no-op (issue #6): the C++
+    // side checks the desktop-services result and falls back to xdg-open,
+    // and when even that fails the banner says so.
+    function openFolder() {
+        clearError()
+        if (!planner.openBackupFolder())
+            showOpenFolderError()
+    }
     function requestRestore(id) { confirmId = id; confirmDialog.open() }
     function cancelRestore() { confirmDialog.close(); confirmId = "" }
     function confirmNow() {
@@ -109,9 +118,10 @@ ColumnLayout {
             onClicked: section.showManage()
         }
         PlannerButton {
+            objectName: "openFolderButton"
             text: qsTr("Open folder")
             enabled: !!section.planner
-            onClicked: Qt.openUrlExternally(QUrl.fromLocalFile(section.planner.backupDirectory()))
+            onClicked: section.openFolder()
         }
     }
 
@@ -119,7 +129,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: section.visibleErrorText
         text: section.errorText
-        color: "#ffab91"
+        color: section.shell.danger
         wrapMode: Text.WordWrap
         font.pixelSize: 13
     }

@@ -404,6 +404,7 @@
  "Backing up…": "Sicherung läuft…",
  "Manage backups…": "Sicherungen verwalten…",
  "Open folder": "Ordner öffnen",
+ "Could not open the backup folder.": "Der Sicherungsordner konnte nicht geöffnet werden.",
  "Backup failed: %1": "Sicherung fehlgeschlagen: %1",
  "Restore failed: %1": "Wiederherstellung fehlgeschlagen: %1",
  "Backups": "Sicherungen",

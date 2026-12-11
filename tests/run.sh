@@ -2,7 +2,8 @@
 # Build and run every Aion test suite with one command.
 #
 #   tests/run.sh              # all suites
-#   tests/run.sh dates        # only the C++ date-logic suite (regressions | dates | backup | release | qml)
+#   tests/run.sh dates        # only one suite
+#                             # (regressions | dates | backup | folderopener | release | qml)
 #
 # Requirements: qmake6, a C++17 compiler and Qt Test; qmltestrunner for the QML
 # suite (both ship in qt6-base-dev / qt6-declarative-dev-tools on Debian/Ubuntu
@@ -59,6 +60,10 @@ fi
 
 if [[ "$FILTER" == all || "$FILTER" == backup ]]; then
     run_qtest_suite backup tests/backup.pro aion-backup
+fi
+
+if [[ "$FILTER" == all || "$FILTER" == folderopener ]]; then
+    run_qtest_suite folderopener tests/folderopener.pro aion-folderopener
 fi
 
 if [[ "$FILTER" == all || "$FILTER" == release ]]; then
