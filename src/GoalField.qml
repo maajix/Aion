@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import aion
 
 TextField {
     id: control
@@ -18,6 +19,6 @@ TextField {
         radius: 6
         border.width: control.bordered ? 1 : 0
         border.color: control.activeFocus ? control.palette.highlight : control.palette.mid
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
     }
 }

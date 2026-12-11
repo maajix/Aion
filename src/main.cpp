@@ -90,6 +90,7 @@ int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &res
     DevicePreferences preferences(directory + "/preferences.ini");
     ReleaseUpdates releaseUpdates(app.applicationVersion());
     QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
     engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)}});
     auto *context = engine.rootContext();
     context->setContextProperty("planner", &planner);

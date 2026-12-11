@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import aion
 
 ApplicationWindow {
     id: window
@@ -10,30 +11,35 @@ ApplicationWindow {
     minimumWidth: 560
     minimumHeight: 530
     title: "Aion"
-    readonly property bool dark: preferences.appearance === 0 ||
-        (preferences.appearance === 2 && Qt.styleHints.colorScheme !== Qt.ColorScheme.Light)
-    color: dark ? (page === "focus" ? "#0b0b0d" : "#0e0e10") : "#f5f3ef"
-    readonly property color ink: dark ? "#f4f4f5" : "#1b1715"
-    readonly property color muted: dark ? "#9b9ba3" : "#4b4743"
-    readonly property color edge: dark ? "#12ffffff" : "#1a1d1812"
-    readonly property color panel: dark ? "#151517" : "#ffffff"
-    readonly property color accent: dark ? "#b99aff" : "#6336a0"
-    readonly property color faint: dark ? "#6a6a72" : "#716c68"
-    readonly property color danger: dark ? "#ffab91" : "#963d34"
+    // Theme owns the dark/light decision. devicePreferences exposes no notify
+    // signals, so push the stored appearance into it here.
+    Binding { target: Theme; property: "appearance"; value: preferences.appearance }
+    // Motion owns durations and reduced-motion fallbacks; fed the same way.
+    Binding { target: Motion; property: "reduceMotion"; value: preferences.reduceMotion }
+    readonly property bool dark: Theme.dark
+    color: page === "focus" ? Theme.bgDeep : Theme.bg
+    // Legacy aliases for screens still reading shell.<role>; remove next release.
+    readonly property color ink: Theme.textPrimary
+    readonly property color muted: Theme.textSecondary
+    readonly property color edge: Theme.border
+    readonly property color panel: Theme.surface
+    readonly property color accent: Theme.accent
+    readonly property color faint: Theme.textTertiary
+    readonly property color danger: Theme.danger
     FontLoader { id: inter; source: "qrc:/fonts/InterVariable.ttf" }
     font.family: inter.status === FontLoader.Ready ? inter.name : "sans-serif"
     font.pixelSize: Math.round(14 * preferences.interfaceSize / 100)
-    palette.window: window.color
+    palette.window: Theme.bg
     palette.windowText: ink
     palette.text: ink
     palette.base: panel
-    palette.alternateBase: dark ? "#222228" : "#f3f1ee"
-    palette.button: dark ? "#19191b" : "#edeae7"
+    palette.alternateBase: Theme.surfaceRaised
+    palette.button: Theme.controlFill
     palette.buttonText: ink
     palette.mid: edge
     palette.midlight: muted
     palette.highlight: accent
-    palette.highlightedText: dark ? "#170b2a" : "#fffaff"
+    palette.highlightedText: Theme.accentInk
     property string page: "home"
     property var releaseUpdates: null
     function openUpdate() {
@@ -105,7 +111,8 @@ ApplicationWindow {
     readonly property bool compactNavigation: width < (updateAvailable ? 900 : 768)
     readonly property bool compactSearch: width < (updateAvailable ? 1120 : 1024)
     readonly property bool stackedHome: width < 1024
-    readonly property bool reduceMotion: preferences.reduceMotion
+    // Legacy alias; Motion.reduceMotion is the source of truth. Remove next release.
+    readonly property bool reduceMotion: Motion.reduceMotion
     readonly property bool namedColors: preferences.namedColors
     readonly property bool addFirst: preferences.addFirst
     readonly property int planColumnWidth: preferences.columnWidth >= 160 && preferences.columnWidth <= 360 ? preferences.columnWidth : 210
@@ -368,86 +375,81 @@ ApplicationWindow {
         onTriggered: if (window.page === "plan") weekBoard.reveal(planner.today)
     }
 
-    Popup {
+    PlannerPopup {
         id: goalFilters
-        y: parent ? parent.height + 6 : 0
-        x: parent ? parent.width - width : 0
+        alignRight: true
+        gap: 6
         width: 224
-        padding: 6
-        background: Rectangle {
-            color: window.dark ? "#1c1c20" : "#ffffff"
-            border.color: window.dark ? "#1fffffff" : "#29000000"
-            radius: 8
-        }
-        contentItem: ColumnLayout {
-            spacing: 2
-            component FilterRow: ItemDelegate {
-                id: frow
-                property string iconName: ""
-                property color dot: "transparent"
-                property bool selected: false
-                Layout.fillWidth: true
-                implicitHeight: 32
-                horizontalPadding: 10
-                verticalPadding: 0
-                background: Rectangle { radius: 6; color: frow.selected || frow.hovered ? (window.dark ? "#232329" : "#ebe8e2") : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
-                contentItem: RowLayout {
-                    spacing: 8
-                    Item {
-                        Layout.preferredWidth: 16
-                        Layout.preferredHeight: 16
-                        LineIcon { anchors.centerIn: parent; visible: frow.iconName !== ""; name: frow.iconName; ink: window.muted; width: 14; height: 14 }
-                        Rectangle { anchors.centerIn: parent; visible: frow.iconName === ""; width: 7; height: 7; radius: 4; color: frow.dot }
-                    }
-                    Label { Layout.fillWidth: true; text: frow.text; textFormat: Text.PlainText; elide: Text.ElideRight; font.pixelSize: 13; font.weight: frow.selected && frow.iconName ? Font.Medium : Font.Normal; color: frow.selected || frow.hovered ? window.ink : window.muted }
-                    LineIcon { opacity: frow.selected ? 1 : 0; name: "check"; ink: window.faint; Layout.preferredWidth: 14; Layout.preferredHeight: 14 }
+        returnFocusOnClose: true
+        onOpened: goalFilterList.forceActiveFocus()
+        contentItem: ListView {
+            id: goalFilterList
+            clip: true
+            spacing: 0
+            implicitHeight: contentHeight
+            ScrollBar.vertical: ScrollBar {}
+            model: {
+                const rows = [{ text: qsTr("All goals"), iconName: "filter", ids: [], clear: true,
+                                checked: window.visibleGoals.length === 0 },
+                              { sep: true }]
+                const goals = planner.goals.filter(goal => !goal.archived)
+                if (!window.namedColors) {
+                    for (const goal of goals)
+                        rows.push({ text: goal.title, dot: String(goal.color), ids: [goal.id],
+                                    checked: window.visibleGoals.includes(goal.id) })
+                    return rows
                 }
-            }
-            FilterRow {
-                text: qsTr("All goals")
-                iconName: "filter"
-                selected: window.visibleGoals.length === 0
-                onClicked: window.visibleGoals = []
-            }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; Layout.topMargin: 2; Layout.bottomMargin: 2; color: window.edge }
-            Repeater {
-                model: {
-                    const goals = planner.goals.filter(goal => !goal.archived)
-                    if (!window.namedColors) return goals.map(goal => ({ goal }))
-                    const groups = new Map()
-                    for (const goal of goals) {
-                        const key = String(goal.color).toLowerCase()
-                        if (!groups.has(key)) groups.set(key, [])
-                        groups.get(key).push(goal)
-                    }
-                    const items = []
-                    for (const [key, list] of groups) {
-                        items.push({ header: planner.colorTags[key] || qsTr("Unnamed color"), color: key,
-                                     ids: list.map(goal => goal.id) })
-                        for (const goal of list) items.push({ goal })
-                    }
-                    return items
+                const groups = new Map()
+                for (const goal of goals) {
+                    const key = String(goal.color).toLowerCase()
+                    if (!groups.has(key)) groups.set(key, [])
+                    groups.get(key).push(goal)
                 }
-                delegate: Loader {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    sourceComponent: modelData.header !== undefined ? tagHeader : goalRow
-                    Component {
-                    id: tagHeader
-                    FilterRow {
-                        text: modelData.header
-                        dot: modelData.color
-                        selected: modelData.ids.every(id => window.visibleGoals.includes(id))
-                        onClicked: window.toggleGoalFilter(modelData.ids)
+                for (const [key, list] of groups) {
+                    const ids = list.map(goal => goal.id)
+                    rows.push({ text: planner.colorTags[key] || qsTr("Unnamed color"), dot: key, ids: ids,
+                                checked: ids.every(id => window.visibleGoals.includes(id)) })
+                    for (const goal of list)
+                        rows.push({ text: goal.title, dot: String(goal.color), ids: [goal.id],
+                                    checked: window.visibleGoals.includes(goal.id) })
+                }
+                return rows
+            }
+            Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+            Keys.onSpacePressed: if (currentItem) currentItem.clicked()
+            delegate: Loader {
+                id: filterDelegate
+                required property var modelData
+                width: goalFilterList.width
+                height: item ? item.implicitHeight : 0
+                sourceComponent: modelData.sep ? separatorComp : filterRowComp
+                Component {
+                    id: filterRowComp
+                    PlannerMenuItem {
+                        // Inside a Loader the attached ListView.view is unreliable; size to the delegate.
+                        width: filterDelegate.width
+                        label: filterDelegate.modelData.text
+                        iconName: filterDelegate.modelData.iconName ?? ""
+                        dotColor: filterDelegate.modelData.dot ?? "transparent"
+                        selected: filterDelegate.modelData.checked
+                        onClicked: {
+                            if (filterDelegate.modelData.clear) window.visibleGoals = []
+                            else window.toggleGoalFilter(filterDelegate.modelData.ids)
                         }
                     }
-                    Component {
-                        id: goalRow
-                        FilterRow {
-                            text: modelData.goal.title
-                            dot: modelData.goal.color
-                            selected: window.visibleGoals.includes(modelData.goal.id)
-                            onClicked: window.toggleGoalFilter([modelData.goal.id])
+                }
+                Component {
+                    id: separatorComp
+                    Rectangle {
+                        implicitWidth: goalFilterList.width
+                        implicitHeight: 9
+                        color: "transparent"
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 1
+                            color: Theme.menuDivider
                         }
                     }
                 }
@@ -568,8 +570,8 @@ ApplicationWindow {
     header: Rectangle {
         visible: window.page !== "focus"
         height: !visible ? 0 : window.compactNavigation ? 89 : 56
-        color: window.dark ? "#09090b" : "#f2efea"
-        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: window.dark ? "#1b1b1e" : window.edge }
+        color: Theme.chromeBar
+        Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.dark ? Theme.subtleFill : Theme.border }
 
         RowLayout {
             anchors.left: parent.left
@@ -626,7 +628,7 @@ ApplicationWindow {
                 id: headerSearch
                 Layout.preferredWidth: window.compactSearch ? 34 : Math.min(218, Math.max(128, window.width - 610))
                 Layout.preferredHeight: 34
-                color: window.dark ? "#141416" : window.panel
+                color: Theme.surfaceInset
                 border.color: window.edge
                 radius: 5
                 RowLayout {
@@ -692,42 +694,63 @@ ApplicationWindow {
         }
     }
 
-    Popup {
+    // The app menu has to fit its longest row — icon, label, a 24px gap and the shortcut — so the
+    // shortcut is never crowded by a long or translated label. A Text's implicitWidth is its widest
+    // line, so joining the strings measures the longest one without laying anything out; the fonts
+    // match PlannerMenuItem's (13px label, 10px monospace shortcut).
+    Text {
+        id: appMenuLabelMetrics
+        visible: false
+        font.pixelSize: 13
+        textFormat: Text.PlainText
+        text: (appMenu.entries ?? []).map(entry => entry.label).join("\n")
+    }
+    Text {
+        id: appMenuKeyMetrics
+        visible: false
+        font.family: "monospace"
+        font.pixelSize: 10
+        textFormat: Text.PlainText
+        text: (appMenu.entries ?? []).map(entry => entry.key).join("\n")
+    }
+
+    PlannerPopup {
         id: appMenu
         parent: appMenuButton
-        x: appMenuButton.width - width
-        y: appMenuButton.height + 7
-        width: 236
-        padding: 0
-        background: Rectangle { radius: 10; color: window.palette.alternateBase; border.color: window.dark ? "#1fffffff" : "#29000000" }
+        trigger: appMenuButton
+        alignRight: true
+        gap: 7
+        readonly property var entries: [
+            {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
+                label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
+            {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
+            {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
+            {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
+        ].concat(window.releaseUpdates
+            ? [{icon: "arrow-down-to-line", label: qsTr("Check for updates"), key: "", act: "updates"}] : [])
+        // row paddings 8 + 8, icon slot 16, two 8px layout gaps, popup padding 4 + 4, plus the
+        // rows' minimum 24px label-to-shortcut gap; never narrower than it was on main.
+        width: Math.max(236, 8 + 8 + 16 + 8 + 8 + 24 + 4 + 4
+            + appMenuLabelMetrics.implicitWidth + appMenuKeyMetrics.implicitWidth)
+        returnFocusOnClose: true
+        onOpened: appMenuList.forceActiveFocus()
         contentItem: ColumnLayout {
             spacing: 0
-            Repeater {
-                model: [
-                    {icon: "gear", label: qsTr("Settings"), key: "Ctrl+,", act: "settings"},
-                    {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
-                    {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
-                    {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
-                ].concat(window.releaseUpdates
-                    ? [{icon: "arrow-down-to-line", label: qsTr("Check for updates"), key: "", act: "updates"}] : [])
-                delegate: ItemDelegate {
-                    id: row
+            ListView {
+                id: appMenuList
+                clip: true
+                spacing: 0
+                Layout.fillWidth: true
+                implicitHeight: contentHeight
+                model: appMenu.entries
+                Keys.onReturnPressed: if (currentItem) currentItem.clicked()
+                Keys.onSpacePressed: if (currentItem) currentItem.clicked()
+                delegate: PlannerMenuItem {
                     required property var modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 6
-                    Layout.rightMargin: 6
-                    Layout.topMargin: index === 0 ? 6 : 0
-                    implicitHeight: 34
-                    horizontalPadding: 10
-                    verticalPadding: 0
-                    background: Rectangle { radius: 6; color: row.hovered || row.visualFocus ? window.palette.button : "transparent"; Behavior on color { ColorAnimation { duration: 130 } } }
-                    contentItem: RowLayout {
-                        spacing: 12
-                        LineIcon { name: row.modelData.icon; ink: window.muted; Layout.preferredWidth: 16; Layout.preferredHeight: 16 }
-                        Label { Layout.fillWidth: true; text: row.modelData.label; font.pixelSize: 13; color: window.ink }
-                        Label { visible: !!row.modelData.key; text: row.modelData.key; font.family: "monospace"; font.pixelSize: 10; color: window.faint }
-                    }
+                    label: modelData.label
+                    iconName: modelData.icon
+                    shortcutText: modelData.key
+                    reserveCheckSlot: false
                     onClicked: {
                         appMenu.close()
                         if (modelData.act === "theme") window.toggleTheme()
@@ -945,7 +968,7 @@ ApplicationWindow {
                                     width: 112
                                     height: 5
                                     radius: 3
-                                    color: window.dark ? "#1b1b1e" : "#e4e1db"
+                                    color: Theme.subtleFill
                                     Rectangle {
                                         width: parent.width * Math.min(1, window.weekGoalSeconds / (window.weeklyTarget * 3600))
                                         height: parent.height
@@ -1006,7 +1029,6 @@ ApplicationWindow {
                 QuickCapture {
                     visible: window.page === "backlog"
                     Layout.fillWidth: true
-                    dark: window.dark
                     day: ""
                     hint: qsTr("Add an unscheduled task")
                 }
@@ -1127,8 +1149,7 @@ ApplicationWindow {
                                             visible: modelData === "goal" || (modelData === "other" && window.showOther)
                                             Layout.fillWidth: true
                                             day: planner.today
-                                            dark: window.dark
-                                            goalWork: modelData === "goal"
+                                                                    goalWork: modelData === "goal"
                                             goal: goalWork ? window.captureGoal() : 0
                                             hint: goalWork ? qsTr("Add goal work…") : qsTr("Add a task…")
                                             dropTarget: window.page === "home"
@@ -1189,26 +1210,30 @@ ApplicationWindow {
                                 spacing: 0
 
                                 Rectangle {
+                                    id: focusGoalPill
                                     Layout.alignment: Qt.AlignHCenter
-                                    Layout.preferredWidth: focusGoalText.implicitWidth + 28 + 8 + 8
+                                    readonly property int pillPadding: 14
+                                    Layout.preferredWidth: goalPillChip.implicitWidth + 2 * pillPadding
                                     Layout.preferredHeight: 32
                                     visible: !!window.focusedTask.goalTitle
                                     radius: 16
                                     color: "transparent"
                                     border.color: Qt.alpha(window.focusedTask.goalColor || "#9b9ba3", 0.4)
-                                    RowLayout {
+                                    GoalChip {
+                                        id: goalPillChip
                                         anchors.centerIn: parent
+                                        goalName: window.focusedTask.goalTitle || ""
+                                        dotColor: window.focusedTask.goalColor || window.accent
+                                        textSize: 12
+                                        textWeight: Font.Medium
+                                        textColor: window.muted
+                                        dotSize: 8
                                         spacing: 8
-                                        Rectangle { width: 8; height: 8; radius: 4; color: window.focusedTask.goalColor || window.accent }
-                                        Label {
-                                            id: focusGoalText
-                                            text: window.focusedTask.goalTitle || ""
-                                            textFormat: Text.PlainText
-                                            color: window.muted
-                                            font.pixelSize: 12
-                                            font.weight: Font.Medium
-                                        }
+                                        // The ladder keeps the pill inside the focus column.
+                                        maxWidth: focusCard.width - 2 * focusGoalPill.pillPadding
+                                        hovered: goalPillHover.hovered
                                     }
+                                    HoverHandler { id: goalPillHover }
                                 }
                                 Label {
                                     Layout.fillWidth: true
@@ -1358,13 +1383,13 @@ ApplicationWindow {
                 id: eyebrowDot
                 readonly property bool live: window.active.task === window.focusedTask.id
                 width: 7; height: 7; radius: 4
-                color: live ? window.accent : (window.dark ? "#45454b" : "#948f8a")
+                color: live ? window.accent : (Theme.glyphIdle)
                 anchors.verticalCenter: parent.verticalCenter
                 SequentialAnimation on opacity {
-                    running: eyebrowDot.live && !window.reduceMotion
+                    running: eyebrowDot.live && !Motion.reduceMotion
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.35; duration: Motion.pulse; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.pulse; easing.type: Easing.InOutSine }
                 }
             }
             Label {
@@ -1388,7 +1413,7 @@ ApplicationWindow {
         height: 45
         radius: 23
         color: window.palette.alternateBase
-        border.color: window.dark ? "#3a3a40" : "#dedde0"
+        border.color: Theme.borderStrong
         z: 3
         RowLayout {
             id: undoContent
@@ -1400,7 +1425,7 @@ ApplicationWindow {
                 font.pixelSize: 12
                 padding: 5
                 contentItem: Label { text: parent.text; color: window.ink; font: parent.font }
-                background: Rectangle { color: parent.hovered ? (window.dark ? "#2c2c33" : "#e5e4e5") : "transparent"; border.color: window.dark ? "#45454b" : "#d3d2d4"; radius: 13 }
+                background: Rectangle { color: parent.hovered ? (Theme.controlHover) : "transparent"; border.color: Theme.controlBorder; radius: 13 }
                 onClicked: if (planner.undo()) undoToast.visible = false
             }
         }
@@ -1809,7 +1834,7 @@ ApplicationWindow {
                     onClicked: commands.close()
                 }
             }
-            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: window.dark ? "#323238" : "#14000000" }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.menuDivider }
             ListView {
                 id: commandList
                 Label {
@@ -1834,7 +1859,7 @@ ApplicationWindow {
                     topPadding: 12
                     bottomPadding: 5
                     text: section
-                    color: window.dark ? "#45454b" : "#948f8a"
+                    color: Theme.glyphIdle
                     font.pixelSize: 11
                     font.letterSpacing: 1.2
                     font.weight: Font.Medium
@@ -1851,20 +1876,20 @@ ApplicationWindow {
                     readonly property bool current: command.hovered || commandList.currentIndex === command.index
                     background: Rectangle {
                         radius: 6
-                        color: command.current ? (window.dark ? "#1c1c20" : "#f1f0ee") : "transparent"
+                        color: command.current ? (Theme.fillSelected) : "transparent"
                     }
                     contentItem: RowLayout {
                         spacing: 12
                         LineIcon { Layout.preferredWidth: 16; Layout.preferredHeight: 16; name: command.modelData.icon || ""; ink: command.current ? window.ink : window.faint }
                         Label { Layout.fillWidth: true; text: command.text; textFormat: Text.PlainText; elide: Text.ElideRight; color: command.current ? window.ink : window.muted; font.pixelSize: 13 }
                         LineIcon { visible: !!command.modelData.chevron; name: "chevron-right"; Layout.preferredWidth: 14; Layout.preferredHeight: 14; ink: window.faint }
-                        Label { visible: !!command.modelData.key && !!command.modelData.plain; text: command.modelData.key || ""; color: window.dark ? "#45454b" : "#948f8a"; font.pixelSize: 11 }
+                        Label { visible: !!command.modelData.key && !!command.modelData.plain; text: command.modelData.key || ""; color: Theme.glyphIdle; font.pixelSize: 11 }
                         Rectangle {
                             visible: !!command.modelData.key && !command.modelData.plain
                             Layout.preferredWidth: Math.max(20, chipText.implicitWidth + 10)
                             Layout.preferredHeight: 20
                             radius: 4
-                            color: window.dark ? "#151517" : "#ffffff"
+                            color: Theme.surface
                             border.color: window.edge
                             Label { id: chipText; anchors.centerIn: parent; text: command.modelData.key || ""; color: window.muted; font.pixelSize: 10; font.family: "monospace" }
                         }

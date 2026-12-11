@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import aion
 
 GridLayout {
     id: preferences
@@ -117,7 +118,7 @@ GridLayout {
         implicitWidth: segRow.implicitWidth + 6
         implicitHeight: 36
         radius: 5
-        color: preferences.shell.dark ? "#151517" : "#ffffff"
+        color: Theme.surface
         border.color: preferences.shell.edge
         Row {
             id: segRow
@@ -131,7 +132,7 @@ GridLayout {
                     height: 30
                     radius: 3
                     color: seg.current === index || segmentHover.containsMouse
-                        ? (preferences.shell.dark ? "#232329" : "#ebe8e2") : "transparent"
+                        ? (Theme.fillHover) : "transparent"
                     border.color: activeFocus ? preferences.shell.palette.highlight : "transparent"
                     activeFocusOnTab: true
                     Text {
@@ -167,7 +168,7 @@ GridLayout {
         implicitWidth: 36
         implicitHeight: 21
         radius: 11
-        color: checked ? preferences.shell.accent : (preferences.shell.dark ? "#1c1c20" : "#ebe8e2")
+        color: checked ? preferences.shell.accent : (Theme.dark ? Theme.fillSelected : Theme.fillHover)
         border.color: activeFocus ? preferences.shell.palette.highlight : preferences.shell.edge
         activeFocusOnTab: true
         Rectangle {
@@ -176,8 +177,8 @@ GridLayout {
             radius: 9
             y: 2
             x: toggle.checked ? parent.width - width - 2 : 2
-            color: toggle.checked ? preferences.shell.palette.highlightedText : (preferences.shell.dark ? "#6a6a72" : "#716c68")
-            Behavior on x { enabled: !preferences.shell.reduceMotion; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+            color: toggle.checked ? preferences.shell.palette.highlightedText : Theme.textTertiary
+            Behavior on x { enabled: !Motion.reduceMotion; NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
         }
         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: toggle.toggled() }
         Keys.onSpacePressed: toggled()

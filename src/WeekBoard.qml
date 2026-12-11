@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import aion
 
 ListView {
     id: board
@@ -17,13 +18,13 @@ ListView {
     orientation: ListView.Horizontal
     spacing: 12
     boundsBehavior: Flickable.StopAtBounds
-    flickDeceleration: shell.reduceMotion ? 7500 : 1500
+    flickDeceleration: Motion.reduceMotion ? 7500 : 1500
     ScrollBar.horizontal: ScrollBar {
         policy: ScrollBar.AlwaysOn
         minimumSize: 0.08
         height: 8
         padding: 1
-        contentItem: Rectangle { color: board.shell.dark ? "#27272d" : "#cfc9c1"; radius: 3 }
+        contentItem: Rectangle { color: Theme.dayMarker; radius: 3 }
     }
     clip: true
 
@@ -55,7 +56,7 @@ ListView {
         width: board.shell.planColumnWidth
         height: board.height - 16
         color: drop.containsDrag ? board.shell.palette.button : board.shell.color
-        border.color: board.shell.dark ? "#0affffff" : "#12000000"
+        border.color: Theme.borderFaint
         radius: 8
 
         DropArea {
@@ -104,7 +105,6 @@ ListView {
                 visible: dayColumn.day >= planner.today
                 Layout.fillWidth: true
                 compact: true
-                dark: board.shell.dark
                 day: dayColumn.day
                 goal: board.shell.captureGoal()
             }

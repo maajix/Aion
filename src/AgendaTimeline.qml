@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import aion
 
 Rectangle {
     id: timeline
@@ -183,7 +184,7 @@ Rectangle {
                     }
                     width: timeline.columnWidth
                     height: 57
-                    color: day === planner.today ? (timeline.shell.dark ? "#1c1c20" : "#ececea") : "transparent"
+                    color: day === planner.today ? (Theme.dark ? Theme.fillSelected : Theme.todayTint) : "transparent"
                     topRightRadius: index === timeline.days - 1 ? timeline.radius - 1 : 0
                     Rectangle {
                         width: 1
@@ -211,14 +212,14 @@ Rectangle {
                             Label {
                                 anchors.verticalCenter: parent.verticalCenter
                                 text: planner.localDayLabel(planner.localeRevision, parent.parent.parent.day, "d")
-                                color: parent.parent.parent.day === planner.today ? timeline.shell.accent : (timeline.shell.dark ? "#45454b" : "#948f8a")
+                                color: parent.parent.parent.day === planner.today ? timeline.shell.accent : (Theme.glyphIdle)
                                 font.pixelSize: 12
                             }
                         }
                         Label {
                             anchors.horizontalCenter: parent.horizontalCenter
                             text: timeline.shell.clockHours(parent.parent.workSeconds)
-                            color: parent.parent.day === planner.today ? timeline.shell.faint : (timeline.shell.dark ? "#45454b" : "#948f8a")
+                            color: parent.parent.day === planner.today ? timeline.shell.faint : (Theme.glyphIdle)
                             font.pixelSize: 11
                         }
                         CompletionBadge {
@@ -246,7 +247,7 @@ Rectangle {
             contentWidth: width
             contentHeight: 24 * timeline.hourHeight
             boundsBehavior: Flickable.StopAtBounds
-            flickDeceleration: timeline.shell.reduceMotion ? 7500 : 1500
+            flickDeceleration: Motion.reduceMotion ? 7500 : 1500
             clip: true
             ScrollBar.vertical: ScrollBar {}
 
@@ -261,14 +262,14 @@ Rectangle {
                         x: timeline.gutter
                         width: timeline.days * timeline.columnWidth
                         height: 1
-                        color: timeline.shell.dark ? "#0affffff" : "#12000000"
+                        color: Theme.borderFaint
                     }
                     Label {
                         y: -height / 2
                         width: timeline.gutter - 8
                         horizontalAlignment: Text.AlignRight
                         text: timeline.shell.hourLabel(index)
-                        color: timeline.shell.dark ? "#45454b" : "#948f8a"
+                        color: Theme.glyphIdle
                         font.pixelSize: 11
                     }
                 }
@@ -308,12 +309,12 @@ Rectangle {
                     Rectangle {
                         visible: dayColumn.day === planner.today
                         anchors.fill: parent
-                        color: Qt.alpha(timeline.shell.accent, timeline.shell.dark ? 0.10 : 0.07)
+                        color: Qt.alpha(Theme.accent, Theme.dark ? 0.10 : 0.07)
                     }
                     Rectangle {
                         height: parent.height
                         width: 1
-                        color: timeline.shell.dark ? "#0affffff" : "#12000000"
+                        color: Theme.borderFaint
                     }
                     Repeater {
                         model: 24
@@ -453,9 +454,9 @@ Rectangle {
                             radius: 3
                             transformOrigin: Item.Top
                             scale: 1
-                            Component.onCompleted: if (!timeline.shell.reduceMotion && !timeline.settled) blockIn.start()
-                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: 170; easing.type: Easing.OutCubic }
-                            color: timeline.shell.dark ? (entry.goal ? "#3c2829" : "#29292d") : Qt.alpha(entry.goalColor || "#948f8a", 0.22)
+                            Component.onCompleted: if (!Motion.reduceMotion && !timeline.settled) blockIn.start()
+                            NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+                            color: Theme.dark ? (entry.goal ? Theme.dangerSoft : Theme.blockNeutral) : Qt.alpha(entry.goalColor || "#948f8a", 0.22)
                             border.color: entry.goalColor || "#5a5a61"
                             Canvas {
                                 anchors.fill: parent
@@ -650,10 +651,10 @@ Rectangle {
                 radius: 1
                 color: timeline.shell.accent
                 SequentialAnimation on opacity {
-                    running: !timeline.shell.reduceMotion && timeline.visible
+                    running: !Motion.reduceMotion && timeline.visible
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.7; duration: 1500; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 1500; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.7; duration: Motion.nowBreath; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.nowBreath; easing.type: Easing.InOutSine }
                 }
                 Rectangle {
                     width: 7

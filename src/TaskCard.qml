@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
+import aion
 
 Rectangle {
     id: card
@@ -17,21 +18,18 @@ Rectangle {
     signal toggleCompleted()
     property bool editing: false
     readonly property bool done: !!card.task.done
-    readonly property color goalInk: card.task.goalColor || shell.faint
-    readonly property color hairline: shell.dark ? "#3a3a40" : "#d6d0c9"
-    readonly property color hairlineHover: shell.dark ? "#62626b" : "#8d877f"
-    readonly property color checkIdleInk: shell.dark ? "#3e3e44" : "#b8b2aa"
+    readonly property color goalInk: card.task.goalColor || Theme.textTertiary
     implicitHeight: body.implicitHeight + 20
     color: hover.hovered ? shell.palette.button : shell.panel
-    border.color: shell.active.task === task.id ? "#71583a" : shell.edge
+    border.color: shell.active.task === task.id ? Theme.taskActiveBorder : shell.edge
     radius: 6
     opacity: 0
-    transform: Translate { id: rise; y: 10 }
-    Component.onCompleted: if (shell.reduceMotion) { opacity = 1; rise.y = 0 } else riseIn.start()
+    transform: Translate { id: rise; y: Motion.riseOffset }
+    Component.onCompleted: riseIn.start()
     ParallelAnimation {
         id: riseIn
-        NumberAnimation { target: card; property: "opacity"; to: 1; duration: 220; easing.type: Easing.OutCubic }
-        NumberAnimation { target: rise; property: "y"; to: 0; duration: 220; easing.type: Easing.OutCubic }
+        NumberAnimation { target: card; property: "opacity"; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+        NumberAnimation { target: rise; property: "y"; to: 0; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
     }
     Repeater {
         model: card.stackDepth
@@ -236,7 +234,7 @@ Rectangle {
                 radius: 3
                 color: moreArea.containsMouse ? card.shell.palette.button : "transparent"
                 opacity: hover.hovered || moreArea.activeFocus || card.editing === false && moreArea.containsMouse ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: 120 } }
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Task actions")
                 LineIcon {
@@ -272,67 +270,48 @@ Rectangle {
                     radius: 10
                     color: card.done ? card.goalInk : "transparent"
                     border.width: 1.5
-                    border.color: card.done ? card.goalInk : (check.hovered ? card.hairlineHover : card.hairline)
-                    Behavior on color { ColorAnimation { duration: 150 } }
+                    border.color: card.done ? card.goalInk : (check.hovered ? Theme.checkBorderHover : Theme.borderStrong)
+                    Behavior on color { ColorAnimation { duration: Motion.fast } }
                 }
                 contentItem: LineIcon {
                     width: 12
                     height: 12
                     name: "check"
-                    ink: card.done ? (card.shell.dark ? "#141416" : "#ffffff") : (check.hovered ? card.shell.muted : card.checkIdleInk)
+                    ink: card.done ? (Theme.surfaceInset) : (check.hovered ? card.shell.muted : Theme.checkIdle)
                 }
             }
 
-            Item {
+            FocusScope {
                 id: chip
                 readonly property bool linked: !!card.task.goalTitle
                 readonly property int cap: card.compact
                     ? Math.max(32, card.width - 99 - (card.shell.active.task === card.task.id ? 72 : 0)
                         - (card.task.hasNextOccurrence ? 23 : 0))
                     : 195
-                // A goal name that would only fit as "Publis…" reads as noise: show the
-                // colour dot alone and reveal the full title in a tooltip.
-                readonly property bool dotOnly: linked && chipLabel.implicitWidth > cap - 28
-                Layout.preferredWidth: dotOnly ? 24 : Math.min(chipLabel.implicitWidth + 28, cap)
+                // The width ladder (full name → word-boundary elision → dot only)
+                // lives in GoalChip; the pill is its content plus horizontal padding.
+                Layout.preferredWidth: chip.linked
+                    ? Math.min(goalChip.implicitWidth + 14, cap)
+                    : Math.min(addGoalLabel.implicitWidth + 28, cap)
                 Layout.preferredHeight: 20
-                // The card sits inside a clipped flickable, so the tooltip lives in the
-                // overlay and is positioned from the chip; style matches the goal picker.
-                ToolTip {
-                    id: chipTip
-                    parent: Overlay.overlay
-                    visible: chipArea.containsMouse && chip.dotOnly
-                    delay: 350
-                    padding: 8
-                    text: card.task.goalTitle || ""
-                    readonly property point origin: chipArea.containsMouse
-                        ? chip.mapToItem(Overlay.overlay, 0, chip.height + 6) : Qt.point(0, 0)
-                    x: origin.x
-                    y: origin.y
-                    background: Rectangle {
-                        radius: 6
-                        color: card.shell.palette.alternateBase
-                        border.color: card.shell.edge
-                    }
-                    contentItem: Label {
-                        text: chipTip.text
-                        textFormat: Text.PlainText
-                        color: card.shell.ink
-                        font.pixelSize: 12
-                    }
-                }
+                // The chip opens the goal menu, so make it keyboard-reachable; that is
+                // also where GoalChip's truncation tooltip can appear on focus.
+                activeFocusOnTab: true
+                Keys.onReturnPressed: goalMenu.open()
+                Keys.onSpacePressed: goalMenu.open()
                 Rectangle {
                     anchors.fill: parent
                     radius: 10
                     visible: chip.linked
                     color: chipArea.containsMouse ? card.shell.palette.button : "transparent"
-                    border.color: card.shell.edge
+                    border.color: chip.activeFocus ? Theme.accent : card.shell.edge
                 }
                 Shape {
                     visible: !chip.linked
                     anchors.fill: parent
                     ShapePath {
                         strokeWidth: 1
-                        strokeColor: chipArea.containsMouse ? card.hairlineHover : card.hairline
+                        strokeColor: chipArea.containsMouse ? Theme.checkBorderHover : Theme.borderStrong
                         fillColor: "transparent"
                         strokeStyle: ShapePath.DashLine
                         dashPattern: [3, 2]
@@ -343,20 +322,33 @@ Rectangle {
                         PathArc { x: 10; y: 0.5; radiusX: 9.5; radiusY: 9.5 }
                     }
                 }
+                GoalChip {
+                    id: goalChip
+                    visible: chip.linked
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    goalName: card.task.goalTitle || ""
+                    dotColor: card.task.goalColor || card.shell.faint
+                    textColor: card.shell.muted
+                    textSize: 10
+                    maxWidth: Math.max(20, chip.cap - 14)
+                    hovered: chipArea.containsMouse
+                    focused: chip.activeFocus
+                }
                 RowLayout {
+                    visible: !chip.linked
                     anchors.fill: parent
                     anchors.leftMargin: 8
                     anchors.rightMargin: 6
                     spacing: 6
-                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: chip.linked ? (card.task.goalColor || card.shell.faint) : card.shell.faint }
+                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: card.shell.faint }
                     Label {
-                        id: chipLabel
-                        visible: !chip.dotOnly
+                        id: addGoalLabel
                         Layout.fillWidth: true
-                        text: chip.linked ? card.task.goalTitle : qsTr("Add goal")
+                        text: qsTr("Add goal")
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        color: chip.linked ? card.shell.muted : card.shell.faint
+                        color: card.shell.faint
                         font.pixelSize: 10
                     }
                 }
@@ -364,56 +356,31 @@ Rectangle {
                     id: chipArea
                     anchors.fill: parent
                     hoverEnabled: true
+                    focus: true // a click puts keyboard focus on the chip, like any button
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
                     Accessible.name: chip.linked
                         ? qsTr("Goal: %1. Assign goal").arg(card.task.goalTitle || "")
                         : qsTr("Add goal")
-                    onClicked: { goalMenu.y = chip.height + 4; goalMenu.open() }
+                    onClicked: goalMenu.open()
                 }
-                Popup {
+                PlannerPopup {
                     id: goalMenu
-                    padding: 4
+                    trigger: chip
+                    gap: 4
                     width: 224
-                    margins: 8
-                    height: Math.min(goalList.contentHeight + 2 * padding, card.shell.height - 2 * margins)
-                    background: Rectangle {
-                        color: card.shell.palette.alternateBase
-                        border.color: card.shell.dark ? "#26ffffff" : "#22000000"
-                        radius: 8
-                    }
-                    enter: Transition {
-                        enabled: !card.shell.reduceMotion
-                        NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-                    }
-                    exit: Transition {
-                        enabled: !card.shell.reduceMotion
-                        NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-                    }
                     contentItem: ListView {
                         id: goalList
                         clip: true
-                        spacing: 2
+                        spacing: 0
+                        implicitHeight: contentHeight
                         ScrollBar.vertical: ScrollBar {}
                         model: [{id: 0, title: qsTr("No goal"), color: card.shell.faint}].concat(planner.goals.filter(goal => !goal.archived))
-                        delegate: ItemDelegate {
-                            id: goalRow
+                        delegate: PlannerMenuItem {
                             required property var modelData
-                            readonly property bool selected: (modelData.id || 0) === (card.task.goal || 0)
-                            width: goalList.width
-                            height: 30
-                            padding: 8
-                            Accessible.name: modelData.title
-                            background: Rectangle {
-                                radius: 5
-                                color: goalRow.selected || goalRow.hovered || goalRow.activeFocus ? card.shell.palette.button : "transparent"
-                            }
-                            contentItem: RowLayout {
-                                spacing: 8
-                                Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: modelData.color }
-                                Label { Layout.fillWidth: true; text: modelData.title; elide: Text.ElideRight; color: goalRow.selected ? card.shell.ink : card.shell.muted; font.pixelSize: 12 }
-                                LineIcon { visible: goalRow.selected; width: 13; height: 13; name: "check"; ink: card.shell.faint }
-                            }
+                            label: modelData.title
+                            dotColor: String(modelData.color || "transparent")
+                            selected: (modelData.id || 0) === (card.task.goal || 0)
                             onClicked: { goalMenu.close(); card.shell.assignTaskGoal(card.task, modelData.id) }
                         }
                     }
@@ -438,10 +405,10 @@ Rectangle {
                 radius: 4
                 color: card.shell.accent
                 SequentialAnimation on opacity {
-                    running: liveDot.visible && !card.shell.reduceMotion
+                    running: liveDot.visible && !Motion.reduceMotion
                     loops: Animation.Infinite
-                    NumberAnimation { to: 0.35; duration: 900; easing.type: Easing.InOutSine }
-                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 0.35; duration: Motion.pulse; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: Motion.pulse; easing.type: Easing.InOutSine }
                 }
             }
             Label {

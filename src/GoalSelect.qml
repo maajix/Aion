@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
+import aion
 
 ComboBox {
     id: select
@@ -43,68 +43,27 @@ ComboBox {
         color: select.palette.base
         border.width: 1
         border.color: select.activeFocus || select.popup.visible ? select.palette.highlight : select.palette.mid
-        Behavior on border.color { ColorAnimation { duration: 150 } }
+        Behavior on border.color { ColorAnimation { duration: Motion.fast } }
     }
 
-    delegate: ItemDelegate {
-        id: row
+    delegate: PlannerMenuItem {
         required property int index
-        width: ListView.view ? ListView.view.width : select.width
-        height: 32
-        horizontalPadding: 8
-        verticalPadding: 0
-        highlighted: select.highlightedIndex === index
-        text: select.textAt(index)
-        background: Rectangle {
-            radius: 6
-            color: row.highlighted ? (select.palette.window.hslLightness < 0.5 ? "#232329" : "#f1f0ee")
-                : "transparent"
-            Behavior on color { ColorAnimation { duration: 120; easing.type: Easing.OutCubic } }
-        }
-        contentItem: RowLayout {
-            spacing: 8
-            Text {
-                Layout.fillWidth: true
-                text: row.text
-                textFormat: Text.PlainText
-                font: select.font
-                color: row.highlighted ? select.palette.windowText : select.palette.midlight
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-            }
-            LineIcon {
-                visible: select.currentIndex === index
-                Layout.preferredWidth: 14; Layout.preferredHeight: 14
-                name: "check"
-                ink: select.palette.highlight
-            }
-        }
+        label: select.textAt(index)
+        selected: select.currentIndex === index
+        active: select.highlightedIndex === index
     }
 
-    popup: Popup {
+    popup: PlannerPopup {
         id: menu
-        y: select.height + 4
-        width: select.width
-        padding: 4
-        implicitHeight: Math.min(280, options.contentHeight + 8)
-        enter: Transition {
-            enabled: !(Overlay.overlay && Overlay.overlay.Window.window && Overlay.overlay.Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-        }
-        exit: Transition {
-            enabled: !(Overlay.overlay && Overlay.overlay.Window.window && Overlay.overlay.Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-        }
-        background: Rectangle {
-            radius: 8
-            color: select.palette.alternateBase
-            border.width: 1
-            border.color: select.palette.window.hslLightness < 0.5 ? "#26ffffff" : "#22000000"
-        }
+        trigger: select
+        gap: 4
+        matchWidth: true
+        returnFocusOnClose: true
         contentItem: ListView {
             id: options
             clip: true
-            implicitHeight: contentHeight
+            // The shell caps this at what fits in the window and flips above when needed.
+            implicitHeight: Math.min(272, contentHeight)
             model: select.delegateModel
             currentIndex: select.highlightedIndex
             ScrollBar.vertical: ScrollBar {}

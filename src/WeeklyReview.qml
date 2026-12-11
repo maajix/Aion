@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import aion
 
 ColumnLayout {
     id: review
@@ -8,9 +9,6 @@ ColumnLayout {
     required property string week
     readonly property bool compact: width < 720
     // Fills that were dark-mode-only hexes and turned invisible / near-black in light mode.
-    readonly property color barIdle: shell.dark ? "#404046" : "#d9d3cb"
-    readonly property color trackFill: shell.dark ? "#1d1d20" : "#e8e4de"
-    readonly property color valueInk: shell.dark ? "#c8c8cd" : shell.ink
     readonly property var totals: {
         if (!visible) return []
         let tasks = shell.allTasks
@@ -157,7 +155,7 @@ ColumnLayout {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     width: Math.min(parent.width, 30)
                                     height: Math.max(2, parent.height * modelData.seconds / review.peak)
-                                    color: modelData.day === planner.today ? review.shell.accent : review.barIdle
+                                    color: modelData.day === planner.today ? review.shell.accent : Theme.chartIdle
                                     radius: 3
                                 }
                             }
@@ -173,7 +171,7 @@ ColumnLayout {
                                     visible: !!modelData.overlap
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: 5; height: 5; radius: 3
-                                    color: "#e5676a"
+                                    color: Theme.alertStrong
                                     HoverHandler { id: overlapHover }
                                     ToolTip.visible: overlapHover.hovered
                                     ToolTip.text: qsTr("Overlapping timer entries")
@@ -229,7 +227,7 @@ ColumnLayout {
                                 Layout.minimumWidth: 15
                                 height: 7
                                 radius: 4
-                                color: review.trackFill
+                                color: Theme.surfaceSunken
                                 Rectangle {
                                     width: parent.width * modelData.seconds / Math.max(1, review.goalSeconds)
                                     height: parent.height
@@ -263,7 +261,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 26
                         radius: 5
-                        color: review.trackFill
+                        color: Theme.surfaceSunken
                         Rectangle {
                             width: parent.width * review.share
                             height: parent.height
@@ -280,7 +278,7 @@ ColumnLayout {
                         }
                         Row {
                             spacing: 7
-                            Rectangle { width: 8; height: 8; radius: 4; color: review.shell.dark ? "#2a2a2e" : "#e4e1db"; anchors.verticalCenter: parent.verticalCenter }
+                            Rectangle { width: 8; height: 8; radius: 4; color: Theme.swatchIdle; anchors.verticalCenter: parent.verticalCenter }
                             Label { text: qsTr("Other · %1").arg(review.compactTime(review.totalSeconds - review.goalSeconds)); color: review.shell.muted; font.pixelSize: 12 }
                         }
                     }
@@ -348,7 +346,7 @@ ColumnLayout {
                         width: chart.width
                         height: 1
                         y: chart.plotHeight - index * chart.plotHeight / 2
-                        color: review.shell.dark ? "#0affffff" : "#12000000"
+                        color: Theme.borderFaint
                     }
                 }
                 Canvas {
@@ -388,7 +386,7 @@ ColumnLayout {
                                 width: 48
                                 height: Math.max(2, chart.plotHeight * weekCol.modelData.seconds / recentPanel.peak)
                                 y: chart.plotHeight - height
-                                color: weekCol.modelData.current ? review.shell.accent : review.barIdle
+                                color: weekCol.modelData.current ? review.shell.accent : Theme.chartIdle
                                 radius: 3
                             }
                             Rectangle {
@@ -403,7 +401,7 @@ ColumnLayout {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 y: chart.plotHeight + 12
                                 spacing: 6
-                                Label { anchors.horizontalCenter: parent.horizontalCenter; text: review.compactTime(weekCol.modelData.seconds); color: review.valueInk; font.pixelSize: 11; font.weight: Font.Medium }
+                                Label { anchors.horizontalCenter: parent.horizontalCenter; text: review.compactTime(weekCol.modelData.seconds); color: Theme.valueInk; font.pixelSize: 11; font.weight: Font.Medium }
                                 Label { anchors.horizontalCenter: parent.horizontalCenter; text: weekCol.modelData.label; color: review.shell.muted; font.pixelSize: 11 }
                                 Label { anchors.horizontalCenter: parent.horizontalCenter; visible: weekCol.modelData.partial; text: qsTr("So far"); color: review.shell.accent; font.pixelSize: 10 }
                             }

@@ -45,15 +45,14 @@ Rectangle {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: calendar
         parent: picker
-        x: picker.width - width
-        y: picker.height + 5
+        alignRight: true
+        gap: 5
         width: 284
         padding: 10
         property date month: new Date()
-        background: Rectangle { color: dateField.palette.alternateBase; border.color: dateField.palette.mid; radius: 8 }
         contentItem: ColumnLayout {
             RowLayout {
                 Layout.fillWidth: true

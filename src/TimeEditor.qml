@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "ClockTime.mjs" as Clock
 import "GoalToken.mjs" as Token
+import aion
 
 PlannerDialog {
     id: editor
@@ -235,6 +236,10 @@ PlannerDialog {
                         delegate: PlannerButton {
                             id: goalChip
                             required property var modelData
+                            // The pill's interior budget: the row width minus the button's own
+                            // horizontal padding, so a long goal name degrades through GoalChip's
+                            // ladder instead of being cut mid-word by the label's elide.
+                            readonly property int chipBudget: Math.max(20, editor.availableWidth - 24)
                             width: Math.min(implicitWidth, editor.availableWidth)
                             text: modelData.title
                             selected: editor.goalId === modelData.id
@@ -242,22 +247,15 @@ PlannerDialog {
                             pill: true
                             implicitHeight: 26
                             font.pixelSize: 11
-                            contentItem: RowLayout {
-                                spacing: 5
-                                Rectangle {
-                                    Layout.preferredWidth: 7
-                                    Layout.preferredHeight: 7
-                                    radius: 4
-                                    color: goalChip.modelData.color
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: goalChip.text
-                                    font: goalChip.font
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: goalChip.selected || goalChip.hovered ? editor.palette.windowText : editor.palette.midlight
-                                }
+                            contentItem: GoalChip {
+                                goalName: goalChip.modelData.title
+                                dotColor: goalChip.modelData.color
+                                textSize: 11
+                                textColor: goalChip.selected || goalChip.hovered
+                                    ? editor.palette.windowText : editor.palette.midlight
+                                maxWidth: goalChip.chipBudget
+                                hovered: goalChip.hovered
+                                focused: goalChip.visualFocus
                             }
                             background: Rectangle {
                                 radius: height / 2
@@ -315,14 +313,8 @@ PlannerDialog {
                 id: deleteButton
                 visible: !!editor.entry.id
                 text: qsTr("Delete")
+                tone: "danger"
                 implicitHeight: 36
-                palette.windowText: editor.shell.dark ? "#e3998f" : "#963d34"
-                background: Rectangle {
-                    radius: 5
-                    color: deleteButton.hovered ? Qt.alpha(deleteButton.palette.windowText, 0.20)
-                        : Qt.alpha(deleteButton.palette.windowText, 0.12)
-                    border.color: deleteButton.visualFocus ? editor.palette.highlight : "transparent"
-                }
                 onClicked: deleteEntry.open()
             }
             Item { Layout.fillWidth: true }
@@ -337,64 +329,50 @@ PlannerDialog {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: taskMenu
         parent: taskSearch
-        y: taskSearch.height + 5
-        width: taskSearch.width
-        padding: 5
-        background: Rectangle { color: editor.palette.alternateBase; border.color: editor.palette.mid; radius: 6 }
-        contentItem: ColumnLayout {
-            Repeater {
-                model: editor.shownChoices.slice(0, 7)
-                delegate: ItemDelegate {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    text: modelData.title
-                    onClicked: editor.chooseTask(modelData)
-                }
+        gap: 5
+        matchWidth: true
+        contentItem: ListView {
+            id: taskChoiceList
+            clip: true
+            spacing: 0
+            implicitHeight: Math.min(contentHeight, 7 * 32)
+            ScrollBar.vertical: ScrollBar {}
+            model: editor.shownChoices.slice(0, 7)
+            delegate: PlannerMenuItem {
+                required property var modelData
+                label: modelData.title
+                reserveCheckSlot: false
+                onClicked: editor.chooseTask(modelData)
             }
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: goalMenu
         parent: addGoal
-        y: addGoal.height + 5
+        gap: 5
         width: 210
-        padding: 5
-        focus: true
         onOpened: {
             goalOptions.currentIndex = Math.max(0, editor.goals.findIndex(goal => goal.id === editor.goalId))
             goalOptions.forceActiveFocus()
         }
-        background: Rectangle { color: editor.palette.alternateBase; border.color: editor.palette.mid; radius: 6 }
         contentItem: ListView {
             id: goalOptions
-            implicitHeight: Math.min(count, 6) * 44
+            implicitHeight: Math.min(count * 32, 6 * 32)
             clip: true
+            spacing: 0
             model: editor.goals
             Keys.onReturnPressed: currentItem?.clicked()
             Keys.onSpacePressed: currentItem?.clicked()
             ScrollBar.vertical: ScrollBar {}
-            delegate: ItemDelegate {
-                id: goalOption
+            delegate: PlannerMenuItem {
                 required property var modelData
-                width: goalOptions.width
-                height: 44
-                text: modelData.title
-                contentItem: Label {
-                    text: parent.text
-                    textFormat: Text.PlainText
-                    verticalAlignment: Text.AlignVCenter
-                    elide: Text.ElideRight
-                }
-                background: Rectangle {
-                    radius: 4
-                    color: goalOption.hovered || goalOption.down ? editor.palette.button : "transparent"
-                    border.color: goalOption.ListView.isCurrentItem && goalOptions.activeFocus
-                        ? editor.palette.midlight : "transparent"
-                }
+                label: modelData.title
+                dotColor: String(modelData.color || "transparent")
+                selected: editor.goalId === modelData.id
                 onClicked: { editor.goalId = modelData.id; goalMenu.close() }
             }
         }
@@ -432,7 +410,6 @@ PlannerDialog {
         implicitWidth: 400
         width: Math.min(implicitWidth, parent.width - 28)
         title: editor.isPastWeek(editor.entry.entryDay) ? qsTr("Delete from a previous week?") : qsTr("Delete this time entry?")
-        standardButtons: Dialog.Yes | Dialog.Cancel
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
@@ -442,6 +419,24 @@ PlannerDialog {
                 color: editor.palette.midlight
             }
         }
-        onAccepted: if (planner.removeTime(editor.entry.id)) editor.close()
+        footer: ColumnLayout {
+            // The Basic style places the footer outside the dialog padding, so it
+            // carries its own inset like every other confirmation footer. A Layout
+            // has no padding properties — the inset goes on the inner row's margins.
+            spacing: 0
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.rightMargin: 20
+                Layout.topMargin: 4
+                Layout.bottomMargin: 20
+                spacing: 8
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: deleteEntry.close() }
+                PlannerButton {
+                    text: qsTr("Delete")
+                    tone: "dangerSolid"
+                    onClicked: if (planner.removeTime(editor.entry.id)) editor.close()
+                }
+            }
+        }
     }
 }

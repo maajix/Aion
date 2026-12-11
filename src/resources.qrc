@@ -1,6 +1,9 @@
 <RCC>
   <qresource prefix="/">
     <file>Main.qml</file>
+    <file>aion/qmldir</file>
+    <file>aion/Motion.qml</file>
+    <file>aion/Theme.qml</file>
     <file>FocusTimer.qml</file>
     <file>StartupError.qml</file>
     <file alias="aion.png">../pkgbuild/aion.png</file>
@@ -13,6 +16,8 @@
     <file>IconPaths.mjs</file>
     <file>PlannerButton.qml</file>
     <file>PlannerCheckBox.qml</file>
+    <file>PlannerPopup.qml</file>
+    <file>PlannerMenuItem.qml</file>
     <file>GoalSelect.qml</file>
     <file>IntervalStepper.qml</file>
     <file>GoalField.qml</file>
@@ -20,6 +25,7 @@
     <file>PlannerDialog.qml</file>
     <file>TaskEditor.qml</file>
     <file>TaskCard.qml</file>
+    <file>GoalChip.qml</file>
     <file>WeekBoard.qml</file>
     <file>QuickCapture.qml</file>
     <file>GoalOverview.qml</file>

@@ -83,7 +83,9 @@ if [[ "$FILTER" == all || "$FILTER" == qml ]]; then
     if [[ -z "$QMLTEST" ]]; then
         echo "    error: qmltestrunner not found (qt6-declarative-dev-tools); skipping QML suite" >&2
         FAILED+=("qml (qmltestrunner missing)")
-    elif ! { "$QMLTEST" -input tests/qmltests 2>&1 | tee "$BUILD/qml-run.log"; }; then
+    # src is an import path so the components under test can resolve the aion
+    # module (Theme/Motion singletons) that they load through their own imports.
+    elif ! { "$QMLTEST" -input tests/qmltests -import "$ROOT/src" 2>&1 | tee "$BUILD/qml-run.log"; }; then
         FAILED+=("qml")
     fi
 fi

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "IconPaths.mjs" as Icons
+import aion
 
 ColumnLayout {
     id: overview
@@ -76,17 +77,17 @@ ColumnLayout {
         border.color: Qt.alpha(overview.shell.accent, 0.4)
         clip: true
         opacity: 0
-        transform: Translate { id: celebShift; y: 6 }
+        transform: Translate { id: celebShift; y: Motion.riseOffset }
         property bool sparkling: false
         onVisibleChanged: if (visible) {
-            sparkling = !overview.shell.reduceMotion
+            sparkling = !Motion.reduceMotion
             sparkTimer.restart()
-            if (overview.shell.reduceMotion) { opacity = 1; celebShift.y = 0 } else enter.restart()
-        } else { opacity = 0; celebShift.y = 6 }
+            enter.restart()
+        } else { opacity = 0; celebShift.y = Motion.riseOffset }
         ParallelAnimation {
             id: enter
-            NumberAnimation { target: celebration; property: "opacity"; to: 1; duration: 260; easing.type: Easing.OutQuad }
-            NumberAnimation { target: celebShift; property: "y"; to: 0; duration: 260; easing.type: Easing.OutQuad }
+            NumberAnimation { target: celebration; property: "opacity"; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
+            NumberAnimation { target: celebShift; property: "y"; to: 0; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
         }
         Timer { id: sparkTimer; interval: 1800; onTriggered: celebration.sparkling = false }
         Rectangle {
@@ -126,11 +127,11 @@ ColumnLayout {
                             scale: 0.5
                             ParallelAnimation {
                                 running: true
-                                NumberAnimation { target: bar; property: "y"; from: -19.5; to: -50.5; duration: 1200; easing.type: Easing.OutCubic }
-                                NumberAnimation { target: bar; property: "scale"; from: 0.5; to: 0.4; duration: 1200 }
+                                NumberAnimation { target: bar; property: "y"; from: -19.5; to: -50.5; duration: Motion.sparkleRise; easing.type: Easing.OutCubic }
+                                NumberAnimation { target: bar; property: "scale"; from: 0.5; to: 0.4; duration: Motion.sparkleRise }
                                 SequentialAnimation {
-                                    NumberAnimation { target: bar; property: "opacity"; from: 0; to: 0.9; duration: 240 }
-                                    NumberAnimation { target: bar; property: "opacity"; to: 0; duration: 960 }
+                                    NumberAnimation { target: bar; property: "opacity"; from: 0; to: 0.9; duration: Motion.sparkleIn }
+                                    NumberAnimation { target: bar; property: "opacity"; to: 0; duration: Motion.sparkleOut }
                                 }
                             }
                         }
@@ -177,8 +178,8 @@ ColumnLayout {
             implicitWidth: tabRow.implicitWidth + 6
             implicitHeight: tabRow.implicitHeight + 6
             radius: 6
-            color: overview.shell.dark ? "transparent" : "#ebe8e2"
-            border.color: overview.shell.dark ? "#1fffffff" : "#14000000"
+            color: Theme.dark ? "transparent" : Theme.fillHover
+            border.color: Theme.borderHairline
             Row {
                 id: tabRow
                 anchors.centerIn: parent
@@ -287,7 +288,7 @@ ColumnLayout {
                 }
 
                 background: Rectangle {
-                    color: card.hovered ? (overview.shell.dark ? "#18181b" : "#efece7") : overview.shell.panel
+                    color: card.hovered ? Theme.cardHover : overview.shell.panel
                     border.color: overview.shell.edge
                     radius: 12
                     Rectangle {
@@ -316,21 +317,21 @@ ColumnLayout {
                             width: 40
                             height: 40
                             radius: 8
-                            color: overview.shell.dark ? "#1d1d21" : card.modelData.color
+                            color: Theme.dark ? Theme.surfaceSunken : card.modelData.color
                             LineIcon {
                                 id: goalSymbol
                                 anchors.centerIn: parent
                                 visible: name !== ""
                                 width: 18; height: 18
                                 name: Icons.goalIconName(card.modelData.icon)
-                                ink: overview.shell.dark ? card.modelData.color : "#ffffff"
+                                ink: overview.shell.dark ? card.modelData.color : Theme.swatchInk
                             }
                             Label {
                                 anchors.centerIn: parent
                                 visible: !goalSymbol.visible
                                 text: card.modelData.icon
                                 textFormat: Text.PlainText
-                                color: overview.shell.dark ? card.modelData.color : "#ffffff"
+                                color: overview.shell.dark ? card.modelData.color : Theme.swatchInk
                                 font.pixelSize: 19
                             }
                         }

@@ -3,13 +3,13 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
 import "GoalToken.mjs" as Token
+import aion
 
 Item {
     id: capture
     required property string day
     property int goal: 0
     property bool compact: false
-    property bool dark: true
     readonly property var shell: Window.window
     readonly property bool addFirst: shell ? shell.addFirst : false
     property alias field: input
@@ -22,11 +22,11 @@ Item {
     transform: Translate { id: shakeShift }
     SequentialAnimation {
         id: shake
-        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: 72 }
-        NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: 72 }
+        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: -4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 4; duration: Motion.shake }
+        NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: Motion.shake }
     }
 
     property bool dismissed: false
@@ -54,7 +54,7 @@ Item {
     function add(first) {
         if (!shell.setTaskInsertion(first)) return
         if (!input.text.trim()) {
-            if (!(Window.window && Window.window.reduceMotion)) shake.restart()
+            if (!Motion.reduceMotion) shake.restart()
             input.forceActiveFocus()
             return
         }
@@ -85,8 +85,8 @@ Item {
         anchors.fill: parent
         ShapePath {
             strokeWidth: 1
-            strokeColor: capture.dark ? "#2c2c30" : "#d8d4d8"
-            fillColor: capture.dark ? "#151517" : "#ffffff"
+            strokeColor: Theme.borderInput
+            fillColor: Theme.surface
             strokeStyle: ShapePath.DashLine
             dashPattern: [3, 2]
             joinStyle: ShapePath.RoundJoin
@@ -113,7 +113,7 @@ Item {
             Layout.fillWidth: true
             Layout.minimumWidth: 40
             bordered: false
-            placeholderTextColor: capture.dark ? "#535359" : "#8d877f"
+            placeholderTextColor: Theme.placeholderText
             font.pixelSize: 13
             placeholderText: capture.hint
             Accessible.name: placeholderText
@@ -186,17 +186,16 @@ Item {
         }
     }
 
-    Popup {
+    PlannerPopup {
         id: suggestMenu
         readonly property bool noActiveGoals: capture.choosingGoal && capture.tokenQuery === "" && !capture.suggestions.length
         parent: capture
-        y: capture.height + 4
-        width: capture.width
+        gap: 4
+        matchWidth: true
         padding: 5
         visible: input.activeFocus && !capture.dismissed && (capture.suggestions.length > 0 || noActiveGoals)
         closePolicy: Popup.NoAutoClose
         focus: false
-        background: Rectangle { color: capture.dark ? "#222228" : "#ffffff"; border.color: capture.palette.mid; radius: 8 }
         contentItem: ColumnLayout {
             spacing: 0
             Label {
@@ -204,51 +203,31 @@ Item {
                 Layout.fillWidth: true
                 padding: 8
                 text: qsTr("No active goals — create one on the Goals screen.")
-                color: capture.palette.midlight
+                color: Theme.textTertiary
                 wrapMode: Text.WordWrap
             }
             ListView {
                 id: suggestionList
                 visible: count > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.max(0, Math.min(count, 8) * 33 - 1)
+                implicitHeight: Math.min(count, 8) * 32 + Math.max(0, Math.min(count, 8) - 1)
                 clip: true
                 spacing: 1
                 model: capture.suggestions
                 currentIndex: capture.highlighted
                 onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                 ScrollBar.vertical: ScrollBar {}
-                delegate: Rectangle {
+                delegate: PlannerMenuItem {
                     required property var modelData
                     required property int index
-                    width: suggestionList.width
-                    height: 32
-                    radius: 5
-                    color: capture.highlighted === index ? (capture.dark ? "#2c2c33" : "#f1f0ee") : "transparent"
-                    Row {
-                        anchors.verticalCenter: parent.verticalCenter
-                        x: 8
-                        spacing: 8
-                        Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: modelData.color || "#606067" }
-                        Label {
-                            width: Math.max(0, parent.parent.width - 32)
-                            text: modelData.title
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            color: capture.palette.windowText
-                            font.pixelSize: 13
-                        }
-                    }
+                    label: modelData.title
+                    dotColor: String(modelData.color || "#606067")
+                    reserveCheckSlot: false
+                    active: capture.highlighted === index
+                    // Hover drives the same highlight the arrow keys move.
+                    onHoveredChanged: if (hovered) capture.highlighted = index
                     Accessible.role: Accessible.ListItem
-                    Accessible.name: modelData.title
-                    Accessible.onPressAction: capture.pick(modelData)
-                    MouseArea {
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onEntered: capture.highlighted = index
-                        onClicked: capture.pick(modelData)
-                    }
+                    onClicked: capture.pick(modelData)
                 }
             }
         }

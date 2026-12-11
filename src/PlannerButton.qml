@@ -1,25 +1,30 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Window
+import aion
 
+// `tone` carries the destructive variants so call sites never write their own
+// danger colours (docs/ui-guidelines.md, "Colour and theming"):
+//   ""             normal button
+//   "danger"       destructive entry point — danger text and icon, no fill or
+//                  border at rest, Theme.dangerSoft on hover/press
+//   "dangerSolid"  solid Theme.dangerFill with Theme.dangerFillInk; only the
+//                  confirm button of an irreversible confirmation dialog
 Button {
     id: control
     property bool primary: false
     property bool selected: false
     property bool quiet: false
     property bool pill: false
-    property bool danger: false
-    readonly property bool darkTheme: palette.window.hslLightness < 0.5
-    readonly property color dangerInk: darkTheme ? "#e68e83" : "#963d34"
-    readonly property color dangerFill: darkTheme ? "#c98a7c" : "#963d34"
-    readonly property color dangerButtonInk: darkTheme ? "#251413" : "#ffffff"
+    property string tone: ""
+    readonly property bool dangerTextTone: tone === "danger"
+    readonly property bool dangerSolidTone: tone === "dangerSolid"
+    readonly property bool darkTheme: Theme.dark
     property string iconName: ""
     property string trailingIcon: ""
-    property color ink: "#73737a"
+    property color ink: dangerTextTone ? Theme.dangerText : Theme.iconDefault
     padding: 10
-    readonly property bool motion: !(Window.window && Window.window.reduceMotion)
-    scale: control.down && motion ? 0.97 : 1
-    Behavior on scale { enabled: control.motion; NumberAnimation { duration: 140; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1, 1, 1] } }
+    scale: control.down ? Motion.pressScale : 1
+    Behavior on scale { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
     Accessible.role: Accessible.Button
     Accessible.name: control.text !== "" ? control.text : control.iconName
     topPadding: 5
@@ -44,8 +49,9 @@ Button {
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
             color: control.primary ? control.palette.highlightedText
-                : !control.enabled ? "#606068"
-                : control.danger ? control.dangerButtonInk
+                : !control.enabled ? Theme.disabledInk
+                : control.dangerSolidTone ? Theme.dangerFillInk
+                : control.dangerTextTone ? Theme.dangerText
                 : control.hovered || control.selected ? control.palette.windowText
                 : control.quiet ? control.palette.midlight : control.palette.windowText
         }
@@ -66,8 +72,8 @@ Button {
         }
     }
     background: Rectangle {
-        Behavior on color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
-        Behavior on border.color { ColorAnimation { duration: 130; easing.type: Easing.OutCubic } }
+        Behavior on color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
+        Behavior on border.color { ColorAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
         Rectangle {
             visible: control.visualFocus
             anchors.fill: parent
@@ -75,18 +81,22 @@ Button {
             radius: parent.radius + 3
             color: "transparent"
             border.width: 2
-            border.color: control.danger ? Qt.alpha(control.dangerInk, 0.75) : Qt.alpha(control.palette.highlight, 0.65)
+            // One ring, always the normal accent ring — destructive buttons do not
+            // get a red focus ring on top of their own colouring.
+            border.color: Qt.alpha(control.palette.highlight, 0.65)
         }
         color: control.primary ? control.palette.highlight
-            : control.danger ? (control.down ? Qt.darker(control.dangerFill, 1.10) : control.hovered ? Qt.lighter(control.dangerFill, 1.07) : control.dangerFill)
-            : control.selected && !control.darkTheme ? "#ffffff"
+            : control.dangerSolidTone ? (control.down ? Qt.darker(Theme.dangerFill, 1.10) : control.hovered ? Qt.lighter(Theme.dangerFill, 1.07) : Theme.dangerFill)
+            : control.dangerTextTone ? (control.down || control.hovered ? Theme.dangerSoft : "transparent")
+            : control.selected && !control.darkTheme ? Theme.accentInk
             : control.down || control.hovered || control.selected ? control.palette.button
             : control.quiet ? "transparent" : control.palette.base
         radius: control.pill ? height / 2 : 5
-        border.width: control.danger ? 1
+        border.width: control.dangerSolidTone ? 1
+            : control.dangerTextTone ? 0
             : (!control.quiet && !control.primary) || (control.selected && !control.darkTheme) ? 1 : 0
-        border.color: control.danger ? Qt.alpha(control.dangerInk, 0.5)
-            : control.selected && !control.darkTheme ? "#14000000" : (control.darkTheme ? "#1fffffff" : "#29000000")
+        border.color: control.dangerSolidTone ? Qt.alpha(Theme.dangerText, 0.5)
+            : control.selected && !control.darkTheme ? Theme.borderHairline : Theme.borderElevated
         opacity: control.enabled ? 1 : .58
     }
 }

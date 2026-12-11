@@ -7,17 +7,31 @@ it is a list of the ways this interface specifically fails.
 
 ## Colour and theming
 
-- **No unconditional hex on a visible surface.** `Main.qml` exposes `window.dark` plus `ink`,
-  `muted`, `edge`, `panel`, `accent` and `faint`. A screen that needs more resolves its own
-  per-theme tokens next to the rest (`review.barIdle`, `editor.railFill`, `card.hairline`) rather
-  than writing a constant at the point of use. Dark-only hexes survived in the weekly review chart,
-  the goal editor's colour rail, error text and the undo toast because they were written as literals.
+- **All colour comes from the `Theme` singleton** (`src/aion/Theme.qml`, module `aion`; screens write
+  `import aion` and read `Theme.textSecondary` etc.). It owns the dark/light decision (`Theme.dark`,
+  fed once from Main via `Theme.appearance`) and every named role: the core set — `bg`, `surface`,
+  `surfaceRaised`, `surfaceSunken`, `border`, `borderStrong`, `textPrimary`, `textSecondary`,
+  `textTertiary`, `accent`, `accentSoft`, `accentInk`, `danger`, `dangerSoft`, `chartIdle` — plus the
+  supporting tokens it lists. Screens must not declare local named colour properties or write hexes;
+  derive inline where a variant is needed (`Qt.alpha(Theme.border, 0.5)`), and add a role to `Theme`
+  when a new named colour appears. The only other colours allowed are per-goal palette values (data)
+  and data fallbacks for goal dots. Dark-only hexes survived in the weekly review chart, the goal
+  editor's colour rail, error text and the undo toast because they were written as literals before
+  this rule existed. Note: QML rejects property names of the form `onXxx` (signal-handler syntax), so
+  "on-accent" ink is `accentInk`, not `onAccent`.
 - **Contrast is measured in both themes.** `#c8c8cd` value labels looked fine in dark mode and were
   unreadable on a white card. Judge every change against light mode before calling it done.
-- **Destructive colour comes from one place**: `window.danger`. Solid fill with `dangerButtonInk`
-  belongs only on the confirm button of an irreversible confirmation dialog; every other destructive
-  entry point is danger-coloured text and icon with no fill or border, `dangerSoft` on hover.
-  Completing a goal is never red. Per-dialog reds drift apart otherwise.
+- **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
+  `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
+  hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
+  `Theme.dangerFillInk`) only on the confirm button of an irreversible confirmation dialog (delete task,
+  delete recurring series, delete goal, delete time entry). The focus ring stays the single normal accent
+  ring in both tones. Completing a goal is never red. Before this, each site restated its own reds and they
+  drifted: filled buttons inside settings dialogs, tinted custom backgrounds on editor footers, and the
+  goal-delete confirm rendered as an ordinary primary button.
+- **`window.ink / muted / edge / panel / accent / faint / danger` are compatibility aliases** left over
+  from before the `Theme` singleton. New code reads `Theme`; the aliases go next release, so do not add
+  callers to them (same for `window.reduceMotion`, see Motion).
 
 ## Dialogs (Basic style)
 
@@ -41,7 +55,7 @@ it is a list of the ways this interface specifically fails.
 - **Side panels stack below the primary content when the dialog's content width drops under 720px**,
   from one shared constant — `PlannerDialog.narrowBodyWidth` — measured on dialog width, not window
   width; the main window keeps its own 768 and 1024 page breakpoints. Stacked, the panel is full
-  width in the same card style. The constant moves into `Theme` when the theme singleton lands.
+  width in the same card style. The constant is `Theme.dialogStackWidth`.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
@@ -59,9 +73,18 @@ it is a list of the ways this interface specifically fails.
 
 ## Overflow and elision
 
-- **Never ship an ellipsis that hides meaning.** A goal chip that could only fit "Publis…" now
-  collapses to its colour dot and puts the full title in a tooltip. If the text can't be read, it
-  has to be reachable another way; accessible names keep the dropped text too.
+- **The goal chip has one width ladder, in `GoalChip.qml`.** Full name → elided at a word boundary
+  keeping at least eight characters of the name (`Publishing…`, never `Publis…`) → the colour dot
+  alone. No mid-word cuts, no second line, and never wider than the `maxWidth` the call site hands it.
+  Every place that draws a goal pill (task card, focus page, time-entry goal flow) uses that component;
+  per-call-site `elide: Text.ElideRight` on a goal title is how "Review pull requests and land the…"
+  and "Publis…" both ended up in the product. The measurement is driven by the budget the call site
+  passes in, never by the chip's own width, which would be circular inside a layout.
+- **A truncated name stays reachable at every width.** The tooltip reveals it on hover *and* on
+  keyboard focus (the card's goal pill is focusable and opens its menu with Enter or Space), and
+  `Accessible.description` carries the full title always — plus `Accessible.name` in the dot-only
+  state, where nothing of the name is on screen. A tooltip that only answers the mouse is not a
+  fallback for keyboard users.
 - **Tooltips over a scrolling area are parented to `Overlay.overlay`.** An attached tooltip is
   clipped by the week board's flickable, and `ToolTip.background` / `.contentItem` cannot be
   assigned on an attached property — use a standalone `ToolTip { parent: Overlay.overlay }` with a
@@ -69,11 +92,57 @@ it is a list of the ways this interface specifically fails.
 
 ## Popups, menus and pickers
 
-- **One card style for all of them**: rounded themed background, 1px themed border, fade plus slight
-  scale in (180ms), fade out (100ms). The goal picker defines it; the rich-notes link popup and the
-  task card's goal menu were unstyled Basic boxes and read as unfinished next to the rest.
+- **One shell for all of them** (`PlannerPopup`, `src/PlannerPopup.qml`): `Theme.surfaceRaised` fill,
+  1px `Theme.border`, radius 8, 4px padding, a two-slab offset shadow from `Theme.popupShadow`, enter
+  as opacity plus `Motion.enterScale` over `Motion.popover`, exit as opacity over `Motion.exit`. It
+  places itself against `trigger` (defaults to the parent): below by default, flipped above when the
+  side below cannot show it, x clamped into the window. Call sites set flags
+  (`alignRight`, `matchWidth`, `gap`, `preferAbove`) and never write `x:`/`y:` or their own
+  `background:` — before this, every menu restated a card and three of them drifted (radius 6, 7, 8,
+  10; `palette.alternateBase` in one file, `Theme.surface` in another).
+- **One row for all of them** (`PlannerMenuItem`): 32px, radius 6 highlight from `Theme.fillHover`,
+  fixed-width leading check slot so labels line up checked or not, optional icon/colour-dot column,
+  optional trailing shortcut in `Theme.textTertiary`, label elided. Highlight follows hover, the
+  keyboard current item of a focused `ListView`, or an external `active` flag for typeahead lists
+  whose highlight lives outside the view. Destructive rows are `dangerText` only — no fill at rest.
+  Rows used to be raw `ItemDelegate`s with per-file backgrounds (`palette.button`, `fillSelected`,
+  radius 4/5/6), so the same action looked different in every menu.
+- **Menus that move by keyboard are `ListView`s**, not `ColumnLayout` + `Repeater`: arrow keys need
+  `currentItem`, and `Keys.onReturnPressed: currentItem?.clicked()` with the index seeded on open.
+  The app menu, goal filters and the time editor's goal menu were `Repeater`s and could not be walked.
+- **A `ListView` does not size its delegates.** A row left to its own devices is exactly as wide as
+  its text, so the highlight stopped short of the popup edge and a trailing shortcut trailed the label
+  ("Settings Ctrl+,") instead of sitting at the row end. `PlannerMenuItem` binds its own width to
+  `ListView.view.width`, and inside a `Loader` delegate — where the attached view is not reliable — to
+  the loader's width. Call sites must not restate it.
+- **A trailing shortcut is pinned to the row end**: label `Layout.fillWidth`, 8px right padding on the
+  row, and a minimum 24px gap from the label (`Layout.leftMargin: 16` on top of the layout's 8px
+  spacing, so it holds when the label elides). The popup is then wide enough for its longest row —
+  icon + longest label + gap + longest shortcut — measured with hidden `Text` elements whose
+  `implicitWidth` is the widest joined line; never narrower than that.
+- **Shadow is drawn, not blurred.** `MultiEffect`'s shadow pass renders nothing on this software GL
+  stack (and Qt5Compat is not available), so elevation is two translucent offset fills behind the
+  card. Do not reach for a shader shadow here.
 - **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
   last. Selection is a 2px ring offset 2px, never a size change.
+
+### Traps when writing these components
+
+- **`ItemDelegate`'s `text` and `checked` are final.** Redeclaring either in a delegate subclass fails
+  at load with `Cannot override FINAL property`, and the whole window refuses to appear; name the row's
+  own properties something else (`label`, `selected`).
+- **An `id` inside a popup shadows a root property of the same name** for every binding in the file —
+  `readonly property var taskChoices` became a `QQuickListView` once a `ListView { id: taskChoices }`
+  was added below it. Give inner items distinct ids.
+- **A `Rectangle` with no `color` is white**, so a separator or shadow slab drawn as a bare
+  `Rectangle { color: Theme.border }` in a themed popup reads as a white bar. Set the colour in the
+  declaration, and give overlay slabs `"transparent"` until they are positioned.
+- **Layout children have margins, not padding.** `Layout.leftPadding` does not exist and fails at load
+  with `Cannot assign to non-existent property`; per-item spacing adjustments are `Layout.leftMargin`
+  (which, unlike a bare gap, also counts towards the layout's implicit width).
+- **A shell that clamps its own height must remember what it clamped to** (`clampedHeight`) before
+  restoring `implicitHeight`. Unconditionally assigning `height = implicitHeight` on re-placement
+  collapses a popup whose size comes from a content binding (`Math.min(count, 8) * rowHeight`).
 
 ## Icons
 
@@ -91,43 +160,31 @@ it is a list of the ways this interface specifically fails.
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
 
+## Motion
+
+- **All timing comes from the `Motion` singleton** (`src/aion/Motion.qml`, module `aion`; screens
+  write `import aion` and read `Motion.fast` etc.). It owns the ease-out bezier `[0.23, 1, 0.32, 1]`
+  and the durations: `fast` 140 (press, hover), `enter` 180 (dialogs, cards, panels entering),
+  `exit` 100 (fade out), `popover` 150 (popups and menus). Dialog enter is opacity plus scale
+  `Motion.enterScale` to 1; exit is opacity only. QML files must not write literal durations or
+  bezier curves. Decorative loops (live-task dot pulse, agenda now-line breathing, celebration
+  sparks) get named tokens (`pulse`, `nowBreath`, `sparkleRise/In/Out`) and are switched off under
+  reduced motion at the call site with `running` / `enabled` instead of shortened.
+- **Reduced motion lives in the token layer, not at call sites.** `Motion.reduceMotion` is fed once
+  from Main (the way `Theme.appearance` is); `window.reduceMotion` is an alias to be deleted next
+  release. When it is on, durations collapse to a 100 ms fade and movement values (`enterScale`,
+  `pressScale`, `riseOffset`) resolve to their end state — reduced motion degrades feedback to
+  opacity fades instead of removing it. Call sites must not write `reduceMotion ? x : y` ternaries
+  for animation durations, curves or offsets; the tokens already answer that.
+- **Hover and press feedback animates colour, opacity and scale only** — never layout properties
+  (width/height/x/y). Movement that is part of an entrance or shake rides a `Translate` transform,
+  not geometry.
+
 ## Verifying a UI change
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
   **dark and light**. Half of the defects above are invisible in exactly one cell of that matrix.
 - `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
-
-## Agreed with the design side, still to build
-
-Recorded so the next pass starts from decisions already made rather than reopening them.
-
-- **One theme singleton.** `Theme.qml` with `pragma Singleton`, registered as a QML module, owning
-  about fifteen named roles: `bg`, `surface`, `surfaceRaised`, `surfaceSunken`, `border`,
-  `borderStrong`, `textPrimary`, `textSecondary`, `textTertiary`, `accent`, `accentSoft`, `onAccent`,
-  `danger`, `dangerSoft`, `chartIdle`. Each resolves dark and light inside the singleton. Screens may
-  derive inline (`Qt.alpha(Theme.border, 0.5)`), but a new named colour means adding a role, not a
-  local property. `window.ink/muted/edge/panel/accent/faint` stay as aliases for one release, then go;
-  hairline migrates first because `TaskCard` and `GoalEditor` already disagree on it. Goal colours are
-  data, not tokens.
-- **Danger is split.** Solid danger fill only on the confirm button of an irreversible confirmation
-  (delete task, delete recurring, delete past time). Every other destructive entry point is
-  danger-coloured text and icon with no fill or border, hover gets `dangerSoft`. Completing a goal is
-  not destructive: normal secondary button, never red.
-- **Goal chip ladder by available width.** Full name, then elided at a word boundary with at least
-  eight characters visible (`Publish…`, never `Publis…`), then the colour dot alone. No second line.
-  The tooltip appears on keyboard focus as well as hover, and the card's `Accessible.description`
-  carries the full goal name at every width.
-- **Motion values in one place.** Ease-out bezier `[0.23, 1, 0.32, 1]`; durations fast 140 (press,
-  hover), enter 180, exit 100, popover 150; dialog enter is opacity plus scale 0.96 to 1, exit is
-  opacity only; popovers scale from their trigger origin. Everything binds to `preferences.reduceMotion`
-  (exposed as `window.reduceMotion`, already honoured by `PlannerButton`): reduced motion keeps 100ms
-  opacity fades and drops scale and movement instead of removing feedback.
-- **One popup component** (`PlannerPopup`): `surfaceRaised`, 1px border, radius 8, 4px inner padding,
-  shadow, item rows 30 to 32 with a radius 6 highlight and a checkmark slot, origin-aware enter, stays
-  inside the window. The rich-notes link popup, the task card goal menu, `GoalSelect` and ComboBox
-  popups consume it.
-- Order of work: theme singleton and alias migration, motion tokens, `PlannerPopup`, then the danger
-  split and chip ladder.
 
 ## Working rules
 

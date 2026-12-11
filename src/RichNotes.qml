@@ -1,7 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Window
+import aion
 
 ColumnLayout {
     id: notes
@@ -47,25 +47,11 @@ ColumnLayout {
             }
         }
     }
-    Popup {
+    PlannerPopup {
         id: linkPopup
+        autoPlace: false
         y: 36
         width: 280
-        padding: 8
-        background: Rectangle {
-            radius: 8
-            color: notes.palette.alternateBase
-            border.width: 1
-            border.color: notes.palette.window.hslLightness < 0.5 ? "#26ffffff" : "#22000000"
-        }
-        enter: Transition {
-            enabled: !(Window.window && Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 0; to: 1; duration: 150; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-        }
-        exit: Transition {
-            enabled: !(Window.window && Window.window.reduceMotion)
-            NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 100; easing.type: Easing.BezierSpline; easing.bezierCurve: [0.23, 1, 0.32, 1] }
-        }
         onAboutToShow: { linkField.text = "https://"; linkField.selectAll() }
         onOpened: linkField.forceActiveFocus()
         contentItem: TextField {
@@ -80,7 +66,7 @@ ColumnLayout {
             }
         }
     }
-    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: notes.palette.window.hslLightness < 0.5 ? "#36363d" : "#14000000" }
+    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.notesRule }
     ScrollView {
         Layout.fillWidth: true
         Layout.fillHeight: true
@@ -92,8 +78,8 @@ ColumnLayout {
             wrapMode: TextEdit.Wrap
             persistentSelection: true
             color: notes.palette.windowText
-            selectionColor: "#755939"
-            selectedTextColor: "#ffffff"
+            selectionColor: Theme.selection
+            selectedTextColor: Theme.selectionText
             placeholderText: notes.hint
             placeholderTextColor: notes.palette.midlight
             Accessible.name: placeholderText
