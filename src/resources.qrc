@@ -9,6 +9,7 @@
     <file alias="aion.png">../pkgbuild/aion.png</file>
     <file>aion-mark.png</file>
     <file>GoalToken.mjs</file>
+    <file>DateToken.mjs</file>
     <file>ClockTime.mjs</file>
     <file>de.json</file>
     <file>DateField.qml</file>
