@@ -638,6 +638,19 @@ bool Planner::saveTask(int id, const QVariantMap &task)
             .arg(first ? "MIN" : "MAX"), values));
         if (saved && repeat)
             scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
+        // Quick capture passes "undo": the new task lands in the existing undo log so
+        // the feedback toast's "Undo" removes it without a trace. The full editor omits
+        // the flag and keeps its old behaviour.
+        if (saved && !repeat && task.value("undo").toBool()) {
+            const int addedId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
+            pushUndo(tr("Task added"), [this, addedId] {
+                if (!write("BEGIN IMMEDIATE"))
+                    return false;
+                const bool removed = write("UPDATE tasks SET deleted=1 WHERE id=?", {addedId})
+                    && write("DELETE FROM sessions WHERE task=?", {addedId});
+                return finish(removed);
+            });
+        }
         return saved;
     }
     values << replaceFuture << scheduledDay << anchor << replaceFuture << id;

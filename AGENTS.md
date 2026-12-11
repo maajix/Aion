@@ -17,6 +17,15 @@ qmake6 tests/regressions.pro && make -j8 && ./aion-regressions
 `desktopFlows` has a known hover-timing flake under load; reproduce it on a clean `main` build in
 the same session before attributing it to your change.
 
+## QML gotchas that cost time
+
+- **An injected property must not reuse a context-property name.** `QuickCapture` takes its planner
+  as `store`, not `planner`: bindings written *on an instance* (`QuickCapture { day: planner.today }`)
+  resolve names in that instance's scope first, so a same-named property shadows the global context
+  property there and `planner: planner` becomes a self-reference that evaluates to undefined.
+- **`QQmlContext::objectForName` is not recursive.** It finds objects created directly in the root
+  context only; nested ones (a button inside a toast) need `window->findChild<QQuickItem *>("name")`.
+
 ## Pull requests
 
 - One concern per pull request.

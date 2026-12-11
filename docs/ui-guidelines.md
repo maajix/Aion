@@ -59,6 +59,10 @@ it is a list of the ways this interface specifically fails.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
+- **A count pill on a nav label reserves its own width in that label's padding.** The Inbox badge is
+  anchored inside the tab button; without `rightPadding: 6 + badge.implicitWidth` when it shows, the
+  label runs under the number as the count changes. Keep the number out of the visual label and in
+  the accessible name (`"Inbox, %1 waiting"`), so screen readers get one clean phrase.
 
 ## Panels and rails
 
@@ -179,6 +183,14 @@ it is a list of the ways this interface specifically fails.
 - **Hover and press feedback animates colour, opacity and scale only** — never layout properties
   (width/height/x/y). Movement that is part of an entrance or shake rides a `Translate` transform,
   not geometry.
+
+## Copy and translation
+
+- **A new user-visible string lands with its `de.json` entry in the same commit.** The Inbox capture
+  placeholder shipped as English `What's next?` inside the German UI, and two strings on the same
+  screen (`Add goal`, the undo label `Task deleted`) had been missing for releases — all three were
+  only caught by screenshotting the `de` column of the matrix. Every `qsTr`/`tr` addition needs its
+  map entry, and dead entries for strings that were renamed away get deleted in the same change.
 
 ## Verifying a UI change
 

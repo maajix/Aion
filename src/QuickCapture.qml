@@ -8,8 +8,17 @@ import aion
 Item {
     id: capture
     required property string day
+    // The planner is injected rather than read from the global context property, so tests
+    // can stub it. It is deliberately *not* called `planner`: a binding written on an
+    // instance (`QuickCapture { day: planner.today }`) resolves names in that instance's
+    // own scope first, so a same-named property would shadow the context property there.
+    required property var store
     property int goal: 0
     property bool compact: false
+    // The Inbox capture always puts new entries on top and asks for the undo toast,
+    // whatever the shared Top/Bottom device setting says (issue #21).
+    property bool pinNewToTop: false
+    property bool undoFeedback: false
     readonly property var shell: Window.window
     readonly property bool addFirst: shell ? shell.addFirst : false
     property alias field: input
@@ -33,7 +42,7 @@ Item {
     property int highlighted: 0
     property bool choosingGoal: false
     readonly property var tokenQuery: Token.query(input.text)
-    readonly property var suggestions: tokenQuery === null || dismissed ? [] : Token.suggestions(planner.goals, tokenQuery)
+    readonly property var suggestions: tokenQuery === null || dismissed ? [] : Token.suggestions(store.goals, tokenQuery)
     function pick(goal) {
         if (choosingGoal) {
             save(input.text.slice(0, input.text.lastIndexOf("#")).trim(), goal.id)
@@ -45,20 +54,23 @@ Item {
         input.forceActiveFocus()
     }
     function save(title, goalId) {
-        if (title && planner.saveTask(0, {title: title, day: capture.day, goal: goalId, first: addFirst})) {
+        if (title && store.saveTask(0, {title: title, day: capture.day, goal: goalId,
+                                          first: capture.pinNewToTop || addFirst,
+                                          undo: capture.undoFeedback})) {
             choosingGoal = false
             input.clear()
         }
         input.forceActiveFocus()
     }
     function add(first) {
-        if (!shell.setTaskInsertion(first)) return
+        // A pinned capture must not flip the shared Top/Bottom preference on its way in.
+        if (!pinNewToTop && !shell.setTaskInsertion(first)) return
         if (!input.text.trim()) {
             if (!Motion.reduceMotion) shake.restart()
             input.forceActiveFocus()
             return
         }
-        const resolved = Token.resolve(input.text, planner.goals, capture.goal)
+        const resolved = Token.resolve(input.text, store.goals, capture.goal)
         const title = resolved.title
         const taggedGoal = resolved.goal
         if (title && goalWork && !taggedGoal) {
@@ -140,6 +152,8 @@ Item {
             }
         }
         Rectangle {
+            objectName: "insertionToggle"
+            visible: !capture.pinNewToTop
             Layout.alignment: Qt.AlignVCenter
             implicitWidth: toggles.implicitWidth + 4
             implicitHeight: 28
