@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import QtQuick.Shapes
 import "GoalToken.mjs" as Token
+import "DateToken.mjs" as Dates
 import aion
 
 Item {
@@ -38,6 +39,57 @@ Item {
         NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: Motion.shake }
     }
 
+    // --- Natural date/time detection (issue #26) ---------------------------------
+    // Reference day for relative words ("morgen", "next friday"); empty disables
+    // recognition entirely, which keeps token-free captures bit-identical to before.
+    property string today: ""
+    // Spans ("start:end" into the raw text) the user pulled back into the title
+    // with Backspace or a chip's ×; reset on the next edit, like `dismissed`.
+    property var dateExcluded: []
+    readonly property var dateParse: Dates.parse(input.text, capture.today, capture.dateExcluded)
+    // What the chips show: a parsed day, or today when only a clock was found —
+    // exactly what save() will resolve (criterion 5 keeps preview and result equal).
+    readonly property string previewDay: capture.dateParse.day !== "" ? capture.dateParse.day
+        : (capture.dateParse.clock !== "" && capture.today !== "" ? capture.today : "")
+    readonly property bool dayTokenExplicit: capture.dateParse.tokens.some(t => t.kind === "day")
+    function excludeDateToken(kind) {
+        const spans = capture.dateParse.tokens.filter(t => t.kind === kind)
+            .map(t => t.start + ":" + t.end)
+        if (!spans.length) return
+        capture.dateExcluded = capture.dateExcluded.concat(spans)
+        input.forceActiveFocus()
+    }
+    // Backspace at the end of a date word pulls that token back into the title
+    // instead of deleting characters — one press per token. Returns whether the
+    // key was consumed; the keystroke itself is covered by the regressions suite.
+    function pullBackLastDateToken() {
+        const tokens = capture.dateParse.tokens
+        const last = tokens[tokens.length - 1]
+        if (!last || capture.suggestions.length || input.selectedText
+            || input.cursorPosition !== last.end) return false
+        capture.dateExcluded = capture.dateExcluded.concat([last.start + ":" + last.end])
+        return true
+    }
+    // Esc drops the detection (chips and marks) but keeps every character typed.
+    function dropDateDetection() {
+        const tokens = capture.dateParse.tokens
+        if (!tokens.length) return false
+        capture.dateExcluded = tokens.map(t => t.start + ":" + t.end)
+        return true
+    }
+    // Chip label: a relative word when the day is near, the local weekday and
+    // date otherwise. The stub planner in tests has no formatter; the raw ISO
+    // day is a legible fallback there and never shows up with the real one.
+    function dayChipLabel() {
+        const key = Dates.relativeKey(capture.previewDay, capture.today)
+        if (key === "today") return qsTr("Today")
+        if (key === "tomorrow") return qsTr("Tomorrow")
+        if (key === "overmorrow") return qsTr("Day after tomorrow")
+        if (typeof store.localDayLabel === "function" && store.localeRevision !== undefined)
+            return store.localDayLabel(store.localeRevision, capture.previewDay, "ddd d.M.")
+        return capture.previewDay
+    }
+
     property bool dismissed: false
     property int highlighted: 0
     property bool choosingGoal: false
@@ -45,7 +97,9 @@ Item {
     readonly property var suggestions: tokenQuery === null || dismissed ? [] : Token.suggestions(store.goals, tokenQuery)
     function pick(goal) {
         if (choosingGoal) {
-            save(input.text.slice(0, input.text.lastIndexOf("#")).trim(), goal.id)
+            const raw = input.text.slice(0, input.text.lastIndexOf("#")).trim()
+            const when = Dates.parse(raw, capture.today, capture.dateExcluded)
+            capture.save(when.title, goal.id, when)
             return
         }
         input.text = Token.complete(input.text, goal)
@@ -53,11 +107,21 @@ Item {
         highlighted = 0
         input.forceActiveFocus()
     }
-    function save(title, goalId) {
-        if (title && store.saveTask(0, {title: title, day: capture.day, goal: goalId,
-                                          first: capture.pinNewToTop || addFirst,
-                                          undo: capture.undoFeedback})) {
+    // `when` is the date parse of the text the title came from; save never
+    // re-reads the field so pulled-back spans stay honoured. A clock only ever
+    // travels with a day: a parsed one, the capture's own, or — for inbox-style
+    // captures without a fixed day — today (issue #26 criterion 5).
+    function save(title, goalId, when) {
+        let day = when.day || capture.day
+        if (!day && when.clock)
+            day = capture.today
+        const data = {title: title, day: day, goal: goalId,
+                      first: capture.pinNewToTop || addFirst, undo: capture.undoFeedback}
+        if (when.clock && day)
+            data.clock = when.clock
+        if (title && store.saveTask(0, data)) {
             choosingGoal = false
+            dateExcluded = []
             input.clear()
         }
         input.forceActiveFocus()
@@ -70,11 +134,21 @@ Item {
             input.forceActiveFocus()
             return
         }
-        const resolved = Token.resolve(input.text, store.goals, capture.goal)
+        // Date words leave the title before the goal tag is resolved, so
+        // "review next friday #team" still finds the goal (#26).
+        const when = Dates.parse(input.text, capture.today, capture.dateExcluded)
+        if (!when.title.trim()) {
+            // Nothing but a date word — same feedback as an empty line.
+            if (!Motion.reduceMotion) shake.restart()
+            input.forceActiveFocus()
+            return
+        }
+        const resolved = Token.resolve(when.title, store.goals, capture.goal)
         const title = resolved.title
         const taggedGoal = resolved.goal
         if (title && goalWork && !taggedGoal) {
-            if (tokenQuery === null) input.text = title + " #"
+            // Append to the raw text so date words and their chips survive the prompt.
+            if (tokenQuery === null) input.text = input.text + " #"
             input.cursorPosition = input.length
             choosingGoal = true
             dismissed = false
@@ -82,7 +156,7 @@ Item {
             input.forceActiveFocus()
             return
         }
-        save(title, taggedGoal)
+        save(title, taggedGoal, when)
     }
 
     DropArea {
@@ -133,6 +207,7 @@ Item {
                 if (capture.tokenQuery === null) capture.choosingGoal = false
                 capture.dismissed = false
                 capture.highlighted = 0
+                capture.dateExcluded = []
             }
             onAccepted: {
                 if (capture.suggestions.length) capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)])
@@ -140,15 +215,139 @@ Item {
             }
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape) {
+                    // Esc steps back one layer at a time: menu, then date chips,
+                    // then the field itself (#26 — dropping detection keeps the text).
                     if (suggestMenu.visible) capture.dismissed = true
-                    else focus = false
+                    else if (!capture.dropDateDetection()) focus = false
                     event.accepted = true
+                    return
+                }
+                if (event.key === Qt.Key_Backspace) {
+                    if (capture.pullBackLastDateToken()) event.accepted = true
                     return
                 }
                 if (!capture.suggestions.length) return
                 if (event.key === Qt.Key_Down) { capture.highlighted = Math.min(capture.suggestions.length - 1, capture.highlighted + 1); event.accepted = true }
                 else if (event.key === Qt.Key_Up) { capture.highlighted = Math.max(0, capture.highlighted - 1); event.accepted = true }
                 else if (event.key === Qt.Key_Tab) { capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)]); event.accepted = true }
+            }
+
+            // Soft marks behind date words showing what Enter will resolve; the
+            // field itself keeps the raw text until then (#26).
+            Repeater {
+                model: capture.dateParse.tokens
+                delegate: Item {
+                    required property var modelData
+                    objectName: "dateMark"
+                    z: -1
+                    // TextField exposes neither availableHeight nor contentX — reading them
+                    // yields undefined and silently collapses the mark to (0,0). Short captures
+                    // never scroll; when they do, hide the marks instead of misplacing them.
+                    readonly property real innerWidth: input.width - input.leftPadding - input.rightPadding
+                    visible: input.contentWidth <= innerWidth
+                    x: input.leftPadding + preMark.width
+                    y: input.topPadding + (input.height - input.topPadding - input.bottomPadding - preMark.height) / 2
+                    width: fullMark.width - preMark.width
+                    height: preMark.height
+                    TextMetrics { id: preMark; font: input.font; text: input.text.slice(0, modelData.start) }
+                    TextMetrics { id: fullMark; font: input.font; text: input.text.slice(0, modelData.end) }
+                    Rectangle { anchors.fill: parent; radius: 3; color: Theme.accentSoft }
+                }
+            }
+        }
+
+        // Live preview chips: what Enter will schedule. A chip's × pulls the words
+        // back into the title, exactly like Backspace at the word's end (#26).
+        Row {
+            objectName: "dateChips"
+            visible: capture.previewDay !== "" || capture.dateParse.clock !== ""
+            Layout.alignment: Qt.AlignVCenter
+            spacing: 4
+
+            Rectangle {
+                objectName: "dayChip"
+                visible: capture.previewDay !== ""
+                height: 22
+                radius: 5
+                color: Theme.accentSoft
+                Accessible.name: capture.dayChipLabel()
+                width: dayChipRow.width + 12
+                Row {
+                    id: dayChipRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    LineIcon { name: "calendar"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.textSecondary }
+                    Text {
+                        text: capture.dayChipLabel()
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Rectangle {
+                        objectName: "dayChipRemove"
+                        // The implicit today of a clock-only line has no words to pull back.
+                        visible: capture.dayTokenExplicit
+                        width: 14; height: 14
+                        radius: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: dayChipRemoveArea.containsMouse ? Theme.controlHover : "transparent"
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Keep as title text")
+                        Keys.onSpacePressed: capture.excludeDateToken("day")
+                        Keys.onReturnPressed: capture.excludeDateToken("day")
+                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.textTertiary }
+                        MouseArea {
+                            id: dayChipRemoveArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: capture.excludeDateToken("day")
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                objectName: "clockChip"
+                visible: capture.dateParse.clock !== ""
+                height: 22
+                radius: 5
+                color: Theme.accentSoft
+                Accessible.name: capture.dateParse.clock
+                width: clockChipRow.width + 12
+                Row {
+                    id: clockChipRow
+                    anchors.centerIn: parent
+                    spacing: 4
+                    LineIcon { name: "clock"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.textSecondary }
+                    Text {
+                        text: capture.dateParse.clock
+                        font.pixelSize: 11
+                        color: Theme.textSecondary
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Rectangle {
+                        objectName: "clockChipRemove"
+                        width: 14; height: 14
+                        radius: 3
+                        anchors.verticalCenter: parent.verticalCenter
+                        color: clockChipRemoveArea.containsMouse ? Theme.controlHover : "transparent"
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Keep as title text")
+                        Keys.onSpacePressed: capture.excludeDateToken("clock")
+                        Keys.onReturnPressed: capture.excludeDateToken("clock")
+                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.textTertiary }
+                        MouseArea {
+                            id: clockChipRemoveArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: capture.excludeDateToken("clock")
+                        }
+                    }
+                }
             }
         }
         Rectangle {

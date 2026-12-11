@@ -1122,6 +1122,7 @@ ApplicationWindow {
                             // against the nav edge (issue #21 review).
                             store: planner
                             day: ""
+                            today: planner.today
                             pinNewToTop: true
                             undoFeedback: true
                             hint: qsTr("What's next?")
@@ -1204,6 +1205,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             store: planner
                                             day: planner.today
+                                            today: planner.today
                                                                     goalWork: modelData === "goal"
                                             goal: goalWork ? window.captureGoal() : 0
                                             hint: goalWork ? qsTr("Add goal work…") : qsTr("Add a task…")
