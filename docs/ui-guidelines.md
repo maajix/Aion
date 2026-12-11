@@ -63,6 +63,33 @@ it is a list of the ways this interface specifically fails.
   anchored inside the tab button; without `rightPadding: 6 + badge.implicitWidth` when it shows, the
   label runs under the number as the count changes. Keep the number out of the visual label and in
   the accessible name (`"Inbox, %1 waiting"`), so screen readers get one clean phrase.
+- **A block at the top of a page rides the page's rhythm — its side insets and its vertical spacing —
+  not the nav edge.** The Inbox capture field was pinned outside the scroll area: flush against the
+  navigation bar (0px above, while every other page opens its first content 45px below the header)
+  with a 62px void under it before its own "Inbox" heading. It now sits in the scroll flow under the
+  heading — title, then field, then list, inside the same 32/20px insets — like every other page. A
+  control floating above the title of the page it belongs to reads as misplaced however it is padded;
+  entry fields go below their heading and share the layout's spacing, never a second top rhythm.
+
+## Reference measurements (Referenzmaße)
+
+Measured from the running app at **1150×780, dark, `de`, Qt 6.8.2 offscreen, commit `c3e2440`**, by
+reading scene geometry (`mapToScene`) — not by eye. Future UI reviews check against these numbers
+instead of taste questions. Where Home and Plan disagree, the majority value is the reference and
+the deviation is noted.
+
+| Measurement | Home | Plan (WeekBoard) | Reference |
+| --- | --- | --- | --- |
+| Page side inset | 32 px (20 px below 620 px window width) | header content 32 px; the week carousel runs edge-to-edge | **32 px / 20 px** |
+| Nav bar → first page content (title top, nav bottom = 56) | 45 px | 43 px | **45 px**; Plan is 2 px tighter (fixed header: `outerColumn` top margin 41 + grid offset) |
+| Input field height | QuickCapture shell 42 px, inner GoalField 36 px | identical (compact capture measures the same) | **42 px shell / 36 px field** |
+| Input left padding | GoalField `leftPadding: 10`; inside a capture the text starts 12 px from the box edge (2 px shell inset) | identical | **10 px** (+2 inside QuickCapture) |
+| Task row height | 69 px single-line; grows with wrapped title (~+42 px per extra line) | same component, same measurements in compact columns | **content-driven, base 69 px** |
+| Row gap in task lists | 9 px | 7 px inside a day column's stack | per list — Home 9, Plan 7; do not mix |
+| Section label → next content | 18 px visual (micro-label centred in a 32 px row + 9 px layout spacing) | day header block is 34 px incl. underline; 6 px below to the capture field | different roles — micro-labels ride section spacing, day headers sit 6 px over their column's field |
+
+The Inbox page matches this table after the padding fix: heading at nav+45, side insets 32/20, and
+the capture is the shared `QuickCapture` component (42/36, padding 10) — no per-page overrides.
 
 ## Panels and rails
 
@@ -196,6 +223,10 @@ it is a list of the ways this interface specifically fails.
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
   **dark and light**. Half of the defects above are invisible in exactly one cell of that matrix.
+- **Screenshots of new or changed UI go up on the GitHub issue under discussion** (and inline in the
+  pull request), so the owner's review path has them without opening artifacts: fresh images with the
+  fix attached as a comment to the issue, not only described in text. The Inbox padding defect lived
+  for a whole round of review inside screenshots nobody had looked at on the issue.
 - `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
 
 ## Working rules

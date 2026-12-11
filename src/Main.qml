@@ -1069,21 +1069,6 @@ ApplicationWindow {
                     onEditTask: (task, source) => taskEditor.showTask(task, "", source)
                 }
 
-                QuickCapture {
-                    id: inboxCapture
-                    objectName: "inboxCapture"
-                    visible: window.page === "backlog"
-                    Layout.fillWidth: true
-                    store: planner
-                    day: ""
-                    pinNewToTop: true
-                    undoFeedback: true
-                    hint: qsTr("What's next?")
-                    // Opening the Inbox puts the cursor straight in the field (issue #21).
-                    onVisibleChanged: if (visible) Qt.callLater(() => field.forceActiveFocus())
-                    Component.onCompleted: if (visible) Qt.callLater(() => field.forceActiveFocus())
-                }
-
                 AgendaTimeline {
                     visible: window.page === "calendar"
                     Layout.fillWidth: true
@@ -1125,6 +1110,24 @@ ApplicationWindow {
                             Layout.bottomMargin: window.page === "home" ? 12 : 9
                             Layout.preferredHeight: item ? item.implicitHeight : 0
                             sourceComponent: headerComp
+                        }
+
+                        QuickCapture {
+                            id: inboxCapture
+                            objectName: "inboxCapture"
+                            visible: window.page === "backlog"
+                            Layout.fillWidth: true
+                            // Below the "Inbox" heading like every other page's first block,
+                            // inside the page's side insets and vertical rhythm — not flush
+                            // against the nav edge (issue #21 review).
+                            store: planner
+                            day: ""
+                            pinNewToTop: true
+                            undoFeedback: true
+                            hint: qsTr("What's next?")
+                            // Opening the Inbox puts the cursor straight in the field (issue #21).
+                            onVisibleChanged: if (visible) Qt.callLater(() => field.forceActiveFocus())
+                            Component.onCompleted: if (visible) Qt.callLater(() => field.forceActiveFocus())
                         }
 
                         GoalOverview {
