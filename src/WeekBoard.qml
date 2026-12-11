@@ -104,6 +104,7 @@ ListView {
             QuickCapture {
                 visible: dayColumn.day >= planner.today
                 Layout.fillWidth: true
+                store: planner
                 compact: true
                 day: dayColumn.day
                 goal: board.shell.captureGoal()

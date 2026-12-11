@@ -9,6 +9,8 @@ Rectangle {
     required property var task
     required property var shell
     property bool compact: false
+    // Shows the Inbox triage buttons ("Today" / "Tomorrow") on hover (issue #21).
+    property bool triage: false
     property bool reorderEnabled: false
     property bool homeDrag: false
     property int completedStackCount: 0
@@ -428,6 +430,26 @@ Rectangle {
                 Accessible.name: card.completedStackExpanded ? qsTr("Collapse completed tasks")
                     : qsTr("Show all %1 completed tasks").arg(card.completedStackCount)
                 onClicked: card.toggleCompleted()
+            }
+            PlannerButton {
+                visible: card.triage && !card.done && (hover.hovered || activeFocus)
+                text: qsTr("Today")
+                quiet: true
+                implicitHeight: 22
+                padding: 4
+                font.pixelSize: 12
+                Accessible.name: qsTr("Move to today")
+                onClicked: card.shell.triageTask(card.task.id, 0)
+            }
+            PlannerButton {
+                visible: card.triage && !card.done && (hover.hovered || activeFocus)
+                text: qsTr("Tomorrow")
+                quiet: true
+                implicitHeight: 22
+                padding: 4
+                font.pixelSize: 12
+                Accessible.name: qsTr("Move to tomorrow")
+                onClicked: card.shell.triageTask(card.task.id, 1)
             }
             PlannerButton {
                 visible: !card.done && (hover.hovered || card.shell.active.task === card.task.id || activeFocus)

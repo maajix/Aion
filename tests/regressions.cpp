@@ -62,6 +62,19 @@ QPoint centerOf(QQuickItem *item)
 {
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
 }
+
+// Load Main.qml the way main.cpp wires it, so a slot can drive the real window.
+QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, DevicePreferences &preferences)
+{
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return nullptr;
+    return qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+}
 }
 
 class Regressions : public QObject
@@ -92,6 +105,13 @@ private slots:
     void backupSection();
     void restartAfterRestore();
     void restoredNoticeAfterRestart();
+    void quickCaptureUndo();
+    void quickCaptureWhitespaceRejected();
+    void quickCaptureInsertsOnTop();
+    void inboxBadgeCountsUndated();
+    void inboxTriage();
+    void inboxCaptureFlow();
+    void startPagePreference();
 };
 
 void Regressions::signedReleaseAssets()
@@ -1041,6 +1061,218 @@ void Regressions::restoredNoticeAfterRestart()
     Planner secondLaunch(path);
     QVERIFY(secondLaunch.ready());
     QVERIFY(secondLaunch.takeRestoreNotice().isEmpty());
+}
+
+void Regressions::quickCaptureUndo()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    // A captured task carries the title only: no day, no goal.
+    QVERIFY(planner.saveTask(0, {{"title", "Call the plumber"}, {"undo", true}}));
+    QCOMPARE(planner.tasks().size(), 1);
+    const auto task = planner.tasks().first().toMap();
+    QCOMPARE(task.value("title").toString(), QString("Call the plumber"));
+    QVERIFY(task.value("day").isNull());
+    QVERIFY(task.value("goal").isNull());
+
+    // The capture lands in the existing undo log, and undo removes it without a trace.
+    QVERIFY(planner.canUndo());
+    QCOMPARE(planner.undoLabel(), QString("Task added"));
+    QVERIFY(planner.undo());
+    QVERIFY(planner.tasks().isEmpty());
+    QVERIFY(!planner.canUndo());
+
+    // The full editor path (no undo flag) keeps its old behaviour.
+    QVERIFY(planner.saveTask(0, {{"title", "From the editor"}}));
+    QVERIFY(!planner.canUndo());
+}
+
+void Regressions::quickCaptureWhitespaceRejected()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    // Whitespace-only titles never create a task, not even through quick capture.
+    QVERIFY(!planner.saveTask(0, {{"title", "  \t  "}, {"undo", true}}));
+    QVERIFY(planner.tasks().isEmpty());
+    QVERIFY(!planner.canUndo());
+
+    // Surrounding whitespace is trimmed off the stored title.
+    QVERIFY(planner.saveTask(0, {{"title", "  Ship the docs  "}, {"undo", true}}));
+    QCOMPARE(planner.tasks().first().toMap().value("title").toString(), QString("Ship the docs"));
+}
+
+void Regressions::quickCaptureInsertsOnTop()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "One"}, {"undo", true}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Two"}, {"first", true}, {"undo", true}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Three"}, {"first", true}, {"undo", true}}));
+
+    const auto titles = [&planner] {
+        QStringList list;
+        for (const auto &entry : planner.tasks())
+            list << entry.toMap().value("title").toString();
+        return list;
+    };
+    QCOMPARE(titles(), (QStringList{"Three", "Two", "One"}));
+
+    // Undoing the newest capture leaves the earlier ones untouched.
+    QVERIFY(planner.undo());
+    QCOMPARE(titles(), (QStringList{"Two", "One"}));
+}
+
+void Regressions::inboxBadgeCountsUndated()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Undated one"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated two"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Scheduled today"}, {"day", planner.today()}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+
+    // Inbox sits directly after Home and is renamed from "Unscheduled".
+    QCOMPARE(window->property("page").toString(), QString("home"));
+    const auto menu = window->property("menu").toList();
+    QVERIFY(menu.size() >= 2);
+    QCOMPARE(menu.at(0).toMap().value("page").toString(), QString("home"));
+    QCOMPARE(menu.at(1).toMap().value("page").toString(), QString("backlog"));
+    QCOMPARE(menu.at(1).toMap().value("label").toString(), QString("Inbox"));
+
+    // The badge counts exactly the undated tasks.
+    QCOMPARE(window->property("inboxCount").toInt(), 2);
+    QCOMPARE(window->property("inboxBadgeText").toString(), QString("2"));
+
+    // …and stops at "99+" instead of widening the nav item. One bulk statement keeps this
+    // fast; the rows are undated by construction (day stays NULL).
+    QStringList rows;
+    for (int i = 0; i < 103; ++i)
+        rows << QStringLiteral("('Extra %1','',0,0,0,%2)").arg(i).arg(i + 1);
+    const auto statement = QStringLiteral(
+        "INSERT INTO tasks (title,notes,estimate,priority,repeat,rank) VALUES ") + rows.join(QLatin1Char(','));
+    bool seeded = false;
+    for (int attempt = 0; attempt < 5 && !seeded; ++attempt) {
+        seeded = execute(path, statement);
+        if (!seeded)
+            QTest::qWait(60); // the planner connection may still be finishing its own write
+    }
+    QVERIFY(seeded);
+    planner.refresh();
+    QCOMPARE(window->property("inboxCount").toInt(), 105);
+    QCOMPARE(window->property("inboxBadgeText").toString(), QString("99+"));
+}
+
+void Regressions::inboxTriage()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Undated one"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated two"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QCOMPARE(window->property("inboxCount").toInt(), 2);
+
+    // Triage "today" sets today's date; the task leaves the inbox. The day is taken
+    // from planner.today at click time, so a late-night click gets the right day.
+    const auto first = findRow(planner.tasks(), "title", "Undated one").value("id").toInt();
+    QVariant moved;
+    QVERIFY(QMetaObject::invokeMethod(window, "triageTask", Q_RETURN_ARG(QVariant, moved),
+                                      Q_ARG(QVariant, first), Q_ARG(QVariant, 0)));
+    QVERIFY(moved.toBool());
+    QCOMPARE(findRow(planner.tasks(), "id", first).value("day").toString(), planner.today());
+    QCOMPARE(window->property("inboxCount").toInt(), 1);
+
+    // Triage "tomorrow" sets the day after today — month and year boundaries included.
+    const auto second = findRow(planner.tasks(), "title", "Undated two").value("id").toInt();
+    moved = {};
+    QVERIFY(QMetaObject::invokeMethod(window, "triageTask", Q_RETURN_ARG(QVariant, moved),
+                                      Q_ARG(QVariant, second), Q_ARG(QVariant, 1)));
+    QVERIFY(moved.toBool());
+    QCOMPARE(findRow(planner.tasks(), "id", second).value("day").toString(),
+             planner.shiftDay(planner.today(), 1));
+    QCOMPARE(window->property("inboxCount").toInt(), 0);
+    QCOMPARE(window->property("inboxBadgeText").toString(), QString(""));
+
+    // Triage rides the existing undo log ("Moved to …"), so it can be undone.
+    QVERIFY(planner.canUndo());
+}
+
+void Regressions::inboxCaptureFlow()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+
+    // Opening the Inbox puts the cursor in the capture field.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    // Empty or whitespace-only Enter creates nothing.
+    const int before = planner.tasks().size();
+    QTest::keyClick(window, Qt::Key_Return);
+    field->setProperty("text", QStringLiteral("   "));
+    QTest::keyClick(window, Qt::Key_Return);
+    QCOMPARE(planner.tasks().size(), before);
+
+    // Enter captures a title-only task; it lands on top and the field stays open.
+    field->setProperty("text", QStringLiteral("Buy milk"));
+    QTest::keyClick(window, Qt::Key_Return);
+    const auto captured = findRow(planner.tasks(), "title", "Buy milk");
+    QVERIFY(!captured.isEmpty());
+    QVERIFY(captured.value("day").isNull());
+    QVERIFY(captured.value("goal").isNull());
+    QCOMPARE(planner.tasks().first().toMap().value("title").toString(), QString("Buy milk"));
+    QCOMPARE(field->property("text").toString(), QString(""));
+
+    // The feedback toast offers "Undo", and one click removes the task without a trace.
+    auto *toast = qmlContext(window)->objectForName("undoToast");
+    QVERIFY(toast);
+    QTRY_VERIFY(toast->property("visible").toBool());
+    auto *undoButton = window->findChild<QQuickItem *>("undoToastButton");
+    QVERIFY(undoButton);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(undoButton));
+    QTRY_VERIFY(findRow(planner.tasks(), "title", "Buy milk").isEmpty());
+    QCOMPARE(window->property("inboxCount").toInt(), 1);
+}
+
+void Regressions::startPagePreference()
+{
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("startPage", QStringLiteral("backlog")));
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QCOMPARE(window->property("page").toString(), QString("backlog"));
 }
 
 QTEST_MAIN(Regressions)

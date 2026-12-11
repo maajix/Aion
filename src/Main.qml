@@ -40,7 +40,7 @@ ApplicationWindow {
     palette.midlight: muted
     palette.highlight: accent
     palette.highlightedText: Theme.accentInk
-    property string page: "home"
+    property string page: devicePreferences.value("startPage", "home")
     property var releaseUpdates: null
     function openUpdate() {
         if (!releaseUpdates.canInstall || !releaseUpdates.installUpdate())
@@ -140,15 +140,18 @@ ApplicationWindow {
     property string previousPage: "home"
     readonly property var menu: [
         {page: "home", label: qsTr("Home")},
+        {page: "backlog", label: qsTr("Inbox")},
         {page: "plan", label: qsTr("Plan")},
         {page: "calendar", label: qsTr("Calendar")},
-        {page: "backlog", label: qsTr("Unscheduled")},
         {page: "goals", label: qsTr("Goals")},
         {page: "focus", label: qsTr("Focus")},
         {page: "review", label: qsTr("Weekly review")},
         {page: "settings", label: qsTr("Settings")}
     ]
     readonly property var allTasks: planner.tasks
+    // Everything without a day is waiting in the Inbox; the nav badge counts exactly those.
+    readonly property int inboxCount: allTasks.filter(task => !task.day).length
+    readonly property string inboxBadgeText: inboxCount === 0 ? "" : (inboxCount > 99 ? qsTr("99+") : String(inboxCount))
     readonly property real todaySeconds: {
         if (page !== "home") return 0
         const tasks = allTasks
@@ -182,6 +185,8 @@ ApplicationWindow {
         property bool namedColors: devicePreferences.value("namedColors", false)
         property string language: devicePreferences.value("language", "en")
         property bool addFirst: devicePreferences.value("addFirst", false)
+        // Which screen greets you on start: "home" or the Inbox ("backlog").
+        property string startPage: devicePreferences.value("startPage", "home")
         property bool experimentalUpdates: devicePreferences.value("experimentalUpdates", false)
         property string skippedUpdate: devicePreferences.value("skippedUpdate", "")
         onLanguageChanged: { localizer.setLanguage(language); planner.refresh() }
@@ -290,6 +295,13 @@ ApplicationWindow {
     }
 
     function setTaskInsertion(first) { return preferences.save("addFirst", first) }
+
+    // Triage from the Inbox: "Today" or "Tomorrow" puts a date on an undated task. The day
+    // comes from planner.today at click time, so a click just after midnight moves it to the
+    // new day; moveTask already offers "Moved to …" in the undo toast.
+    function triageTask(id, daysAhead) {
+        return planner.moveTask(id, planner.shiftDay(planner.today, daysAhead))
+    }
 
     function completeFocused() {
         if (focusedTask.id) planner.setDone(focusedTask.id, true)
@@ -478,6 +490,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequence: "H"; enabled: window.keysFree; onActivated: window.navigate("home") }
+    Shortcut { sequence: "I"; enabled: window.keysFree; onActivated: window.navigate("backlog") }
     Shortcut { sequence: "P"; enabled: window.keysFree; onActivated: window.navigate("plan") }
     Shortcut { sequence: "C"; enabled: window.keysFree; onActivated: window.navigate("calendar") }
     Shortcut { sequence: "G"; enabled: window.keysFree; onActivated: window.navigate("goals") }
@@ -530,7 +543,7 @@ ApplicationWindow {
         sequence: "Tab"
         enabled: window.keysFree
         onActivated: {
-            const order = ["home", "plan", "calendar", "focus", "goals", "review"]
+            const order = ["home", "backlog", "plan", "calendar", "focus", "goals", "review"]
             const i = order.indexOf(window.page)
             window.navigate(order[(i + 1) % order.length])
         }
@@ -539,7 +552,7 @@ ApplicationWindow {
         sequence: "Shift+Tab"
         enabled: window.keysFree
         onActivated: {
-            const order = ["home", "plan", "calendar", "focus", "goals", "review"]
+            const order = ["home", "backlog", "plan", "calendar", "focus", "goals", "review"]
             const i = order.indexOf(window.page)
             window.navigate(order[(i + order.length - 1) % order.length])
         }
@@ -553,16 +566,46 @@ ApplicationWindow {
     component NavigationTabs: RowLayout {
         spacing: 2
         Repeater {
-            model: ["home", "plan", "calendar", "focus", "goals", "review"]
+            model: ["home", "backlog", "plan", "calendar", "focus", "goals", "review"]
             delegate: PlannerButton {
                 required property string modelData
+                readonly property bool showsBadge: modelData === "backlog" && window.inboxBadgeText !== ""
                 text: modelData === "review" ? qsTr("Review") : window.menu.find(item => item.page === modelData).label
                 selected: window.page === modelData
                 quiet: true
                 implicitHeight: 34
                 leftPadding: 11
-                rightPadding: 11
+                // Room for the count pill so the label never runs under it.
+                rightPadding: showsBadge ? 6 + inboxBadge.implicitWidth : 11
+                Accessible.name: modelData === "backlog" && window.inboxBadgeText
+                    ? qsTr("Inbox, %1 waiting").arg(window.inboxBadgeText) : text
                 onClicked: window.navigate(modelData)
+
+                // The Inbox count travels with the nav item, so a full inbox is visible
+                // from every page (issue #21).
+                Rectangle {
+                    id: inboxBadge
+                    objectName: "inboxBadge"
+                    anchors.right: parent.right
+                    anchors.rightMargin: 5
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: Math.max(17, badgeCount.implicitWidth + 9)
+                    implicitHeight: 16
+                    radius: 8
+                    color: Theme.surfaceRaised
+                    border.width: 1
+                    border.color: Theme.pillBorder
+                    visible: parent.showsBadge || opacity > 0
+                    opacity: parent.showsBadge ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: Motion.fast; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut } }
+                    Text {
+                        id: badgeCount
+                        anchors.centerIn: parent
+                        text: window.inboxBadgeText
+                        font.pixelSize: 10
+                        color: Theme.textSecondary
+                    }
+                }
             }
         }
     }
@@ -725,7 +768,7 @@ ApplicationWindow {
                 label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
             {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
             {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
-            {icon: "list", label: qsTr("Unscheduled"), key: "", act: "backlog"}
+            {icon: "list", label: qsTr("Inbox"), key: "", act: "backlog"}
         ].concat(window.releaseUpdates
             ? [{icon: "arrow-down-to-line", label: qsTr("Check for updates"), key: "", act: "updates"}] : [])
         // row paddings 8 + 8, icon slot 16, two 8px layout gaps, popup padding 4 + 4, plus the
@@ -1027,10 +1070,18 @@ ApplicationWindow {
                 }
 
                 QuickCapture {
+                    id: inboxCapture
+                    objectName: "inboxCapture"
                     visible: window.page === "backlog"
                     Layout.fillWidth: true
+                    store: planner
                     day: ""
-                    hint: qsTr("Add an unscheduled task")
+                    pinNewToTop: true
+                    undoFeedback: true
+                    hint: qsTr("What's next?")
+                    // Opening the Inbox puts the cursor straight in the field (issue #21).
+                    onVisibleChanged: if (visible) Qt.callLater(() => field.forceActiveFocus())
+                    Component.onCompleted: if (visible) Qt.callLater(() => field.forceActiveFocus())
                 }
 
                 AgendaTimeline {
@@ -1148,6 +1199,7 @@ ApplicationWindow {
                                             Component.onCompleted: if (modelData === "goal") window.goalCaptureField = field
                                             visible: modelData === "goal" || (modelData === "other" && window.showOther)
                                             Layout.fillWidth: true
+                                            store: planner
                                             day: planner.today
                                                                     goalWork: modelData === "goal"
                                             goal: goalWork ? window.captureGoal() : 0
@@ -1163,6 +1215,7 @@ ApplicationWindow {
                                                 Layout.bottomMargin: stackDepth * 6
                                                 task: modelData
                                                 shell: window
+                                                triage: window.page === "backlog"
                                                 homeDrag: window.page === "home"
                                                 reorderEnabled: homeDrag
                                                 completedStackCount: taskSection.completed[0]?.id === task.id ? taskSection.completed.length : 0
@@ -1174,8 +1227,21 @@ ApplicationWindow {
                                         }
                                         Label {
                                             visible: !tasks.length && window.page === "backlog"
-                                            text: window.page === "backlog" ? qsTr("No unscheduled tasks.")
-                                                : qsTr("No tasks in this section.")
+                                            text: qsTr("Inbox zero — nothing is waiting to be planned.")
+                                            color: window.muted
+                                        }
+                                        Label {
+                                            visible: !tasks.length && window.page === "backlog"
+                                            text: qsTr("Type above to capture the next thought, or drag a task back here.")
+                                            color: window.faint
+                                            font.pixelSize: 12
+                                            wrapMode: Text.WordWrap
+                                            Layout.fillWidth: true
+                                            Layout.maximumWidth: 420
+                                        }
+                                        Label {
+                                            visible: !tasks.length && window.page !== "backlog"
+                                            text: qsTr("No tasks in this section.")
                                             color: window.muted
                                         }
                                     }
@@ -1405,6 +1471,7 @@ ApplicationWindow {
 
     Rectangle {
         id: undoToast
+        objectName: "undoToast"
         visible: false
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
@@ -1415,12 +1482,30 @@ ApplicationWindow {
         color: window.palette.alternateBase
         border.color: Theme.borderStrong
         z: 3
+        transform: Translate { id: toastRise }
+        // Enters with a short fade and rise; hiding stays instant so the toast never
+        // lags behind the next capture.
+        ParallelAnimation {
+            id: toastEnter
+            NumberAnimation {
+                target: undoToast; property: "opacity"
+                from: 0; to: 1
+                duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut
+            }
+            NumberAnimation {
+                target: toastRise; property: "y"
+                from: Motion.riseOffset; to: 0
+                duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut
+            }
+        }
+        onVisibleChanged: if (visible) { opacity = 0; toastRise.y = Motion.riseOffset; toastEnter.restart() }
         RowLayout {
             id: undoContent
             anchors.centerIn: parent
             spacing: 13
             Label { text: planner.undoLabel; color: window.ink; font.pixelSize: 13 }
             Button {
+                objectName: "undoToastButton"
                 text: qsTr("Undo   Ctrl+Z")
                 font.pixelSize: 12
                 padding: 5
@@ -1748,6 +1833,7 @@ ApplicationWindow {
         ]
         readonly property var destinations: [
             {page: "home", label: qsTr("Home"), key: "H"},
+            {page: "backlog", label: qsTr("Inbox"), key: "I"},
             {page: "plan", label: qsTr("Plan"), key: "P"},
             {page: "calendar", label: qsTr("Calendar"), key: "C"},
             {page: "focus", label: qsTr("Focus"), key: "F"},
@@ -1768,7 +1854,7 @@ ApplicationWindow {
                 .concat(query ? window.allTasks.filter(task => task.title.toLocaleLowerCase().includes(query)
                         || (task.notes || "").toLocaleLowerCase().includes(query)).slice(0, 6)
                     .map(task => ({group: qsTr("TASKS"), label: task.title, icon: "check",
-                    key: task.day || qsTr("Unscheduled"), plain: true,
+                    key: task.day || qsTr("Inbox"), plain: true,
                     notes: task.notes, run: () => taskEditor.showTask(task, "")})) : [])
                 .concat(planner.goals.filter(goal => !goal.archived).map(goal => ({group: qsTr("GOALS"), label: goal.title, icon: "target",
                     notes: goal.noteSummary, run: () => window.navigate("goals")})))

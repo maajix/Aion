@@ -284,6 +284,16 @@ GridLayout {
         icon: "target"
 
         Setting {
+            label: qsTr("Start page")
+            description: qsTr("Which screen greets you when Aion opens.")
+            Segmented {
+                options: [qsTr("Home"), qsTr("Inbox")]
+                current: preferences.settings.startPage === "backlog" ? 1 : 0
+                onPicked: index => preferences.settings.save("startPage", index === 1 ? "backlog" : "home")
+            }
+        }
+
+        Setting {
             label: qsTr("Weekly target")
             description: qsTr("Set a weekly target for time spent on goals.")
             Rectangle {
