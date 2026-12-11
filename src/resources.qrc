@@ -24,6 +24,7 @@
     <file>PlannerDialog.qml</file>
     <file>TaskEditor.qml</file>
     <file>TaskCard.qml</file>
+    <file>GoalChip.qml</file>
     <file>WeekBoard.qml</file>
     <file>QuickCapture.qml</file>
     <file>GoalOverview.qml</file>

@@ -241,6 +241,10 @@ PlannerDialog {
                         delegate: PlannerButton {
                             id: goalChip
                             required property var modelData
+                            // The pill's interior budget: the row width minus the button's own
+                            // horizontal padding, so a long goal name degrades through GoalChip's
+                            // ladder instead of being cut mid-word by the label's elide.
+                            readonly property int chipBudget: Math.max(20, editor.availableWidth - 24)
                             width: Math.min(implicitWidth, editor.availableWidth)
                             text: modelData.title
                             selected: editor.goalId === modelData.id
@@ -248,22 +252,15 @@ PlannerDialog {
                             pill: true
                             implicitHeight: 26
                             font.pixelSize: 11
-                            contentItem: RowLayout {
-                                spacing: 5
-                                Rectangle {
-                                    Layout.preferredWidth: 7
-                                    Layout.preferredHeight: 7
-                                    radius: 4
-                                    color: goalChip.modelData.color
-                                }
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: goalChip.text
-                                    font: goalChip.font
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                    color: goalChip.selected || goalChip.hovered ? editor.palette.windowText : editor.palette.midlight
-                                }
+                            contentItem: GoalChip {
+                                goalName: goalChip.modelData.title
+                                dotColor: goalChip.modelData.color
+                                textSize: 11
+                                textColor: goalChip.selected || goalChip.hovered
+                                    ? editor.palette.windowText : editor.palette.midlight
+                                maxWidth: goalChip.chipBudget
+                                hovered: goalChip.hovered
+                                focused: goalChip.visualFocus
                             }
                             background: Rectangle {
                                 radius: height / 2
@@ -321,14 +318,8 @@ PlannerDialog {
                 id: deleteButton
                 visible: !!editor.entry.id
                 text: qsTr("Delete")
+                tone: "danger"
                 implicitHeight: 36
-                palette.windowText: Theme.dangerText
-                background: Rectangle {
-                    radius: 5
-                    color: deleteButton.hovered ? Qt.alpha(deleteButton.palette.windowText, 0.20)
-                        : Qt.alpha(deleteButton.palette.windowText, 0.12)
-                    border.color: deleteButton.visualFocus ? editor.palette.highlight : "transparent"
-                }
                 onClicked: deleteEntry.open()
             }
             Item { Layout.fillWidth: true }
@@ -424,7 +415,6 @@ PlannerDialog {
         implicitWidth: 400
         width: Math.min(implicitWidth, parent.width - 28)
         title: editor.isPastWeek(editor.entry.entryDay) ? qsTr("Delete from a previous week?") : qsTr("Delete this time entry?")
-        standardButtons: Dialog.Yes | Dialog.Cancel
         contentItem: ColumnLayout {
             Label {
                 Layout.fillWidth: true
@@ -434,6 +424,24 @@ PlannerDialog {
                 color: editor.palette.midlight
             }
         }
-        onAccepted: if (planner.removeTime(editor.entry.id)) editor.close()
+        footer: ColumnLayout {
+            // The Basic style places the footer outside the dialog padding, so it
+            // carries its own inset like every other confirmation footer. A Layout
+            // has no padding properties — the inset goes on the inner row's margins.
+            spacing: 0
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Layout.rightMargin: 20
+                Layout.topMargin: 4
+                Layout.bottomMargin: 20
+                spacing: 8
+                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: deleteEntry.close() }
+                PlannerButton {
+                    text: qsTr("Delete")
+                    tone: "dangerSolid"
+                    onClicked: if (planner.removeTime(editor.entry.id)) editor.close()
+                }
+            }
+        }
     }
 }

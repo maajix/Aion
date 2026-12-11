@@ -454,7 +454,7 @@ PlannerDialog {
                 PlannerButton {
                     iconName: "trash"
                     text: editor.compact ? qsTr("Delete task") : qsTr("Delete…")
-                    quiet: true
+                    tone: "danger"
                     font.pixelSize: 13
                     onClicked: editor.requestDelete()
                 }
@@ -630,7 +630,7 @@ PlannerDialog {
                 PlannerButton {
                     iconName: "trash"
                     text: qsTr("Delete task")
-                    quiet: true
+                    tone: "danger"
                     font.pixelSize: 13
                     onClicked: editor.requestDelete()
                 }
@@ -860,7 +860,7 @@ PlannerDialog {
                 PlannerButton {
                     visible: !!editor.repeatRule.repeat
                     text: qsTr("Stop repeating")
-                    danger: true
+                    tone: "danger"
                     onClicked: {
                         if (!editor.task.id || planner.stopRepeating(editor.task.id)) {
                             editor.repeatRule = {repeat: 0}
@@ -1041,7 +1041,7 @@ PlannerDialog {
                 }
                 PlannerButton {
                     text: qsTr("Delete")
-                    danger: true
+                    tone: "dangerSolid"
                     implicitHeight: 36
                     onClicked: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
                     Keys.onReturnPressed: if (editor.removeNow(pastDelete.scope)) pastDelete.close()
@@ -1159,7 +1159,7 @@ PlannerDialog {
                 PlannerButton {
                     id: deleteConfirm
                     text: qsTr("Delete")
-                    danger: true
+                    tone: "dangerSolid"
                     onClicked: {
                         const scope = deleteDialog.currentIndex
                         deleteDialog.close()

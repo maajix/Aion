@@ -281,49 +281,30 @@ Rectangle {
                 }
             }
 
-            Item {
+            FocusScope {
                 id: chip
                 readonly property bool linked: !!card.task.goalTitle
                 readonly property int cap: card.compact
                     ? Math.max(32, card.width - 99 - (card.shell.active.task === card.task.id ? 72 : 0)
                         - (card.task.hasNextOccurrence ? 23 : 0))
                     : 195
-                // A goal name that would only fit as "Publis…" reads as noise: show the
-                // colour dot alone and reveal the full title in a tooltip.
-                readonly property bool dotOnly: linked && chipLabel.implicitWidth > cap - 28
-                Layout.preferredWidth: dotOnly ? 24 : Math.min(chipLabel.implicitWidth + 28, cap)
+                // The width ladder (full name → word-boundary elision → dot only)
+                // lives in GoalChip; the pill is its content plus horizontal padding.
+                Layout.preferredWidth: chip.linked
+                    ? Math.min(goalChip.implicitWidth + 14, cap)
+                    : Math.min(addGoalLabel.implicitWidth + 28, cap)
                 Layout.preferredHeight: 20
-                // The card sits inside a clipped flickable, so the tooltip lives in the
-                // overlay and is positioned from the chip; style matches the goal picker.
-                ToolTip {
-                    id: chipTip
-                    parent: Overlay.overlay
-                    visible: chipArea.containsMouse && chip.dotOnly
-                    delay: 350
-                    padding: 8
-                    text: card.task.goalTitle || ""
-                    readonly property point origin: chipArea.containsMouse
-                        ? chip.mapToItem(Overlay.overlay, 0, chip.height + 6) : Qt.point(0, 0)
-                    x: origin.x
-                    y: origin.y
-                    background: Rectangle {
-                        radius: 6
-                        color: card.shell.palette.alternateBase
-                        border.color: card.shell.edge
-                    }
-                    contentItem: Label {
-                        text: chipTip.text
-                        textFormat: Text.PlainText
-                        color: card.shell.ink
-                        font.pixelSize: 12
-                    }
-                }
+                // The chip opens the goal menu, so make it keyboard-reachable; that is
+                // also where GoalChip's truncation tooltip can appear on focus.
+                activeFocusOnTab: true
+                Keys.onReturnPressed: goalMenu.open()
+                Keys.onSpacePressed: goalMenu.open()
                 Rectangle {
                     anchors.fill: parent
                     radius: 10
                     visible: chip.linked
                     color: chipArea.containsMouse ? card.shell.palette.button : "transparent"
-                    border.color: card.shell.edge
+                    border.color: chip.activeFocus ? Theme.accent : card.shell.edge
                 }
                 Shape {
                     visible: !chip.linked
@@ -341,20 +322,33 @@ Rectangle {
                         PathArc { x: 10; y: 0.5; radiusX: 9.5; radiusY: 9.5 }
                     }
                 }
+                GoalChip {
+                    id: goalChip
+                    visible: chip.linked
+                    x: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    goalName: card.task.goalTitle || ""
+                    dotColor: card.task.goalColor || card.shell.faint
+                    textColor: card.shell.muted
+                    textSize: 10
+                    maxWidth: Math.max(20, chip.cap - 14)
+                    hovered: chipArea.containsMouse
+                    focused: chip.activeFocus
+                }
                 RowLayout {
+                    visible: !chip.linked
                     anchors.fill: parent
                     anchors.leftMargin: 8
                     anchors.rightMargin: 6
                     spacing: 6
-                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: chip.linked ? (card.task.goalColor || card.shell.faint) : card.shell.faint }
+                    Rectangle { Layout.preferredWidth: 7; Layout.preferredHeight: 7; radius: 4; color: card.shell.faint }
                     Label {
-                        id: chipLabel
-                        visible: !chip.dotOnly
+                        id: addGoalLabel
                         Layout.fillWidth: true
-                        text: chip.linked ? card.task.goalTitle : qsTr("Add goal")
+                        text: qsTr("Add goal")
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
-                        color: chip.linked ? card.shell.muted : card.shell.faint
+                        color: card.shell.faint
                         font.pixelSize: 10
                     }
                 }
@@ -362,6 +356,7 @@ Rectangle {
                     id: chipArea
                     anchors.fill: parent
                     hoverEnabled: true
+                    focus: true // a click puts keyboard focus on the chip, like any button
                     cursorShape: Qt.PointingHandCursor
                     Accessible.role: Accessible.Button
                     Accessible.name: chip.linked
