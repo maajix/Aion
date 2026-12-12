@@ -575,8 +575,9 @@ ApplicationWindow {
                 quiet: true
                 implicitHeight: 34
                 leftPadding: 11
-                // Room for the count pill so the label never runs under it.
-                rightPadding: showsBadge ? 6 + inboxBadge.implicitWidth : 11
+                // Reserved room for the count pill: inset from the tab edge plus a clear gap
+                // after the label, so neither ever crowds the other (docs/ui-guidelines.md).
+                rightPadding: showsBadge ? 12 + inboxBadge.implicitWidth : 11
                 Accessible.name: modelData === "backlog" && window.inboxBadgeText
                     ? qsTr("Inbox, %1 waiting").arg(window.inboxBadgeText) : text
                 onClicked: window.navigate(modelData)
@@ -587,9 +588,10 @@ ApplicationWindow {
                     id: inboxBadge
                     objectName: "inboxBadge"
                     anchors.right: parent.right
-                    anchors.rightMargin: 5
+                    anchors.rightMargin: 6
                     anchors.verticalCenter: parent.verticalCenter
-                    implicitWidth: Math.max(17, badgeCount.implicitWidth + 9)
+                    // Single digits get a true circle; longer counts grow into a pill.
+                    implicitWidth: Math.max(implicitHeight, badgeCount.implicitWidth + 9)
                     implicitHeight: 16
                     radius: 8
                     color: Theme.surfaceRaised
@@ -601,6 +603,9 @@ ApplicationWindow {
                     Text {
                         id: badgeCount
                         anchors.centerIn: parent
+                        // Optical centring: digits have no descender, so pure line-box
+                        // centring leaves them ~1px high inside the circle.
+                        anchors.verticalCenterOffset: 1
                         text: window.inboxBadgeText
                         font.pixelSize: 10
                         color: Theme.textSecondary

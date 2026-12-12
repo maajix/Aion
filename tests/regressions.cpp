@@ -109,6 +109,7 @@ private slots:
     void quickCaptureWhitespaceRejected();
     void quickCaptureInsertsOnTop();
     void inboxBadgeCountsUndated();
+    void navBadgeRoundCentredAndSpaced();
     void inboxTriage();
     void inboxCaptureFlow();
     void startPagePreference();
@@ -1171,6 +1172,73 @@ void Regressions::inboxBadgeCountsUndated()
     planner.refresh();
     QCOMPARE(window->property("inboxCount").toInt(), 105);
     QCOMPARE(window->property("inboxBadgeText").toString(), QString("99+"));
+}
+
+// The count pill must read as a circle with one optically centred digit and clear space to
+// the label (owner report): width == height for single digits, no crowding of the label, and
+// the number inside with even side margins. Optical vertical nudging is deliberately not
+// asserted here — it is judged from screenshots.
+void Regressions::navBadgeRoundCentredAndSpaced()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Undated one"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QCOMPARE(window->property("inboxBadgeText").toString(), QString("1"));
+
+    QList<QQuickItem *> visibleBadges;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (item->objectName() == QLatin1String("inboxBadge") && item->isVisible())
+            visibleBadges.append(item);
+        for (auto *child : item->childItems())
+            walk(child);
+    };
+    walk(window->contentItem());
+    QCOMPARE(visibleBadges.size(), 1);
+    auto *badge = visibleBadges.first();
+
+    // A single digit gets a true circle.
+    QVERIFY2(qFuzzyCompare(badge->width(), badge->height()),
+             qPrintable(QStringLiteral("pill is %1x%2, not round").arg(badge->width()).arg(badge->height())));
+
+    auto *text = badge->childItems().value(0);
+    QVERIFY(text && text->inherits("QQuickText"));
+
+    // The number sits inside the pill with even margins left and right.
+    const QPointF bp = badge->mapToScene(QPointF(0, 0));
+    const QPointF tp = text->mapToScene(QPointF(0, 0));
+    const qreal leftMargin = tp.x() - bp.x();
+    const qreal rightMargin = bp.x() + badge->width() - (tp.x() + text->width());
+    QVERIFY2(leftMargin >= 3.0 && rightMargin >= 3.0 && qAbs(leftMargin - rightMargin) <= 1.5,
+             qPrintable(QStringLiteral("number margins l=%1 r=%2").arg(leftMargin).arg(rightMargin)));
+
+    // The label keeps clear space: the badge is never crammed against the tab text.
+    auto *button = badge->parentItem();
+    QVERIFY(button);
+    QQuickItem *caption = nullptr;
+    std::function<void(QQuickItem *)> findCaption = [&](QQuickItem *item) {
+        if (caption || item == badge)
+            return;
+        if (item->inherits("QQuickText") && item != text) {
+            const QString t = item->property("text").toString();
+            if (!t.isEmpty() && item->isVisible()) {
+                caption = item;
+                return;
+            }
+        }
+        for (auto *child : item->childItems())
+            findCaption(child);
+    };
+    findCaption(button);
+    QVERIFY(caption);
+    const qreal gap = bp.x() - (caption->mapToScene(QPointF(caption->width(), 0)).x());
+    QVERIFY2(gap >= 4.0, qPrintable(QStringLiteral("label-to-pill gap %1 px").arg(gap)));
 }
 
 void Regressions::inboxTriage()
