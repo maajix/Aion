@@ -56,6 +56,16 @@ it is a list of the ways this interface specifically fails.
   from one shared constant — `PlannerDialog.narrowBodyWidth` — measured on dialog width, not window
   width; the main window keeps its own 768 and 1024 page breakpoints. Stacked, the panel is full
   width in the same card style. The constant is `Theme.dialogStackWidth`.
+- **Every modal editor with a side rail must apply that breakpoint itself — a fixed-width column in
+  an unguarded layout silently runs past the dialog edge.** The task editor's 230px details rail was
+  plain beside content at any window width: below ~760px the DATE/REPEAT/GOAL block clipped off the
+  right edge. The duty is per-editor, not inherited: `GoalEditor` had `readonly property bool
+  stacked: <dialog>.width < Theme.dialogStackWidth; columns: stacked ? 1 : 2`, and every new modal
+  body needs the same check or it fails at narrow widths on day one. Keep notes and any divider in
+  one grid cell (a hairline as its own column makes `columns` read 3 and breaks the test); give the
+  rail `Layout.fillWidth: stacked` with margins matching the content column when stacked. Manual
+  check: open a task at a 560px-wide window — details stack under the notes, nothing clipped; at
+  ≥720px the layout is unchanged.
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.

@@ -112,6 +112,7 @@ private slots:
     void inboxTriage();
     void inboxCaptureFlow();
     void startPagePreference();
+    void taskEditorStacksWhenNarrow();
 };
 
 void Regressions::signedReleaseAssets()
@@ -1273,6 +1274,107 @@ void Regressions::startPagePreference()
     auto *window = loadMainWindow(engine, planner, preferences);
     QVERIFY(window);
     QCOMPARE(window->property("page").toString(), QString("backlog"));
+}
+
+void Regressions::taskEditorStacksWhenNarrow()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Stack check"}, {"day", planner.today()}}));
+    // A goal whose name is guaranteed to truncate in the details rail (issue #38 criterion 3).
+    const QString longGoal = QStringLiteral("Wochenbericht und Review der Pull requests für die Abrechnung");
+    QVERIFY(planner.saveGoal(0, longGoal, "", "#f97316", ""));
+    const auto task = findRow(planner.tasks(), "title", "Stack check");
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+
+    auto *editor = qmlContext(window)->objectForName("taskEditor");
+    QVERIFY(editor);
+    QVERIFY(QMetaObject::invokeMethod(editor, "showTask", QVariant(task), QVariant(""), QVariant()));
+    QTRY_VERIFY(editor->property("visible").toBool());
+    QVERIFY(editor->property("modalMode").toBool());
+
+    // The modal body must expose the GoalEditor stacking breakpoint; without it the
+    // fixed-width details rail runs past the dialog edge on narrow windows (issue #38).
+    const auto modalBody = [editor] {
+        for (auto *item : editor->findChildren<QQuickItem *>())
+            if (item->property("stacked").isValid() && item->property("columns").isValid())
+                return item;
+        return static_cast<QQuickItem *>(nullptr);
+    };
+    QTRY_VERIFY(modalBody());
+
+    const auto isNotes = [](QQuickItem *item) { return item->property("placeholderText").toString() == "Notes"; };
+    const auto isDateLabel = [](QQuickItem *item) { return item->property("text").toString() == "DATE"; };
+    auto *notes = visibleItem(window->contentItem(), isNotes);
+    auto *date = visibleItem(window->contentItem(), isDateLabel);
+    QVERIFY(notes);
+    QVERIFY(date);
+
+    // Wide dialog: today's two-column layout — the details rail sits beside the notes.
+    QVERIFY(!modalBody()->property("stacked").toBool());
+    QCOMPARE(modalBody()->property("columns").toInt(), 2);
+    QTRY_VERIFY(date->mapToScene(QPointF(0, 0)).x() > notes->mapToScene(QPointF(notes->width(), 0)).x());
+
+    // A goal name truncated by the fixed-width rail stays reachable in full through an
+    // overlay tooltip (issue #38 criterion 3). Repeater delegates are only attached to the
+    // visual tree — their QObject parent is null — so search childItems() down to the row's
+    // label and then that delegate's own children for the ToolTip carrying the full title.
+    const std::function<QQuickItem *(QQuickItem *, const QString &)> findText =
+        [&findText](QQuickItem *root, const QString &needle) -> QQuickItem * {
+            if (!root)
+                return nullptr;
+            if (root->property("text").toString() == needle)
+                return root;
+            for (auto *kid : root->childItems())
+                if (auto *hit = findText(kid, needle))
+                    return hit;
+            return nullptr;
+        };
+    const std::function<bool(QObject *)> hasFullGoalTip =
+        [&hasFullGoalTip, &longGoal](QObject *root) {
+            for (auto *child : root->children()) {
+                if (QByteArrayView(child->metaObject()->className()).startsWith("ToolTip_")
+                    && child->property("text").toString() == longGoal)
+                    return true;
+                if (hasFullGoalTip(child))
+                    return true;
+            }
+            return false;
+        };
+    QTRY_VERIFY(findText(modalBody(), longGoal));
+    auto *goalLabel = findText(modalBody(), longGoal);
+    QVERIFY(goalLabel->implicitWidth() > goalLabel->width());  // truncated in the wide rail
+    QVERIFY(hasFullGoalTip(goalLabel->parentItem()->parentItem()));
+
+    // Below Theme.dialogStackWidth (720) the rail stacks under the content.
+    window->resize(640, 500);
+    QTRY_VERIFY(modalBody()->property("stacked").toBool());
+    QCOMPARE(modalBody()->property("columns").toInt(), 1);
+    QTRY_VERIFY(date->mapToScene(QPointF(0, 0)).y() >= notes->mapToScene(QPointF(0, notes->height())).y());
+
+    // Even at the window's minimum width nothing runs past the dialog edge: the details
+    // scroll column itself spans the body inside its margins (its inner column may be
+    // taller than the clipped viewport by design). The modal grid fills the dialog.
+    window->resize(560, 500);
+    QTRY_VERIFY(modalBody()->property("stacked").toBool());
+    auto *rail = date->parentItem();
+    while (rail && !rail->property("availableWidth").isValid())
+        rail = rail->parentItem();
+    QVERIFY(rail);
+    QVERIFY(rail->width() > modalBody()->width() * 0.5);
+    const QRectF railInBody = rail->mapRectToItem(modalBody(), QRectF(0, 0, rail->width(), rail->height()));
+    QVERIFY(QRectF(0, 0, modalBody()->width(), modalBody()->height()).contains(railInBody));
+
+    // Stacked, the rail spans the body so long names fit again — no tooltip is needed.
+    goalLabel = findText(modalBody(), longGoal);
+    QVERIFY(goalLabel->implicitWidth() <= goalLabel->width());
 }
 
 QTEST_MAIN(Regressions)
