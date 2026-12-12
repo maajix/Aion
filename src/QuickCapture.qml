@@ -8,6 +8,9 @@ import aion
 
 Item {
     id: capture
+    // Marks this row for Main's Tab shortcut (#31 B1): focus inside a capture keeps
+    // Tab for chip-to-chip movement instead of switching pages.
+    readonly property bool captureKeepsTabFocus: true
     required property string day
     // The planner is injected rather than read from the global context property, so tests
     // can stub it. It is deliberately *not* called `planner`: a binding written on an
@@ -203,6 +206,11 @@ Item {
             font.pixelSize: 13
             placeholderText: capture.hint
             Accessible.name: placeholderText
+            // #31 B1: route Tab to the first visible chip button — with a clock-only line
+            // the day × is hidden, so "first" must mean first *visible* (null keeps the
+            // implicit chain while no chips are up).
+            KeyNavigation.tab: dayChipRemove.visible ? dayChipRemove
+                             : clockChipRemove.visible ? clockChipRemove : null
             onTextEdited: {
                 if (capture.tokenQuery === null) capture.choosingGoal = false
                 capture.dismissed = false
@@ -276,27 +284,34 @@ Item {
                     id: dayChipRow
                     anchors.centerIn: parent
                     spacing: 4
-                    LineIcon { name: "calendar"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.textSecondary }
+                    LineIcon { name: "calendar"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.accent }
                     Text {
                         text: capture.dayChipLabel()
                         font.pixelSize: 11
-                        color: Theme.textSecondary
+                        color: Theme.accent
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Rectangle {
+                        id: dayChipRemove
                         objectName: "dayChipRemove"
                         // The implicit today of a clock-only line has no words to pull back.
                         visible: capture.dayTokenExplicit
                         width: 14; height: 14
                         radius: 3
                         anchors.verticalCenter: parent.verticalCenter
-                        color: dayChipRemoveArea.containsMouse ? Theme.controlHover : "transparent"
+                        color: dayChipRemoveArea.containsMouse || activeFocus ? Theme.controlHover : "transparent"
+                        border.width: activeFocus ? 1 : 0
+                        border.color: Theme.accent
                         activeFocusOnTab: true
+                        // The hop is wired by hand so the order stays input → day × → clock ×
+                        // regardless of tree layout churn (#31 B1); without a clock chip,
+                        // null keeps the implicit chain.
+                        KeyNavigation.tab: clockChipRemove.visible ? clockChipRemove : null
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Keep as title text")
                         Keys.onSpacePressed: capture.excludeDateToken("day")
                         Keys.onReturnPressed: capture.excludeDateToken("day")
-                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.textTertiary }
+                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.accent }
                         MouseArea {
                             id: dayChipRemoveArea
                             anchors.fill: parent
@@ -320,25 +335,31 @@ Item {
                     id: clockChipRow
                     anchors.centerIn: parent
                     spacing: 4
-                    LineIcon { name: "clock"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.textSecondary }
+                    LineIcon { name: "clock"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.accent }
                     Text {
                         text: capture.dateParse.clock
                         font.pixelSize: 11
-                        color: Theme.textSecondary
+                        color: Theme.accent
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Rectangle {
+                        id: clockChipRemove
                         objectName: "clockChipRemove"
                         width: 14; height: 14
                         radius: 3
                         anchors.verticalCenter: parent.verticalCenter
-                        color: clockChipRemoveArea.containsMouse ? Theme.controlHover : "transparent"
+                        color: clockChipRemoveArea.containsMouse || activeFocus ? Theme.controlHover : "transparent"
+                        border.width: activeFocus ? 1 : 0
+                        border.color: Theme.accent
                         activeFocusOnTab: true
+                        // Symmetric counterpart of dayChipRemove's KeyNavigation.tab (#31 B1);
+                        // with the day button hidden, fall back to the implicit chain.
+                        KeyNavigation.backtab: dayChipRemove.visible ? dayChipRemove : null
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Keep as title text")
                         Keys.onSpacePressed: capture.excludeDateToken("clock")
                         Keys.onReturnPressed: capture.excludeDateToken("clock")
-                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.textTertiary }
+                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.accent }
                         MouseArea {
                             id: clockChipRemoveArea
                             anchors.fill: parent

@@ -114,6 +114,7 @@ private slots:
     void inboxTriage();
     void inboxCaptureFlow();
     void naturalDateCaptureFlow();
+    void dateChipTabChain();
     void germanTranslationsCoverNewDateString();
     void startPagePreference();
 };
@@ -1356,6 +1357,62 @@ void Regressions::naturalDateCaptureFlow()
     QVERIFY(!mirror.isEmpty());
     QCOMPARE(mirror.value("day").toString(), planner.today());
     QCOMPARE(mirror.value("clock").toString(), QString("07:00"));
+}
+
+// Issue #31 review B1: both chip remove buttons are keyboard stations. Tabbing
+// from the capture field must visit dayChipRemove and clockChipRemove in order,
+// then continue with whatever followed the chips before — never skip the clock.
+void Regressions::dateChipTabChain()
+{
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    field->setProperty("text", QStringLiteral("Zahnarzt morgen 9:30"));
+    const auto chipVisible = [capture](const char *name) {
+        auto *item = capture->findChild<QQuickItem *>(QLatin1String(name));
+        Q_ASSERT(item);
+        return item->property("visible").toBool();
+    };
+    QVERIFY(chipVisible("dayChip"));
+    QVERIFY(chipVisible("clockChip"));
+
+    const auto stationName = [](QQuickItem *item) {
+        if (!item)
+            return QStringLiteral("<none>");
+        const QString name = item->objectName();
+        return name.isEmpty() ? QString::fromLatin1(item->metaObject()->className()) : name;
+    };
+
+    QStringList stations;
+    for (int i = 0; i < 6 && !stations.contains(QStringLiteral("clockChipRemove")); ++i) {
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::qWait(20);
+        stations << stationName(window->activeFocusItem());
+    }
+
+    const int day = stations.indexOf(QStringLiteral("dayChipRemove"));
+    const int clock = stations.indexOf(QStringLiteral("clockChipRemove"));
+    QVERIFY2(day >= 0, qPrintable(QStringLiteral("day station missing: %1").arg(stations.join(", "))));
+    QVERIFY2(clock >= 0, qPrintable(QStringLiteral("clock station missing: %1").arg(stations.join(", "))));
+    QCOMPARE(clock, day + 1);
+
+    // Shift+Tab from the clock chip returns to the day chip.
+    QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+    QTest::qWait(20);
+    QCOMPARE(stationName(window->activeFocusItem()), QStringLiteral("dayChipRemove"));
 }
 
 // Acceptance criterion 6 (de part): every user-facing string added with this
