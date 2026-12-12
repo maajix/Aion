@@ -273,9 +273,12 @@ Item {
                     // One paint source. Hover only *moves* the shared highlight; the fill follows
                     // `active` alone — otherwise a row under a resting pointer keeps its hover fill
                     // while the arrow keys light another row, and two rows look selected at once.
+                    // The gate covers ItemDelegate's own hover too: with desktop hover effects on
+                    // it would paint that fill by itself, so the picker owns highlighting entirely.
                     // Both handlers funnel through capture.resumePointerControl: scrolling fires
                     // entered/positionChanged on the rows sliding under a resting cursor too, so
                     // only an actually moved pointer may take the highlight over from the keyboard.
+                    delegateHoverEnabled: false
                     MouseArea {
                         anchors.fill: parent
                         acceptedButtons: Qt.NoButton

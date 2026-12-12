@@ -1374,6 +1374,14 @@ void Regressions::captureSuggestionSingleHighlight()
     auto rows = collectRows();
     QCOMPARE(rows.size(), 3);
 
+    // Turn on the delegate's own hover painting — what a desktop does when hover effects
+    // are enabled (QT_QUICK_CONTROLS_HOVER_ENABLED=1). Offscreen runs default ItemDelegate
+    // to hover-off, so without this step the test never sees that second paint source and
+    // passes while the defect stands on the desktop. Set here, not via environment: the
+    // red must not depend on how the process happens to be launched.
+    for (auto *row : rows)
+        row->setProperty("hoverEnabled", true);
+
     // Hover moves the highlight (pointer control).
     QTest::mouseMove(window, centerOf(rows.at(1)));
     QTRY_COMPARE(capture->property("highlighted").toInt(), 1);

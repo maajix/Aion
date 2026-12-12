@@ -36,6 +36,15 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: tests/run.sh
 
+      # Desktops can have hover effects switched on (QT_QUICK_CONTROLS_HOVER_ENABLED=1), where
+      # ItemDelegate.hovered paints a row's fill by itself — the second paint source behind the
+      # double-highlight defect. The regression suite must stay green under that setting too.
+      - name: Run regressions with hover effects enabled
+        env:
+          QT_QPA_PLATFORM: offscreen
+          QT_QUICK_CONTROLS_HOVER_ENABLED: "1"
+        run: tests/run.sh regressions
+
       - name: Upload test reports
         if: always()
         uses: actions/upload-artifact@v4

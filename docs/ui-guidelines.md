@@ -94,9 +94,18 @@ it is a list of the ways this interface specifically fails.
   a fractional `contentY` the round-trip jitters by ~0.1 px per event, and an exact comparison reads
   a resting cursor as moving. The command palette keeps its own hover-plus-current model (hover does
   not write back there); if it ever adopts write-back, apply the same rule.
-- **Offscreen CI never fires `ItemDelegate.hovered`.** Hover-driven defects are invisible to
-  grab-based screenshots and QTest mouse moves on this stack — drive the highlight state or use a
-  `MouseArea` overlay in tests (`captureSuggestionSingleHighlight`).
+- **A `MouseArea` overlay does not switch off the delegate's own hover painting.** The first fix
+  above still failed on the desktop: with hover effects enabled (`QT_QUICK_CONTROLS_HOVER_ENABLED=1`)
+  `ItemDelegate.hovered` turns true under a resting pointer and paints its fill regardless of the
+  overlay. `PlannerMenuItem.delegateHoverEnabled` (default true) gates that paint source; lists that
+  own their highlight set it false. Do not hardcode `hoverEnabled: false` — other consumers keep
+  hover fills, and tests must be able to switch the delegate's own hover on.
+- **Offscreen CI never fires `ItemDelegate.hovered` by default.** Hover-driven defects are invisible
+  to grab-based screenshots and QTest mouse moves on this stack unless the test switches the state
+  itself: set `hoverEnabled` to true on the delegate instance (`setProperty`, public — deterministic,
+  no environment luck), then move the pointer; that is how `captureSuggestionSingleHighlight` stays
+  red without the fix. CI additionally runs the whole regression suite with
+  `QT_QUICK_CONTROLS_HOVER_ENABLED=1` so desktop hover cannot hide a regression.
 
 ## Reference measurements (Referenzmaße)
 
