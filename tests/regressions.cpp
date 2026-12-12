@@ -5,6 +5,8 @@
 
 #include <QDesktopServices>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonDocument>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -112,6 +114,9 @@ private slots:
     void navBadgeRoundCentredAndSpaced();
     void inboxTriage();
     void inboxCaptureFlow();
+    void naturalDateCaptureFlow();
+    void dateChipTabChain();
+    void germanTranslationsCoverNewDateString();
     void startPagePreference();
 };
 
@@ -1327,6 +1332,181 @@ void Regressions::inboxCaptureFlow()
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(undoButton));
     QTRY_VERIFY(findRow(planner.tasks(), "title", "Buy milk").isEmpty());
     QCOMPARE(window->property("inboxCount").toInt(), 1);
+}
+
+// Issue #26: natural-language date and time in the inbox capture line, driven
+// with real keystrokes against the real planner. Expected days are derived from
+// planner.today(), so the slot holds under TZ=UTC just as under Etc/GMT+12/-14.
+void Regressions::naturalDateCaptureFlow()
+{
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    const QString tomorrow = QDate::fromString(planner.today(), Qt::ISODate)
+                                 .addDays(1).toString(Qt::ISODate);
+    // Scoped to the inbox capture: other pages instantiate their own chips.
+    const auto chipVisible = [capture](const char *name) {
+        auto *item = capture->findChild<QQuickItem *>(QLatin1String(name));
+        Q_ASSERT(item);
+        return item->property("visible").toBool();
+    };
+
+    // Date words leave the title and arrive as day and clock; both chips show
+    // the result before Enter (criteria 1, 2 and 5).
+    field->setProperty("text", QStringLiteral("Zahnarzt morgen 9:30"));
+    QVERIFY(chipVisible("dayChip"));
+    QVERIFY(chipVisible("clockChip"));
+    // The soft marks behind the date words must sit at the words, not collapsed
+    // into a corner — undefined TextField properties once made every mark (0,0).
+    // Repeater delegates live in the *visual* tree only, so walk childItems().
+    QList<QQuickItem *> marks;
+    const std::function<void(QQuickItem *)> collectMarks = [&](QQuickItem *root) {
+        for (auto *child : root->childItems()) {
+            if (child->objectName() == QLatin1String("dateMark"))
+                marks.append(child);
+            collectMarks(child);
+        }
+    };
+    collectMarks(field);
+    QCOMPARE(marks.size(), 2);
+    for (const auto *mark : marks) {
+        QVERIFY2(mark->x() > 10.0, qPrintable(QStringLiteral("mark x %1").arg(mark->x())));
+        QVERIFY2(mark->width() > 10.0, qPrintable(QStringLiteral("mark width %1").arg(mark->width())));
+    }
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!findRow(planner.tasks(), "title", "Zahnarzt").isEmpty());
+    const auto dentist = findRow(planner.tasks(), "title", "Zahnarzt");
+    QVERIFY(!dentist.isEmpty());
+    QCOMPARE(dentist.value("day").toString(), tomorrow);
+    QCOMPARE(dentist.value("clock").toString(), QString("09:30"));
+    QVERIFY(!chipVisible("dayChip"));
+
+    // Backspace at the end of a date word pulls it back into the title (criterion 3).
+    field->setProperty("text", QStringLiteral("Kaffee morgen"));
+    field->setProperty("cursorPosition", field->property("text").toString().length());
+    QVERIFY(chipVisible("dayChip"));
+    QTest::keyClick(window, Qt::Key_Backspace);
+    QVERIFY(!chipVisible("dayChip"));
+    QCOMPARE(field->property("text").toString(), QString("Kaffee morgen"));
+    QTest::keyClick(window, Qt::Key_Return);
+    const auto coffee = findRow(planner.tasks(), "title", "Kaffee morgen");
+    QVERIFY(!coffee.isEmpty());
+    QVERIFY(coffee.value("day").isNull());
+
+    // Esc drops only the detection: chips go away, every character stays (criterion 3).
+    field->setProperty("text", QString::fromUtf8("Review nächste woche"));
+    QVERIFY(chipVisible("dayChip"));
+    QTest::keyClick(window, Qt::Key_Escape);
+    QVERIFY(!chipVisible("dayChip"));
+    QCOMPARE(field->property("text").toString(), QString::fromUtf8("Review nächste woche"));
+    QTest::keyClick(window, Qt::Key_Return);
+    const auto review = findRow(planner.tasks(), "title", QString::fromUtf8("Review nächste woche"));
+    QVERIFY(!review.isEmpty());
+    QVERIFY(review.value("day").isNull());
+
+    // A bare time resolves to today and shows both chips (criterion 5).
+    field->setProperty("text", QStringLiteral("Spiegel 7 uhr"));
+    QVERIFY(chipVisible("clockChip"));
+    QTest::keyClick(window, Qt::Key_Return);
+    const auto mirror = findRow(planner.tasks(), "title", "Spiegel");
+    QVERIFY(!mirror.isEmpty());
+    QCOMPARE(mirror.value("day").toString(), planner.today());
+    QCOMPARE(mirror.value("clock").toString(), QString("07:00"));
+}
+
+// Issue #31 review B1: both chip remove buttons are keyboard stations. Tabbing
+// from the capture field must visit dayChipRemove and clockChipRemove in order,
+// then continue with whatever followed the chips before — never skip the clock.
+void Regressions::dateChipTabChain()
+{
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    field->setProperty("text", QStringLiteral("Zahnarzt morgen 9:30"));
+    const auto chipVisible = [capture](const char *name) {
+        auto *item = capture->findChild<QQuickItem *>(QLatin1String(name));
+        Q_ASSERT(item);
+        return item->property("visible").toBool();
+    };
+    QVERIFY(chipVisible("dayChip"));
+    QVERIFY(chipVisible("clockChip"));
+
+    const auto stationName = [](QQuickItem *item) {
+        if (!item)
+            return QStringLiteral("<none>");
+        const QString name = item->objectName();
+        return name.isEmpty() ? QString::fromLatin1(item->metaObject()->className()) : name;
+    };
+
+    QStringList stations;
+    for (int i = 0; i < 6 && !stations.contains(QStringLiteral("clockChipRemove")); ++i) {
+        QTest::keyClick(window, Qt::Key_Tab);
+        QTest::qWait(20);
+        stations << stationName(window->activeFocusItem());
+    }
+
+    const int day = stations.indexOf(QStringLiteral("dayChipRemove"));
+    const int clock = stations.indexOf(QStringLiteral("clockChipRemove"));
+    QVERIFY2(day >= 0, qPrintable(QStringLiteral("day station missing: %1").arg(stations.join(", "))));
+    QVERIFY2(clock >= 0, qPrintable(QStringLiteral("clock station missing: %1").arg(stations.join(", "))));
+    QCOMPARE(clock, day + 1);
+
+    // Shift+Tab from the clock chip returns to the day chip.
+    QTest::keyClick(window, Qt::Key_Tab, Qt::ShiftModifier);
+    QTest::qWait(20);
+    QCOMPARE(stationName(window->activeFocusItem()), QStringLiteral("dayChipRemove"));
+}
+
+// Acceptance criterion 6 (de part): every user-facing string added with this
+// feature has a German dictionary entry. Same pattern as the backup suite.
+void Regressions::germanTranslationsCoverNewDateString()
+{
+#ifdef AION_SOURCE_ROOT
+    const QString dictionaryPath = QStringLiteral(AION_SOURCE_ROOT "/../src/de.json");
+#else
+    const QString dictionaryPath = QFileInfo(QStringLiteral(__FILE__)).absolutePath() + "/../src/de.json";
+#endif
+    QFile dictionary(dictionaryPath);
+    QVERIFY2(dictionary.open(QIODevice::ReadOnly), qPrintable(dictionary.fileName()));
+    const auto words = QJsonDocument::fromJson(dictionary.readAll()).object();
+    const QStringList sources{
+        "Today",
+        "Tomorrow",
+        "Day after tomorrow",
+        "Keep as title text",
+    };
+    for (const auto &source : sources) {
+        const auto translation = words.value(source).toString();
+        QVERIFY2(!translation.isEmpty(), qUtf8Printable(QStringLiteral("missing German for: %1").arg(source)));
+        QVERIFY2(translation != source || source.contains('%'),
+                 qUtf8Printable(QStringLiteral("German equals English for: %1").arg(source)));
+    }
 }
 
 void Regressions::startPagePreference()

@@ -21,6 +21,12 @@ it is a list of the ways this interface specifically fails.
   "on-accent" ink is `accentInk`, not `onAccent`.
 - **Contrast is measured in both themes.** `#c8c8cd` value labels looked fine in dark mode and were
   unreadable on a white card. Judge every change against light mode before calling it done.
+- **Content drawn on a tinted fill is measured against that fill, and gets its own role choice.**
+  The date-chip label (`textSecondary`) hit 4.20:1 on `accentSoft` in dark mode and the × glyph
+  (`textTertiary`) 2.16:1 — under AA for text (4.5) and non-text (3.0). The fix was to resolve chip
+  labels, icons and glyphs through `Theme.accent` (5.03 dark / 6.74 light), never by retuning the
+  global muted roles that a dozen other surfaces depend on; when no existing role clears both
+  thresholds against a fill, add a dedicated semantic token to `Theme`.
 - **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
   `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
   hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
@@ -81,6 +87,12 @@ it is a list of the ways this interface specifically fails.
   heading — title, then field, then list, inside the same 32/20px insets — like every other page. A
   control floating above the title of the page it belongs to reads as misplaced however it is padded;
   entry fields go below their heading and share the layout's spacing, never a second top rhythm.
+- **A Controls `TextField` does not expose the `TextInput` metrics.** Reading `contentX` or
+  `availableHeight` off a `TextField` yields `undefined` — no load error, no warning — and every
+  position computed from it collapses to `(0, 0)`. The capture field's date-word marks all piled up
+  in the field's top-left corner until rewritten as `leftPadding + preMark.width` and
+  `topPadding + (height - topPadding - bottomPadding - markHeight) / 2`; when the text does scroll,
+  hide the overlay (`contentWidth <= innerWidth`) instead of misplacing it.
 
 ## Reference measurements (Referenzmaße)
 
@@ -202,6 +214,21 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
 
+## Keyboard and focus
+
+- **A window-level `Shortcut` on a bare key beats every item to the key** — shortcuts are matched
+  before key delivery, so the page-switch `Tab` shortcut swallowed each Tab pressed while a capture
+  chip's × button held focus (`keysFree` only exempts `TextInput`/`TextEdit`, and chips are neither).
+  Custom controls outside text fields that need Tab or Shift+Tab for themselves must mark their
+  container (QuickCapture exposes `captureKeepsTabFocus`) and the shortcut guards on it
+  (`window.focusInsideCapture`). Wire the hops with explicit `KeyNavigation.tab`/`.backtab` so the
+  chain does not ride tree order, and prove it by walking stations with real key events —
+  `Regressions::dateChipTabChain` presses Tab and asserts input → day × → clock × adjacency.
+- **Interactive non-text controls need an activeFocus presentation, not hover colour alone.** The
+  chip × buttons showed focus only as a fill change bound to `containsMouse`, i.e. nothing for a
+  keyboard user. They now draw `border.width: activeFocus ? 1 : 0` in `Theme.accent` — the same ring
+  language as the rest of the app — while pure mouse use stays unchanged.
+
 ## Motion
 
 - **All timing comes from the `Motion` singleton** (`src/aion/Motion.qml`, module `aion`; screens
@@ -239,6 +266,10 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   fix attached as a comment to the issue, not only described in text. The Inbox padding defect lived
   for a whole round of review inside screenshots nobody had looked at on the issue.
 - `tests/` must pass; build commands and known-flake triage are in [AGENTS.md](../AGENTS.md).
+- **Assert overlay geometry, not just existence** — a mark or badge that collapsed to `(0, 0)` is
+  “visible” to every property check and only looks wrong in the grab. And when C++ walks QML items,
+  remember `Repeater` delegates hang in the *visual* tree: `findChildren()` misses them, walk
+  `childItems()` recursively instead.
 
 ## Working rules
 

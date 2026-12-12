@@ -509,6 +509,15 @@ ApplicationWindow {
         && !runningOnClose.visible && !homeMove.visible && !assignGoal.visible && !recurringOrder.visible
         && !(window.activeFocusItem instanceof TextInput)
         && !(window.activeFocusItem instanceof TextEdit)
+    // True while the focused item lives inside a QuickCapture row (field or chip ×);
+    // those keep Tab for moving focus, even though chips are not text edits (#31 B1).
+    readonly property bool focusInsideCapture: {
+        // In QML an Item's `parent` is its visual parent, which is the chain that
+        // actually reaches the QuickCapture root (`parentItem` is not exposed here).
+        for (var it = window.activeFocusItem; it; it = it.parent)
+            if (it.captureKeepsTabFocus) return true
+        return false
+    }
     Shortcut { sequence: "X"; enabled: window.hoverKeys; onActivated: planner.setDone(window.hoveredItem.id, !window.hoveredItem.done) }
     Shortcut { sequence: "T"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.today) }
     Shortcut { sequence: "D"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.shiftDay(window.hoveredItem.day || planner.today, 1)) }
@@ -541,7 +550,10 @@ ApplicationWindow {
     Shortcut { sequence: ","; enabled: window.keysFree; onActivated: window.navigate("settings") }
     Shortcut {
         sequence: "Tab"
-        enabled: window.keysFree
+        // #31 B1: while focus sits in a capture row's chip button, Tab must move focus
+        // through the chips; keysFree is blind to them (they are not text edits), so
+        // guard the page-switch shortcut explicitly.
+        enabled: window.keysFree && !window.focusInsideCapture
         onActivated: {
             const order = ["home", "backlog", "plan", "calendar", "focus", "goals", "review"]
             const i = order.indexOf(window.page)
@@ -550,7 +562,7 @@ ApplicationWindow {
     }
     Shortcut {
         sequence: "Shift+Tab"
-        enabled: window.keysFree
+        enabled: window.keysFree && !window.focusInsideCapture
         onActivated: {
             const order = ["home", "backlog", "plan", "calendar", "focus", "goals", "review"]
             const i = order.indexOf(window.page)
@@ -1127,6 +1139,7 @@ ApplicationWindow {
                             // against the nav edge (issue #21 review).
                             store: planner
                             day: ""
+                            today: planner.today
                             pinNewToTop: true
                             undoFeedback: true
                             hint: qsTr("What's next?")
@@ -1209,6 +1222,7 @@ ApplicationWindow {
                                             Layout.fillWidth: true
                                             store: planner
                                             day: planner.today
+                                            today: planner.today
                                                                     goalWork: modelData === "goal"
                                             goal: goalWork ? window.captureGoal() : 0
                                             hint: goalWork ? qsTr("Add goal work…") : qsTr("Add a task…")
