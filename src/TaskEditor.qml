@@ -476,70 +476,84 @@ PlannerDialog {
             }
         }
       }
-      RowLayout {
+      GridLayout {
+        id: modalBody
         visible: editor.modalMode
         anchors.fill: parent
-        spacing: 0
-        ColumnLayout {
+        // Below this width a fixed-width rail would push the notes column past the
+        // dialog edge, so the details scroll column drops under the notes instead of beside them.
+        readonly property bool stacked: editor.width < Theme.dialogStackWidth
+        columns: stacked ? 1 : 2
+        columnSpacing: 0
+        rowSpacing: 0
+        // The notes and the hairline stay one grid cell, so the two-column row keeps
+        // its divider and stacking only moves the details column under the content.
+        RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.leftMargin: 28
-            Layout.rightMargin: 28
-            Layout.topMargin: 22
-            Layout.bottomMargin: 20
-            spacing: 18
-            RowLayout {
-                Layout.fillWidth: true
-                spacing: 16
-                Rectangle {
-                    Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                    radius: 10
-                    color: editor.task.done ? editor.palette.button : "transparent"
-                    border.color: editor.palette.mid
-                    LineIcon { anchors.centerIn: parent; width: 12; height: 12; name: "check"; ink: editor.palette.midlight }
-                    TapHandler {
-                        onTapped: {
-                            planner.setDone(editor.task.id, !editor.task.done)
-                            editor.task = Object.assign({}, editor.task, {done: !editor.task.done})
-                        }
-                    }
-                    Accessible.role: Accessible.CheckBox
-                    Accessible.name: qsTr("Mark done")
-                }
-                TextField {
-                    id: titleM
-                    Layout.fillWidth: true
-                    background: null
-                    padding: 0
-                    font.pixelSize: 22
-                    color: editor.palette.windowText
-                    placeholderText: qsTr("Task title")
-                    Accessible.name: placeholderText
-                    onTextEdited: { taskName.text = text; editor.queueSave() }
-                    onAccepted: editor.save(false)
-                    onActiveFocusChanged: if (!activeFocus && editor.visible && text.trim() !== editor.task.title) editor.queueSave()
-                    Keys.onEscapePressed: editor.save()
-                }
-            }
-            RichNotes {
-                id: notesM
+            spacing: 0
+            ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                onEscapePressed: editor.save()
+                Layout.leftMargin: 28
+                Layout.rightMargin: 28
+                Layout.topMargin: 22
+                Layout.bottomMargin: 20
+                spacing: 18
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 16
+                    Rectangle {
+                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
+                        radius: 10
+                        color: editor.task.done ? editor.palette.button : "transparent"
+                        border.color: editor.palette.mid
+                        LineIcon { anchors.centerIn: parent; width: 12; height: 12; name: "check"; ink: editor.palette.midlight }
+                        TapHandler {
+                            onTapped: {
+                                planner.setDone(editor.task.id, !editor.task.done)
+                                editor.task = Object.assign({}, editor.task, {done: !editor.task.done})
+                            }
+                        }
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.name: qsTr("Mark done")
+                    }
+                    TextField {
+                        id: titleM
+                        Layout.fillWidth: true
+                        background: null
+                        padding: 0
+                        font.pixelSize: 22
+                        color: editor.palette.windowText
+                        placeholderText: qsTr("Task title")
+                        Accessible.name: placeholderText
+                        onTextEdited: { taskName.text = text; editor.queueSave() }
+                        onAccepted: editor.save(false)
+                        onActiveFocusChanged: if (!activeFocus && editor.visible && text.trim() !== editor.task.title) editor.queueSave()
+                        Keys.onEscapePressed: editor.save()
+                    }
+                }
+                RichNotes {
+                    id: notesM
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    onEscapePressed: editor.save()
+                }
+                Connections {
+                    target: notesM.editor
+                    function onTextChanged() { editor.queueSave() }
+                }
             }
-            Connections {
-                target: notesM.editor
-                function onTextChanged() { editor.queueSave() }
-            }
+            Rectangle { visible: !modalBody.stacked; Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.borderHairline }
         }
-        Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.borderHairline }
         ScrollView {
             id: modalDetails
             Layout.preferredWidth: 230
+            Layout.fillWidth: modalBody.stacked
             Layout.fillHeight: true
-            Layout.leftMargin: 16
-            Layout.rightMargin: 16
-            Layout.topMargin: 18
+            Layout.leftMargin: modalBody.stacked ? 28 : 16
+            Layout.rightMargin: modalBody.stacked ? 28 : 16
+            Layout.topMargin: modalBody.stacked ? 4 : 18
             Layout.bottomMargin: 12
             contentWidth: availableWidth
             clip: true
@@ -579,6 +593,7 @@ PlannerDialog {
                     delegate: ItemDelegate {
                         required property var modelData
                         required property int index
+                        id: choiceRow
                         Layout.fillWidth: true
                         implicitHeight: 32
                         horizontalPadding: 10
@@ -590,10 +605,42 @@ PlannerDialog {
                         contentItem: RowLayout {
                             spacing: 10
                             Rectangle { Layout.leftMargin: 2; width: 7; height: 7; radius: 4; color: modelData.color }
-                            Label { Layout.fillWidth: true; text: modelData.title; color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight; elide: Text.ElideRight; font.pixelSize: 13 }
+                            Label {
+                                id: choiceLabel
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight
+                                elide: Text.ElideRight
+                                font.pixelSize: 13
+                            }
                             LineIcon { visible: goal.currentIndex === index; Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "check"; ink: editor.palette.midlight }
                         }
                         onClicked: editor.pickGoal(index)
+                        // Names truncate in the narrow rail, and it clips its children, so the
+                        // full title lives in an overlay tooltip (docs/ui-guidelines.md).
+                        ToolTip {
+                            id: choiceTip
+                            parent: Overlay.overlay
+                            visible: choiceRow.visible && choiceRow.hovered && choiceLabel.width < choiceLabel.implicitWidth
+                            delay: 350
+                            padding: 8
+                            text: modelData.title
+                            readonly property point origin: choiceRow.visible
+                                ? choiceRow.mapToItem(Overlay.overlay, 0, choiceRow.height + 6) : Qt.point(0, 0)
+                            x: origin.x
+                            y: origin.y
+                            background: Rectangle {
+                                radius: 6
+                                color: Theme.surfaceRaised
+                                border.color: Theme.border
+                            }
+                            contentItem: Label {
+                                text: choiceTip.text
+                                textFormat: Text.PlainText
+                                color: Theme.textPrimary
+                                font.pixelSize: 12
+                            }
+                        }
                     }
                 }
                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: Theme.borderHairline }
