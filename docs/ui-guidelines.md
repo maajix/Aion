@@ -81,6 +81,22 @@ it is a list of the ways this interface specifically fails.
   heading — title, then field, then list, inside the same 32/20px insets — like every other page. A
   control floating above the title of the page it belongs to reads as misplaced however it is padded;
   entry fields go below their heading and share the layout's spacing, never a second top rhythm.
+- **In externally-driven lists exactly one source paints the highlight.** The quick capture's `#`
+  goal picker lit the hovered row (`ItemDelegate.hovered`) *and* the arrow-key row (`active`) at once,
+  so a row under a resting pointer kept its fill while the arrows moved the real selection — two
+  projects looked selected (owner report). Hover now only *moves* the shared highlight, through a
+  button-less `MouseArea` overlay in the delegate; the fill follows `active` alone. Arrow keys set
+  `keyboardDriven` until the pointer's own scene position changes hands control back
+  (`resumePointerControl`). A scroll under a still cursor is not motion: Qt re-delivers hover events
+  for every row that slides underneath — `entered` *and* `positionChanged`, measured 7+19 in one
+  wheel gesture, all at the unchanged pointer point — so neither signal alone may take over. Compare
+  the mapped scene position (`mapToItem(null, mouseX, mouseY)`) with a half-pixel tolerance: through
+  a fractional `contentY` the round-trip jitters by ~0.1 px per event, and an exact comparison reads
+  a resting cursor as moving. The command palette keeps its own hover-plus-current model (hover does
+  not write back there); if it ever adopts write-back, apply the same rule.
+- **Offscreen CI never fires `ItemDelegate.hovered`.** Hover-driven defects are invisible to
+  grab-based screenshots and QTest mouse moves on this stack — drive the highlight state or use a
+  `MouseArea` overlay in tests (`captureSuggestionSingleHighlight`).
 
 ## Reference measurements (Referenzmaße)
 

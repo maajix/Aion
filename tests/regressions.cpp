@@ -14,6 +14,7 @@
 #include <QSqlQuery>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <algorithm>
 #include <functional>
 
 namespace {
@@ -112,6 +113,8 @@ private slots:
     void navBadgeRoundCentredAndSpaced();
     void inboxTriage();
     void inboxCaptureFlow();
+    void captureSuggestionSingleHighlight();
+    void captureSuggestionScrollUnderRestingCursor();
     void startPagePreference();
 };
 
@@ -1327,6 +1330,186 @@ void Regressions::inboxCaptureFlow()
     QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(undoButton));
     QTRY_VERIFY(findRow(planner.tasks(), "title", "Buy milk").isEmpty());
     QCOMPARE(window->property("inboxCount").toInt(), 1);
+}
+
+void Regressions::captureSuggestionSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Alpha", "", "#a855f7", ""));
+    QVERIFY(planner.saveGoal(0, "Beta", "", "#3b82f6", ""));
+    QVERIFY(planner.saveGoal(0, "Gamma", "", "#22c55e", ""));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    // The "#" token opens the goal picker with every active goal.
+    field->setProperty("text", QStringLiteral("#"));
+    auto collectRows = [&]() {
+        QVector<QQuickItem *> rows;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+            if (QString(it->metaObject()->className()).contains(QStringLiteral("PlannerMenuItem"))
+                && it->isVisible())
+                rows.append(it);
+            for (auto *c : it->childItems())
+                walk(c);
+        };
+        walk(window->contentItem());
+        std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+        return rows;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() == 3, 2000);
+    auto rows = collectRows();
+    QCOMPARE(rows.size(), 3);
+
+    // Hover moves the highlight (pointer control).
+    QTest::mouseMove(window, centerOf(rows.at(1)));
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 1);
+
+    // Arrow keys take over. Exactly one row may still paint as highlighted afterwards:
+    // the hovered row must not keep its fill next to the keyboard row (owner report of
+    // two selected projects at once).
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 2);
+    int painted = 0;
+    for (auto *row : collectRows())
+        if (row->property("highlighted").toBool())
+            ++painted;
+    QCOMPARE(painted, 1);
+
+    // Real pointer motion hands control back to hover (a single teleport only enters).
+    const QPoint top = centerOf(rows.at(0));
+    QTest::mouseMove(window, top);
+    QTest::mouseMove(window, top + QPoint(2, 0));
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 0);
+}
+
+void Regressions::captureSuggestionScrollUnderRestingCursor()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    // More goals than the suggestion list can show, so the wheel really scrolls.
+    const QStringList names = {"Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta",
+                               "Eta", "Theta", "Iota", "Kappa", "Lambda", "Mu"};
+    for (const auto &name : names)
+        QVERIFY(planner.saveGoal(0, name, "", "#606067", ""));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *field = capture->property("field").value<QQuickItem *>();
+    QVERIFY(field);
+    QTRY_VERIFY(window->activeFocusItem() == field);
+
+    // The "#" token opens the goal picker with every active goal.
+    field->setProperty("text", QStringLiteral("#"));
+    auto collectRows = [&]() {
+        QVector<QQuickItem *> rows;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+            if (QString(it->metaObject()->className()).contains(QStringLiteral("PlannerMenuItem"))
+                && it->isVisible())
+                rows.append(it);
+            for (auto *c : it->childItems())
+                walk(c);
+        };
+        walk(window->contentItem());
+        std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+        return rows;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() >= 8, 2000); // viewport full: it can scroll
+
+    // Rest the pointer on one row (pointer control), then let the arrow keys take over.
+    auto rows = collectRows();
+    const QPoint rest = centerOf(rows.at(1));
+    QTest::mouseMove(window, rest);
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 1);
+    QVERIFY(!capture->property("keyboardDriven").toBool());
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(capture->property("keyboardDriven").toBool());
+    QTRY_COMPARE(capture->property("highlighted").toInt(), 2);
+
+    // Wheel-scroll without moving the mouse by a single pixel. Qt re-delivers hover events
+    // whenever new rows slide under the resting cursor — entered *and* positionChanged fire
+    // there (measured: 7 enters + 19 moves in one gesture, all at the unchanged pointer
+    // position) — and the keyboard selection must not follow them.
+    auto *list = rows.first()->parentItem(); // delegate → contentItem → ListView
+    while (list && !QString::fromLatin1(list->metaObject()->className())
+                        .contains(QStringLiteral("ListView")))
+        list = list->parentItem();
+    QVERIFY(list);
+    const qreal scrolledFrom = list->property("contentY").toReal();
+    for (int notch = 0; notch < 4; ++notch) {
+        QTest::wheelEvent(window, QPointF(rest), QPoint(0, -120), QPoint(0, 0));
+        QTest::qWait(80); // frames must flush: that is where Qt re-delivers the hover events
+    }
+    QTRY_VERIFY_WITH_TIMEOUT(list->property("contentY").toReal() > scrolledFrom, 4000);
+
+    // Both stay exactly where the arrow keys left them. (Red before the fix: the slide-in
+    // signals snapped highlighted to the row under the cursor and fell back to pointer mode.)
+    QCOMPARE(capture->property("highlighted").toInt(), 2);
+    QVERIFY(capture->property("keyboardDriven").toBool());
+
+    // Wait until the wheel gesture has fully played out before aiming at a row: the
+    // flick's end can still trigger a positionViewAtIndex snap (keyboard nav re-contains
+    // the selected row once deceleration finishes), which jumps contentY by ~two rows.
+    // Geometry sampled mid-motion describes places that no longer hold when the move
+    // lands — hover would take over whatever row slid under the point instead.
+    int quietStreak = 0;
+    qreal lastCy = list->property("contentY").toReal();
+    for (int i = 0; i < 160 && quietStreak < 8; ++i) { // 400 ms of stillness
+        QTest::qWait(50);
+        const qreal cy = list->property("contentY").toReal();
+        quietStreak = qAbs(cy - lastCy) < 0.5 ? quietStreak + 1 : 0;
+        lastCy = cy;
+    }
+    QVERIFY2(quietStreak == 8, "suggestion list never came to rest");
+
+    // Real motion still takes over immediately — one move, into a row that is not the one
+    // the pointer rested on and far enough from it to be unambiguous (after a short scroll
+    // a later row can slide to almost exactly the resting point; integer centers alone
+    // would call that a move while the pointer effectively did not move).
+    const auto afterRows = collectRows();
+    const QPointF viewTopLeft = list->mapToScene(QPointF(0, 0));
+    QQuickItem *target = nullptr;
+    for (auto *r : afterRows) {
+        // Only a row fully inside the clipped viewport can actually be hovered — one half
+        // scrolled out has its center outside the list. And it must be far enough from
+        // rest to be an unambiguous move, not sub-pixel jitter of the resting cursor.
+        const QPointF topLeft = r->mapToScene(QPointF(0, 0));
+        const bool withinViewport = topLeft.x() >= viewTopLeft.x() - 0.5
+            && topLeft.y() >= viewTopLeft.y() - 0.5
+            && topLeft.x() + r->width() <= viewTopLeft.x() + list->width() + 0.5
+            && topLeft.y() + r->height() <= viewTopLeft.y() + list->height() + 0.5;
+        if (withinViewport && (centerOf(r) - rest).manhattanLength() > 20) {
+            target = r;
+            break;
+        }
+    }
+    QVERIFY(target);
+    const int targetIndex = target->property("index").toInt();
+    QTest::mouseMove(window, centerOf(target));
+    QTRY_COMPARE_WITH_TIMEOUT(capture->property("highlighted").toInt(), targetIndex, 1000);
+    QVERIFY(!capture->property("keyboardDriven").toBool());
 }
 
 void Regressions::startPagePreference()

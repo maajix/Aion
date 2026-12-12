@@ -40,6 +40,37 @@ Item {
 
     property bool dismissed: false
     property int highlighted: 0
+    // True while the arrow keys own the suggestion highlight. A pointer that merely rests
+    // in the list — including one a scroll slides new rows under — must not paint a second
+    // highlight or steal it back; real pointer motion hands control back (see
+    // resumePointerControl).
+    property bool keyboardDriven: false
+    // Where the pointer last really moved, in scene coordinates. Qt re-delivers hover
+    // events whenever a scroll slides new rows under a *resting* cursor — entered and
+    // positionChanged both fire then, always at the pointer's own unchanged position
+    // (measured on 6.8.2: 7 enters + 19 moves in one wheel gesture). So "the pointer
+    // signalled" is no evidence of motion; only its scene position changing is. Rows
+    // anchor it with mapToItem(null, mouseX, mouseY) — this Qt exposes neither
+    // Item.mapToScene to QML nor a usable position on the event object — and the -1,-1
+    // start matches no real in-window point. Coordinates are stored as plain reals.
+    property real pointerSceneX: -1
+    property real pointerSceneY: -1
+    // Rows call this from entered *and* positionChanged with the event's scene position:
+    // only a moved pointer resumes pointer control and lights its row at once; a pure
+    // layout shift under a resting cursor takes nothing over. The comparison is not
+    // exact: mapping local coordinates back to the scene through a fractional contentY
+    // jitters by ~0.1px per event (measured), so a resting cursor would fail `===`.
+    // Within half a pixel of the last real position is no motion; slower real motion
+    // accumulates and crosses the threshold on a later event.
+    function resumePointerControl(scenePos, row) {
+        if (Math.abs(scenePos.x - pointerSceneX) < 0.5 &&
+            Math.abs(scenePos.y - pointerSceneY) < 0.5)
+            return
+        pointerSceneX = scenePos.x
+        pointerSceneY = scenePos.y
+        keyboardDriven = false
+        highlighted = row
+    }
     property bool choosingGoal: false
     readonly property var tokenQuery: Token.query(input.text)
     readonly property var suggestions: tokenQuery === null || dismissed ? [] : Token.suggestions(store.goals, tokenQuery)
@@ -133,6 +164,7 @@ Item {
                 if (capture.tokenQuery === null) capture.choosingGoal = false
                 capture.dismissed = false
                 capture.highlighted = 0
+                capture.keyboardDriven = false
             }
             onAccepted: {
                 if (capture.suggestions.length) capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)])
@@ -146,8 +178,8 @@ Item {
                     return
                 }
                 if (!capture.suggestions.length) return
-                if (event.key === Qt.Key_Down) { capture.highlighted = Math.min(capture.suggestions.length - 1, capture.highlighted + 1); event.accepted = true }
-                else if (event.key === Qt.Key_Up) { capture.highlighted = Math.max(0, capture.highlighted - 1); event.accepted = true }
+                if (event.key === Qt.Key_Down) { capture.keyboardDriven = true; capture.highlighted = Math.min(capture.suggestions.length - 1, capture.highlighted + 1); event.accepted = true }
+                else if (event.key === Qt.Key_Up) { capture.keyboardDriven = true; capture.highlighted = Math.max(0, capture.highlighted - 1); event.accepted = true }
                 else if (event.key === Qt.Key_Tab) { capture.pick(capture.suggestions[Math.min(capture.highlighted, capture.suggestions.length - 1)]); event.accepted = true }
             }
         }
@@ -238,8 +270,19 @@ Item {
                     dotColor: String(modelData.color || "#606067")
                     reserveCheckSlot: false
                     active: capture.highlighted === index
-                    // Hover drives the same highlight the arrow keys move.
-                    onHoveredChanged: if (hovered) capture.highlighted = index
+                    // One paint source. Hover only *moves* the shared highlight; the fill follows
+                    // `active` alone — otherwise a row under a resting pointer keeps its hover fill
+                    // while the arrow keys light another row, and two rows look selected at once.
+                    // Both handlers funnel through capture.resumePointerControl: scrolling fires
+                    // entered/positionChanged on the rows sliding under a resting cursor too, so
+                    // only an actually moved pointer may take the highlight over from the keyboard.
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        hoverEnabled: true
+                        onEntered: capture.resumePointerControl(mapToItem(null, mouseX, mouseY), index)
+                        onPositionChanged: capture.resumePointerControl(mapToItem(null, mouseX, mouseY), index)
+                    }
                     Accessible.role: Accessible.ListItem
                     onClicked: capture.pick(modelData)
                 }
