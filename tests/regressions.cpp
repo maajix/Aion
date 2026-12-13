@@ -12,6 +12,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -123,6 +124,7 @@ private slots:
     void startPagePreference();
     void taskEditorStacksWhenNarrow();
     void taskEditorChoiceTipTracksRow();
+    void weekHeaderDonePillRemoved();
 };
 
 void Regressions::signedReleaseAssets()
@@ -1937,6 +1939,100 @@ void Regressions::taskEditorChoiceTipTracksRow()
     window->resize(560, 530);
     QTRY_VERIFY(modalBody()->property("stacked").toBool());
     QTRY_VERIFY(tipPlaced());
+}
+
+void Regressions::weekHeaderDonePillRemoved()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Logged", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap();
+
+    // Every assertion below anchors to the week that contains today, so the legacy pill and
+    // the tick marker always land in a visible column whatever weekday it is. The hours need
+    // a goal-bound session inside that same week: yesterday whenever it still belongs to it,
+    // otherwise (Mondays) a fixed slice on today. Seeded as one closed 40-minute session row
+    // so the fixture is independent of the wall clock; the day header sums sessions without a
+    // past check, and 2400 seconds must keep rendering as "0.7h".
+    const QString week = planner.weekStart(planner.today());
+    const QString yesterday = planner.shiftDay(planner.today(), -1);
+    const QString hoursDay = yesterday >= week ? yesterday : planner.today();
+    QVERIFY(planner.saveTask(0, {{"title", "Logged work"}, {"day", hoursDay}, {"goal", goal.value("id")}}));
+    const auto logged = findRow(planner.tasks(), "title", "Logged work").value("id").toInt();
+    const qint64 sessionStart = QDateTime(QDate::fromString(hoursDay, Qt::ISODate), QTime(10, 0),
+                                          QTimeZone::systemTimeZone()).toSecsSinceEpoch();
+    QVERIFY(execute(path, QStringLiteral("INSERT INTO sessions(task,goal,started,ended) VALUES (%1,%2,%3,%4)")
+                        .arg(logged).arg(goal.value("id").toInt()).arg(sessionStart).arg(sessionStart + 2400)));
+
+    // A legacy completion without completed_at — the only rows the removed week-header
+    // pill used to count ("1 done" under today).
+    QVERIFY(planner.saveTask(0, {{"title", "Legacy completion"}, {"day", planner.today()}}));
+    const auto legacy = findRow(planner.tasks(), "title", "Legacy completion").value("id").toInt();
+    QVERIFY(planner.setDone(legacy, true));
+    QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET completed_at=NULL WHERE id=%1").arg(legacy)));
+
+    // A fresh timestamped completion — these belong to the grid markers, never to the pill.
+    QVERIFY(planner.saveTask(0, {{"title", "Timed completion"}}));
+    const auto timed = findRow(planner.tasks(), "title", "Timed completion").value("id").toInt();
+    QVERIFY(planner.setDone(timed, true));
+
+    // Fixture sanity: the week's completions hold exactly one legacy row (no minute) and
+    // one timestamped row — the split that made the pill count wrong.
+    const auto completions = planner.taskCompletions(week, 7);
+    int legacyRows = 0;
+    int timedRows = 0;
+    for (const auto &entry : completions) {
+        const auto row = entry.toMap();
+        if (row.value("title").toString() == "Legacy completion")
+            QVERIFY(!row.contains("minute"));
+        if (!row.contains("minute"))
+            ++legacyRows;
+        else
+            ++timedRows;
+    }
+    QCOMPARE(legacyRows, 1);
+    QVERIFY(timedRows >= 1);
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    // Pin the language so Localizer fixes QLocale::setDefault (en -> English US): the hours
+    // label below is locale-formatted and must not depend on the host's system locale.
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    // Anchor the shown week to today: unlike last week's Monday, it always holds the legacy
+    // pill row and the tick marker.
+    QVERIFY(window->setProperty("calendarDay", week));
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+
+    // No "N done" pill survives anywhere in the visible week header.
+    const auto isDonePill = [](QQuickItem *item) {
+        if (!item->inherits("QQuickText") || !item->isVisible())
+            return false;
+        static const QRegularExpression pattern(QStringLiteral("^\\d+ done$"));
+        return pattern.match(item->property("text").toString()).hasMatch();
+    };
+    QVERIFY2(!visibleItem(window->contentItem(), isDonePill), "week header still shows a done pill");
+
+    // The per-day hours label stays visible and unchanged. Expected text is produced with the
+    // same formula and locale formatting clockHours applies in QML (Math.round(seconds / 360)
+    // / 10, one decimal when fractional), so it reads "0.7h" under en and "0,7h" under de —
+    // still an exact string match on the number, never a looser pattern.
+    const double hours = qRound(2400.0 / 360) / 10.0;
+    const QString expectedHours = QStringLiteral("%1h").arg(QLocale().toString(hours, 'f', 1));
+    QTRY_VERIFY(visibleItem(window->contentItem(), [&](QQuickItem *item) {
+        return item->inherits("QQuickText") && item->isVisible()
+            && item->property("text").toString() == expectedHours;
+    }));
+
+    // The grid's completion markers keep working: the timestamped task shows its tick badge.
+    QTRY_VERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->inherits("QQuickText") && item->isVisible()
+            && item->property("text").toString() == QString::fromUtf8("\u2713");
+    }));
 }
 
 QTEST_MAIN(Regressions)
