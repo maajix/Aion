@@ -11,10 +11,10 @@ import aion
 // optional trailing shortcut. Labels elide. Destructive rows are danger-coloured
 // text only — no fill at rest.
 //
-// Highlight follows hover, the keyboard current item of a focused ListView (or the
-// row's own focus outside a view), or `active` for lists whose highlight is driven
-// from outside (typeahead completion). Enter/Space activate a focused row; Up/Down
-// move through the containing ListView.
+// Highlight follows hover (unless `delegateHoverEnabled` is false), the keyboard
+// current item of a focused ListView (or the row's own focus outside a view), or
+// `active` for lists whose highlight is driven from outside (typeahead completion).
+// Enter/Space activate a focused row; Up/Down move through the containing ListView.
 ItemDelegate {
     id: row
 
@@ -26,6 +26,10 @@ ItemDelegate {
     property bool destructive: false         // danger text, dangerSoft highlight
     property bool reserveCheckSlot: true     // false for menus that never check rows
     property bool active: false              // external highlight (typeahead lists)
+    // False where an owner drives the highlight itself (the quick-capture goal picker): with
+    // desktop hover effects on, ItemDelegate.hovered would light the row under a resting
+    // pointer next to the owner's row — two rows look selected at once.
+    property bool delegateHoverEnabled: true
 
     // A vertical ListView sizes delegates to their content, so a row inside one would be only as
     // wide as its text: the highlight stopped short and a trailing shortcut trailed the label
@@ -37,7 +41,7 @@ ItemDelegate {
     font.pixelSize: 13
     Accessible.name: label
 
-    highlighted: hovered || active
+    highlighted: (row.delegateHoverEnabled && hovered) || active
         || (ListView.view ? ListView.isCurrentItem && ListView.view.activeFocus : activeFocus)
 
     background: Rectangle {
