@@ -175,7 +175,6 @@ Rectangle {
                 delegate: Rectangle {
                     required property int index
                     readonly property string day: planner.shiftDay(timeline.firstDay, index)
-                    readonly property var dateOnly: timeline.completions.filter(task => task.day === day && task.minute === undefined)
                     readonly property real workSeconds: {
                         if (!timeline.visible) return 0
                         let tasks = timeline.shell.allTasks
@@ -221,19 +220,6 @@ Rectangle {
                             text: timeline.shell.clockHours(parent.parent.workSeconds)
                             color: parent.parent.day === planner.today ? timeline.shell.faint : (Theme.glyphIdle)
                             font.pixelSize: 11
-                        }
-                        CompletionBadge {
-                            readonly property var completed: parent.parent.dateOnly
-                            visible: completed.length > 0
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            text: qsTr("%1 done").arg(completed.length)
-                            width: Math.min(implicitWidth + 7, timeline.columnWidth)
-                            expandable: true
-                            details: text
-                            onActivated: {
-                                completionList.entries = completed
-                                completionList.open()
-                            }
                         }
                     }
                 }

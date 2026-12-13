@@ -253,6 +253,12 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
 
 ## Cards and rows
 
+- **A count must count the population a user sees in that view.** The week header's "N done" pill
+  filtered `planner.taskCompletions()` by `task.minute === undefined` — which selects only legacy rows
+  with `completed_at IS NULL`, not the day's completions; freshly finished tasks appear as ticks in the
+  grid and never joined the count, so a fully completed day still read "1 done" (owner report, issue
+  #28). Before shipping a counter, trace where its source rows come from and check one fresh record
+  lands in it; if nothing current feeds the number, remove the counter instead of repairing it.
 - **Metadata that costs a line goes to the trailing edge of the row it belongs to.** A task card's
   scheduled time used to be drawn under the title, so recurring cards came out taller than their
   neighbours and the week board's edges did not line up. It now sits top-right, baseline-aligned with

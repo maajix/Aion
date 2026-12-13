@@ -12,6 +12,7 @@
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -123,6 +124,7 @@ private slots:
     void startPagePreference();
     void taskEditorStacksWhenNarrow();
     void taskEditorChoiceTipTracksRow();
+    void weekHeaderDonePillRemoved();
 };
 
 void Regressions::signedReleaseAssets()
@@ -1937,6 +1939,83 @@ void Regressions::taskEditorChoiceTipTracksRow()
     window->resize(560, 530);
     QTRY_VERIFY(modalBody()->property("stacked").toBool());
     QTRY_VERIFY(tipPlaced());
+}
+
+void Regressions::weekHeaderDonePillRemoved()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Logged", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap();
+
+    // A goal-bound time entry on the day before today — any time of that day is in the
+    // past, so saveTime cannot reject it as future. Its header must keep showing "0.7h".
+    const auto entryDay = planner.shiftDay(planner.today(), -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Logged work"}, {"day", entryDay}, {"goal", goal.value("id")}}));
+    const auto logged = findRow(planner.tasks(), "title", "Logged work").value("id").toInt();
+    QVERIFY(planner.saveTime(0, logged, {}, entryDay, "10:00", 40));
+
+    // A legacy completion without completed_at — the only rows the removed week-header
+    // pill used to count ("1 done" under today). setDone rehomes it to today first.
+    QVERIFY(planner.saveTask(0, {{"title", "Legacy completion"}, {"day", entryDay}}));
+    const auto legacy = findRow(planner.tasks(), "title", "Legacy completion").value("id").toInt();
+    QVERIFY(planner.setDone(legacy, true));
+    QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET completed_at=NULL WHERE id=%1").arg(legacy)));
+
+    // A fresh timestamped completion — these belong to the grid markers, never to the pill.
+    QVERIFY(planner.saveTask(0, {{"title", "Timed completion"}}));
+    const auto timed = findRow(planner.tasks(), "title", "Timed completion").value("id").toInt();
+    QVERIFY(planner.setDone(timed, true));
+
+    // Fixture sanity: the week's completions hold exactly one legacy row (no minute) and
+    // one timestamped row — the split that made the pill count wrong.
+    const auto firstWeekDay = planner.weekStart(planner.today());
+    const auto completions = planner.taskCompletions(firstWeekDay, 7);
+    int legacyRows = 0;
+    int timedRows = 0;
+    for (const auto &entry : completions) {
+        const auto row = entry.toMap();
+        if (row.value("title").toString() == "Legacy completion")
+            QVERIFY(!row.contains("minute"));
+        if (!row.contains("minute"))
+            ++legacyRows;
+        else
+            ++timedRows;
+    }
+    QCOMPARE(legacyRows, 1);
+    QVERIFY(timedRows >= 1);
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    // Show the week that contains the logged day, whatever weekday today is.
+    QVERIFY(window->setProperty("calendarDay", planner.weekStart(entryDay)));
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+
+    // No "N done" pill survives anywhere in the visible week header.
+    const auto isDonePill = [](QQuickItem *item) {
+        if (!item->inherits("QQuickText") || !item->isVisible())
+            return false;
+        static const QRegularExpression pattern(QStringLiteral("^\\d+ done$"));
+        return pattern.match(item->property("text").toString()).hasMatch();
+    };
+    QVERIFY2(!visibleItem(window->contentItem(), isDonePill), "week header still shows a done pill");
+
+    // The per-day hours label stays visible and unchanged: 40 minutes render as 0.7h.
+    QTRY_VERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->inherits("QQuickText") && item->isVisible()
+            && item->property("text").toString() == QStringLiteral("0.7h");
+    }));
+
+    // The grid's completion markers keep working: the timestamped task shows its tick badge.
+    QTRY_VERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->inherits("QQuickText") && item->isVisible()
+            && item->property("text").toString() == QString::fromUtf8("\u2713");
+    }));
 }
 
 QTEST_MAIN(Regressions)
