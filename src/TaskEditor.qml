@@ -625,10 +625,57 @@ PlannerDialog {
                             delay: 350
                             padding: 8
                             text: modelData.title
-                            readonly property point origin: choiceRow.visible
-                                ? choiceRow.mapToItem(Overlay.overlay, 0, choiceRow.height + 6) : Qt.point(0, 0)
-                            x: origin.x
-                            y: origin.y
+                            // Two traps (docs/ui-guidelines.md): a mapToItem inside a binding
+                            // evaluates once — here mid dialog enter — and never follows scroll or
+                            // dialog moves; and without instance-level x/y the style's own
+                            // ToolTip.qml bindings re-assert on every relayout and undo imperative
+                            // writes. So keep pass-through bindings fed only by place().
+                            property point placed: Qt.point(0, 0)
+                            x: placed.x
+                            y: placed.y
+                            function place() {
+                                if (!visible || !Overlay.overlay)
+                                    return
+                                apply()
+                                // Triggers fire mid-propagation; re-read once the current layout
+                                // pass has fully propagated (Qt.callLater coalesces bursts).
+                                Qt.callLater(apply)
+                            }
+                            function apply() {
+                                if (!visible || !Overlay.overlay)
+                                    return
+                                placed = choiceRow.mapToItem(Overlay.overlay, 0, choiceRow.height + 6)
+                            }
+                            onVisibleChanged: if (visible) place()
+                            // Rail scrolling is a contentY change (also clamped ones); the row and
+                            // its column can additionally shift at polish time...
+                            Connections {
+                                target: modalDetails.contentItem
+                                function onContentYChanged() { choiceTip.place() }
+                            }
+                            Connections {
+                                target: choiceRow
+                                function onXChanged() { choiceTip.place() }
+                                function onYChanged() { choiceTip.place() }
+                                function onHeightChanged() { choiceTip.place() }
+                            }
+                            // ...while grid re-splits move the rail itself, and window changes or
+                            // the enter scale move the whole dialog.
+                            Connections {
+                                target: modalDetails
+                                function onXChanged() { choiceTip.place() }
+                                function onYChanged() { choiceTip.place() }
+                                function onWidthChanged() { choiceTip.place() }
+                                function onHeightChanged() { choiceTip.place() }
+                            }
+                            Connections {
+                                target: editor
+                                function onXChanged() { choiceTip.place() }
+                                function onYChanged() { choiceTip.place() }
+                                function onWidthChanged() { choiceTip.place() }
+                                function onHeightChanged() { choiceTip.place() }
+                                function onScaleChanged() { choiceTip.place() }
+                            }
                             background: Rectangle {
                                 radius: 6
                                 color: Theme.surfaceRaised

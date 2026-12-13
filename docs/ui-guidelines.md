@@ -178,6 +178,18 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   clipped by the week board's flickable, and `ToolTip.background` / `.contentItem` cannot be
   assigned on an attached property — use a standalone `ToolTip { parent: Overlay.overlay }` with a
   `mapToItem` origin.
+- **A tooltip that follows an anchor places itself imperatively; `mapToItem` inside a binding
+  freezes at first evaluation.** The task editor's goal-row tooltip computed `x`/`y` from
+  `choiceRow.mapToItem(Overlay.overlay, …)` in a binding: evaluated once mid dialog-enter, it never
+  followed rail scrolling, grid re-splits or window resizes — frozen over the notes at 560px
+  (issue #38 review). Rule: compute in a `place()` function driven by `onVisibleChanged` and
+  `Connections` on every signal that can move the anchor (the flickable's `contentY`, the row's own
+  x/y/height, the rail's and dialog's geometry incl. enter `scale`), feeding pass-through instance
+  bindings (`property point placed: …; x: placed.x`). Without instance-level `x`/`y`, the style's own
+  `ToolTip.qml` bindings (`x: (parent.width - implicitWidth) / 2`) re-assert on every relayout and
+  undo imperative writes. And note for tests: `Popup.x` reports the *effective* position — the popup
+  positioner pushes a tip overflowing the right or bottom edge flush with the window
+  (`overlayW − margins − size`), so assert against that clamp, not the raw anchor.
 
 ## Popups, menus and pickers
 
