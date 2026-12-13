@@ -14,9 +14,11 @@
 //   title    the text with winning token spans removed and whitespace
 //            tidied; byte-identical to the input when nothing was recognised.
 //   day      resolved "YYYY-MM-DD" or ""; clock "HH:mm" or "".
-//   tokens   at most one day token and one clock token, sorted by start:
-//            {start, end, kind: "day"|"clock"} — spans into the raw text,
-//            used for highlighting and for building exclusion keys.
+//   tokens   highlighted sections sorted by start: {start, end, kind: "day"|"clock"}
+//            — spans into the raw text. At most one day and one clock resolve per
+//            line; adjacent recognised tokens joined by spaces or a single
+//            "um"/"at" merge into ONE continuous section (issue #42), so every
+//            resolved phrase is marked whole wherever it sits in the sentence.
 
 var WORD_CHAR = /[a-z0-9äöüß']/
 
@@ -34,6 +36,15 @@ var DATE_RE = /(?:am\s+|on\s+)?(\d{1,2})\.(\d{1,2})\.(?:(\d{4}))?/g
 var WEEKDAY_RE = new RegExp("(?:am\\s+|on\\s+)?" + WEEKDAY_NAMES + "|(?:am\\s+|on\\s+)?(mo|di|mi|do|fr|sa|so)(?![a-zäöüß])", "gi")
 var CLOCK_HM_RE = /(\d{1,2}):([0-5]\d)(?:\s*(uhr|am|pm))?/gi
 var CLOCK_SUFFIX_RE = /(\d{1,2})\s*(uhr|am|pm)/gi
+// A bare hour is only a time behind its preposition: German "um 15", English
+// "at 7". Decimals ("3.5"), longer numbers ("um 100 prozent") and anything a
+// suffix pattern will claim with a better span ("um 13 uhr") are excluded —
+// the suffix match starts at the digits, so it must win whenever it applies.
+var CLOCK_BARE_RE = /(?:um|at)\s+(\d{1,2})(?![\d:])(?![.,]\d)(?!\s*(?:uhr|am|pm)(?![a-zäöüß']))/gi
+// Between two picked tokens only spaces or one such preposition may sit for the
+// pair to read as a single phrase ("morgen um 13 uhr", "am Montag um 15"); any
+// other word keeps them separate marked sections (issue #42).
+var MERGE_GAP_RE = /^\s*(?:(?:um|at)\b)?\s*$/i
 
 var WEEKDAY_NUMBERS = {
     montag: 1, monday: 1, mon: 1, mo: 1,
@@ -191,6 +202,9 @@ export function parse(text, today, excluded) {
     collect(candidates, lower, CLOCK_SUFFIX_RE, function (start, end, text_, g) {
         return {start: start, end: end, text: text_, kind: "clock", hour: +g[1], suffix: g[2]}
     })
+    collect(candidates, lower, CLOCK_BARE_RE, function (start, end, text_, g) {
+        return {start: start, end: end, text: text_, kind: "clock", hour: +g[1]}
+    })
 
     candidates.sort(function (a, b) { return a.start - b.start || b.end - a.end })
 
@@ -244,22 +258,25 @@ export function parse(text, today, excluded) {
     if (!picked.length)
         return untouched
 
+    // Issue #42: adjacent tokens joined by spaces or one "um"/"at" become a single
+    // continuous section — the field highlights whole phrases, and pulling such a
+    // section back restores it as the user sees it. A word in between keeps them apart.
+    var sections = []
+    for (i = 0; i < picked.length; ++i) {
+        var last = sections[sections.length - 1]
+        if (last && MERGE_GAP_RE.test(lower.slice(last.end, picked[i].start)))
+            last.end = picked[i].end
+        else
+            sections.push({start: picked[i].start, end: picked[i].end, kind: picked[i].kind})
+    }
+
     var title = ""
     var cursor = 0
-    for (i = 0; i < picked.length; ++i) {
-        title += text.slice(cursor, picked[i].start)
-        cursor = picked[i].end
+    for (i = 0; i < sections.length; ++i) {
+        title += text.slice(cursor, sections[i].start)
+        cursor = sections[i].end
     }
     title += text.slice(cursor)
     title = title.replace(/[ \t]{2,}/g, " ").replace(/^[ \t]+|[ \t]+$/g, "")
-    return {title: title, day: dayValue, clock: clockValue, tokens: picked}
-}
-
-// Chip label helper: which relative word (if any) names this day. The QML
-// side maps the key through qsTr; anything farther away renders as a date.
-export function relativeKey(dayISO, todayISO) {
-    var day = fromISO(dayISO), today = fromISO(todayISO)
-    if (!day || !today) return ""
-    var diff = daysFromCivil(day.y, day.m, day.d) - daysFromCivil(today.y, today.m, today.d)
-    return diff === 0 ? "today" : diff === 1 ? "tomorrow" : diff === 2 ? "overmorrow" : ""
+    return {title: title, day: dayValue, clock: clockValue, tokens: sections}
 }
