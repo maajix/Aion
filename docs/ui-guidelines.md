@@ -128,6 +128,28 @@ it is a list of the ways this interface specifically fails.
   in the field's top-left corner until rewritten as `leftPadding + preMark.width` and
   `topPadding + (height - topPadding - bottomPadding - markHeight) / 2`; when the text does scroll,
   hide the overlay (`contentWidth <= innerWidth`) instead of misplacing it.
+- **TextMetrics-derived geometry must not read from possibly-empty text.** The same date-word marks
+  sized their height from `preMark` — the metrics of the text *before* the match — and a phrase at
+  offset 0 ("13 Uhr Zahnarzt am Dienstag") has an empty prefix whose `height` is 0: the mark was in
+  the tree, reported `visible`, passed geometry checks that only looked at x and width, and painted
+  nothing (issue #42 — this is why leading times "were never highlighted"). Derive shared metrics
+  (height, ascent) from a term that is always non-empty; when asserting marks in tests, check
+  height and width are positive, not just that the delegate exists.
+- **A highlight must cover the phrase the user reads, not just the matched tokens.** The capture
+  field marked "morgen" and "13 uhr" as two separate marks and left the connecting "um" bare, so
+  `Am dienstag um 13 Uhr` looked half-highlighted — read as a rendering bug, not as recognition
+  (issue #42). The parser now merges adjacent recognised spans into one continuous section when
+  only whitespace or a single connector (`um`/`at`) sits between them; the mark layer paints
+  sections, and Backspace-pullback restores exactly what was marked. Any future in-field highlight
+  must decide its merge rule at the parser, where the gap text is known — not by gluing delegates.
+- **One live state gets one feedback channel.** The capture box showed recognized dates twice —
+  soft marks behind the words *and* a day/time chip bar with × buttons — and the chips added a Tab
+  station, label formatting and contrast work for information already on screen. Removing them
+  (#42) meant migrating every affordance to the surviving channel: pullback now works per marked
+  section, Esc drops all marks, and the tests that asserted chip visibility were rewritten to
+  assert the chips are *absent* plus the mark counts — never just deleted. When two channels show
+  the same state, removing one silently strands its interactions; pick the channel first and give
+  it all of them.
 
 ## Reference measurements (Referenzmaße)
 

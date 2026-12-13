@@ -42,29 +42,18 @@ Item {
         NumberAnimation { target: shakeShift; property: "x"; to: 0; duration: Motion.shake }
     }
 
-    // --- Natural date/time detection (issue #26) ---------------------------------
+    // --- Natural date/time detection (issue #26, chips dropped by #42) --------------
     // Reference day for relative words ("morgen", "next friday"); empty disables
     // recognition entirely, which keeps token-free captures bit-identical to before.
     property string today: ""
     // Spans ("start:end" into the raw text) the user pulled back into the title
-    // with Backspace or a chip's ×; reset on the next edit, like `dismissed`.
+    // with Backspace or Esc; reset on the next edit, like `dismissed`.
     property var dateExcluded: []
     readonly property var dateParse: Dates.parse(input.text, capture.today, capture.dateExcluded)
-    // What the chips show: a parsed day, or today when only a clock was found —
-    // exactly what save() will resolve (criterion 5 keeps preview and result equal).
-    readonly property string previewDay: capture.dateParse.day !== "" ? capture.dateParse.day
-        : (capture.dateParse.clock !== "" && capture.today !== "" ? capture.today : "")
-    readonly property bool dayTokenExplicit: capture.dateParse.tokens.some(t => t.kind === "day")
-    function excludeDateToken(kind) {
-        const spans = capture.dateParse.tokens.filter(t => t.kind === kind)
-            .map(t => t.start + ":" + t.end)
-        if (!spans.length) return
-        capture.dateExcluded = capture.dateExcluded.concat(spans)
-        input.forceActiveFocus()
-    }
-    // Backspace at the end of a date word pulls that token back into the title
-    // instead of deleting characters — one press per token. Returns whether the
-    // key was consumed; the keystroke itself is covered by the regressions suite.
+    // Backspace at the end of a recognized phrase pulls that marked section back
+    // into the title instead of deleting characters — one press per section. Returns
+    // whether the key was consumed; the keystroke itself is covered by the
+    // regressions suite.
     function pullBackLastDateToken() {
         const tokens = capture.dateParse.tokens
         const last = tokens[tokens.length - 1]
@@ -73,24 +62,12 @@ Item {
         capture.dateExcluded = capture.dateExcluded.concat([last.start + ":" + last.end])
         return true
     }
-    // Esc drops the detection (chips and marks) but keeps every character typed.
+    // Esc drops the detection (the marks) but keeps every character typed.
     function dropDateDetection() {
         const tokens = capture.dateParse.tokens
         if (!tokens.length) return false
         capture.dateExcluded = tokens.map(t => t.start + ":" + t.end)
         return true
-    }
-    // Chip label: a relative word when the day is near, the local weekday and
-    // date otherwise. The stub planner in tests has no formatter; the raw ISO
-    // day is a legible fallback there and never shows up with the real one.
-    function dayChipLabel() {
-        const key = Dates.relativeKey(capture.previewDay, capture.today)
-        if (key === "today") return qsTr("Today")
-        if (key === "tomorrow") return qsTr("Tomorrow")
-        if (key === "overmorrow") return qsTr("Day after tomorrow")
-        if (typeof store.localDayLabel === "function" && store.localeRevision !== undefined)
-            return store.localDayLabel(store.localeRevision, capture.previewDay, "ddd d.M.")
-        return capture.previewDay
     }
 
     property bool dismissed: false
@@ -237,11 +214,8 @@ Item {
             font.pixelSize: 13
             placeholderText: capture.hint
             Accessible.name: placeholderText
-            // #31 B1: route Tab to the first visible chip button — with a clock-only line
-            // the day × is hidden, so "first" must mean first *visible* (null keeps the
-            // implicit chain while no chips are up).
-            KeyNavigation.tab: dayChipRemove.visible ? dayChipRemove
-                             : clockChipRemove.visible ? clockChipRemove : null
+            // With the date chips gone (#42) nothing hangs between the field and the
+            // insertion toggle; Tab follows the implicit chain again.
             onTextEdited: {
                 if (capture.tokenQuery === null) capture.choosingGoal = false
                 capture.dismissed = false
@@ -255,8 +229,8 @@ Item {
             }
             Keys.onPressed: event => {
                 if (event.key === Qt.Key_Escape) {
-                    // Esc steps back one layer at a time: menu, then date chips,
-                    // then the field itself (#26 — dropping detection keeps the text).
+                    // Esc steps back one layer at a time: menu, then the date marks
+                    // (#42 — dropping detection keeps every character), then the field.
                     if (suggestMenu.visible) capture.dismissed = true
                     else if (!capture.dropDateDetection()) focus = false
                     event.accepted = true
@@ -286,9 +260,12 @@ Item {
                     readonly property real innerWidth: input.width - input.leftPadding - input.rightPadding
                     visible: input.contentWidth <= innerWidth
                     x: input.leftPadding + preMark.width
-                    y: input.topPadding + (input.height - input.topPadding - input.bottomPadding - preMark.height) / 2
+                    // Height comes from fullMark, never preMark: a section at offset 0 has an
+                    // empty pre-mark whose TextMetrics height is 0, which painted leading
+                    // phrases invisible (#42). Both metrics share the font, so heights match.
+                    y: input.topPadding + (input.height - input.topPadding - input.bottomPadding - fullMark.height) / 2
                     width: fullMark.width - preMark.width
-                    height: preMark.height
+                    height: fullMark.height
                     TextMetrics { id: preMark; font: input.font; text: input.text.slice(0, modelData.start) }
                     TextMetrics { id: fullMark; font: input.font; text: input.text.slice(0, modelData.end) }
                     Rectangle { anchors.fill: parent; radius: 3; color: Theme.accentSoft }
@@ -296,113 +273,6 @@ Item {
             }
         }
 
-        // Live preview chips: what Enter will schedule. A chip's × pulls the words
-        // back into the title, exactly like Backspace at the word's end (#26).
-        Row {
-            objectName: "dateChips"
-            visible: capture.previewDay !== "" || capture.dateParse.clock !== ""
-            Layout.alignment: Qt.AlignVCenter
-            spacing: 4
-
-            Rectangle {
-                objectName: "dayChip"
-                visible: capture.previewDay !== ""
-                height: 22
-                radius: 5
-                color: Theme.accentSoft
-                Accessible.name: capture.dayChipLabel()
-                width: dayChipRow.width + 12
-                Row {
-                    id: dayChipRow
-                    anchors.centerIn: parent
-                    spacing: 4
-                    LineIcon { name: "calendar"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.accent }
-                    Text {
-                        text: capture.dayChipLabel()
-                        font.pixelSize: 11
-                        color: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Rectangle {
-                        id: dayChipRemove
-                        objectName: "dayChipRemove"
-                        // The implicit today of a clock-only line has no words to pull back.
-                        visible: capture.dayTokenExplicit
-                        width: 14; height: 14
-                        radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: dayChipRemoveArea.containsMouse || activeFocus ? Theme.controlHover : "transparent"
-                        border.width: activeFocus ? 1 : 0
-                        border.color: Theme.accent
-                        activeFocusOnTab: true
-                        // The hop is wired by hand so the order stays input → day × → clock ×
-                        // regardless of tree layout churn (#31 B1); without a clock chip,
-                        // null keeps the implicit chain.
-                        KeyNavigation.tab: clockChipRemove.visible ? clockChipRemove : null
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Keep as title text")
-                        Keys.onSpacePressed: capture.excludeDateToken("day")
-                        Keys.onReturnPressed: capture.excludeDateToken("day")
-                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.accent }
-                        MouseArea {
-                            id: dayChipRemoveArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: capture.excludeDateToken("day")
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                objectName: "clockChip"
-                visible: capture.dateParse.clock !== ""
-                height: 22
-                radius: 5
-                color: Theme.accentSoft
-                Accessible.name: capture.dateParse.clock
-                width: clockChipRow.width + 12
-                Row {
-                    id: clockChipRow
-                    anchors.centerIn: parent
-                    spacing: 4
-                    LineIcon { name: "clock"; width: 10; height: 10; anchors.verticalCenter: parent.verticalCenter; ink: Theme.accent }
-                    Text {
-                        text: capture.dateParse.clock
-                        font.pixelSize: 11
-                        color: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Rectangle {
-                        id: clockChipRemove
-                        objectName: "clockChipRemove"
-                        width: 14; height: 14
-                        radius: 3
-                        anchors.verticalCenter: parent.verticalCenter
-                        color: clockChipRemoveArea.containsMouse || activeFocus ? Theme.controlHover : "transparent"
-                        border.width: activeFocus ? 1 : 0
-                        border.color: Theme.accent
-                        activeFocusOnTab: true
-                        // Symmetric counterpart of dayChipRemove's KeyNavigation.tab (#31 B1);
-                        // with the day button hidden, fall back to the implicit chain.
-                        KeyNavigation.backtab: dayChipRemove.visible ? dayChipRemove : null
-                        Accessible.role: Accessible.Button
-                        Accessible.name: qsTr("Keep as title text")
-                        Keys.onSpacePressed: capture.excludeDateToken("clock")
-                        Keys.onReturnPressed: capture.excludeDateToken("clock")
-                        LineIcon { name: "close"; width: 8; height: 8; anchors.centerIn: parent; ink: Theme.accent }
-                        MouseArea {
-                            id: clockChipRemoveArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: capture.excludeDateToken("clock")
-                        }
-                    }
-                }
-            }
-        }
         Rectangle {
             objectName: "insertionToggle"
             visible: !capture.pinNewToTop

@@ -509,8 +509,9 @@ ApplicationWindow {
         && !runningOnClose.visible && !homeMove.visible && !assignGoal.visible && !recurringOrder.visible
         && !(window.activeFocusItem instanceof TextInput)
         && !(window.activeFocusItem instanceof TextEdit)
-    // True while the focused item lives inside a QuickCapture row (field or chip ×);
-    // those keep Tab for moving focus, even though chips are not text edits (#31 B1).
+    // True while the focused item lives inside a QuickCapture row (its field or the
+    // insertion toggle); those keep Tab for moving focus, even though the toggle is
+    // not a text edit (#31 B1; the date chips it also covered are gone, #42).
     readonly property bool focusInsideCapture: {
         // In QML an Item's `parent` is its visual parent, which is the chain that
         // actually reaches the QuickCapture root (`parentItem` is not exposed here).

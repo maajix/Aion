@@ -152,20 +152,87 @@ TestCase {
         compare(stub.saved[0].clock, "09:30")
     }
 
-    // Criterion 2: the chips preview the result before Enter and vanish with the text.
-    function test_chips_preview_before_enter_and_clear_after() {
-        const dayChip = findChild(dated, "dayChip")
-        const clockChip = findChild(dated, "clockChip")
-        verify(!!dayChip)
-        verify(!!clockChip)
-        compare(dayChip.visible, false)
-        dated.field.text = "zahnarzt morgen 9:30"
-        compare(dayChip.visible, true)
-        compare(clockChip.visible, true)
+    // Issue #42 point 2: the date/time chip bar is gone — the in-text marks carry
+    // all the feedback. The objects must not exist at all, only hidden.
+    function test_date_chips_are_gone() {
+        verify(!findChild(dated, "dateChips"))
+        verify(!findChild(dated, "dayChip"))
+        verify(!findChild(dated, "clockChip"))
+        verify(!findChild(dated, "dayChipRemove"))
+        verify(!findChild(dated, "clockChipRemove"))
+    }
+
+    // The soft marks behind recognized phrases — visible delegates only. TestCase
+    // has findChild but no findChildren, so walk the visual tree by hand.
+    function collectMarks(root, found) {
+        for (var i = 0; i < root.children.length; ++i) {
+            var child = root.children[i]
+            if (child.objectName === "dateMark" && child.visible) found.push(child)
+            collectMarks(child, found)
+        }
+        return found
+    }
+    function visibleMarks(capture) {
+        return collectMarks(capture, [])
+    }
+
+    // Issue #42 point 1: every resolved section is marked, merged into one continuous
+    // highlight when only spaces or a connecting "um"/"at" sit between day and clock.
+    function test_issue_examples_mark_every_resolved_section_data() {
+        return [
+            {tag: "Am dienstag um 13 Uhr", text: "Am dienstag um 13 Uhr", marks: 1, spans: ["Am dienstag um 13 Uhr"]},
+            {tag: "am Montag um 15", text: "am Montag um 15", marks: 1, spans: ["am Montag um 15"]},
+            {tag: "morgen um 13 Uhr", text: "morgen um 13 Uhr", marks: 1, spans: ["morgen um 13 Uhr"]},
+            {tag: "führende Zeit bleibt eigene Sektion", text: "13 Uhr Zahnarzt am Dienstag", marks: 2, spans: ["13 Uhr", "am Dienstag"]}
+        ]
+    }
+    function test_issue_examples_mark_every_resolved_section(data) {
+        dated.field.text = data.text
+        const tokens = dated.dateParse.tokens
+        compare(tokens.map(t => data.text.substring(t.start, t.end)), data.spans, data.tag)
+        const marks = visibleMarks(dated)
+        compare(marks.length, data.marks, data.tag)
+        // A section starting at the first character has no preceding text to
+        // measure height from (#42: leading times were recognised but painted
+        // zero-high). Every mark must have real height and width.
+        for (var i = 0; i < marks.length; ++i) {
+            verify(marks[i].height > 5, data.tag + " mark " + i + " height " + marks[i].height)
+            verify(marks[i].width > 5, data.tag + " mark " + i + " width " + marks[i].width)
+        }
+    }
+
+    // Issue #42 point 3: a leading time resolves just like a trailing one — Enter
+    // files the day and clock; the phrase-with-title variants carry the title.
+    function test_issue_examples_save_day_and_clock_data() {
+        return [
+            {tag: "führende Zeit", text: "13 Uhr Zahnarzt am Dienstag", title: "Zahnarzt", day: "2026-12-15", clock: "13:00"},
+            {tag: "nackte Stunde nach um", text: "Wasserholen am Montag um 15", title: "Wasserholen", day: "2026-12-14", clock: "15:00"},
+            {tag: "morgen mit Uhrzeit", text: "Anruf morgen um 13 Uhr", title: "Anruf", day: "2026-12-12", clock: "13:00"}
+        ]
+    }
+    function test_issue_examples_save_day_and_clock(data) {
+        dated.field.text = data.text
         pressEnter(dated)
-        compare(stub.saved.length, 1)
-        compare(dayChip.visible, false)
-        compare(clockChip.visible, false)
+        compare(stub.saved.length, 1, data.tag)
+        compare(stub.saved[0].title, data.title, data.tag)
+        compare(stub.saved[0].day, data.day, data.tag)
+        compare(stub.saved[0].clock, data.clock, data.tag)
+    }
+
+    // A line that is only a recognized phrase captures nothing — the connecting
+    // word ("um") never survives into the title (issue #42).
+    function test_date_only_phrase_captures_nothing_data() {
+        return [
+            {tag: "Am dienstag um 13 Uhr", text: "Am dienstag um 13 Uhr"},
+            {tag: "am Montag um 15", text: "am Montag um 15"},
+            {tag: "morgen um 13 Uhr", text: "morgen um 13 Uhr"}
+        ]
+    }
+    function test_date_only_phrase_captures_nothing(data) {
+        dated.field.text = data.text
+        pressEnter(dated)
+        compare(stub.saved.length, 0, data.tag)
+        compare(dated.field.text, data.text, data.tag)
     }
 
     // Criterion 4: a token-free line maps exactly like before — same keys, no clock.
@@ -200,37 +267,35 @@ TestCase {
         compare(dated.dateExcluded.length, 0)
     }
 
-    // Criterion 3: Esc drops only the detection — text stays untouched.
+    // Criterion 3: Esc drops only the detection — text stays untouched. The marks
+    // are the feedback now (issue #42 point 2), so they must vanish with it.
     function test_escape_drops_detection_but_keeps_text() {
-        const dayChip = findChild(dated, "dayChip")
         dated.field.text = "zahnarzt nächste woche"
-        compare(dayChip.visible, true)
+        compare(visibleMarks(dated).length, 1)
         verify(dated.dropDateDetection())
-        compare(dayChip.visible, false)
+        compare(visibleMarks(dated).length, 0)
         compare(dated.field.text, "zahnarzt nächste woche")
     }
 
-    // Criterion 3: a chip's × pulls just that token back; the clock keeps resolving.
-    function test_chip_remove_button_pulls_word_back() {
-        const dayRemove = findChild(dated, "dayChipRemove")
-        verify(!!dayRemove)
+    // Backspace at the end of a merged phrase pulls the whole marked section back —
+    // the unit shown highlighted is the unit restored (issue #42 replaced the
+    // per-chip × with this single gesture).
+    function test_pullback_restores_whole_merged_section() {
         dated.field.text = "zahnarzt morgen 9:30"
-        mouseClick(dayRemove)
+        dated.field.cursorPosition = dated.field.text.length
+        verify(dated.pullBackLastDateToken())
+        compare(visibleMarks(dated).length, 0)
         pressEnter(dated)
         compare(stub.saved.length, 1)
-        compare(stub.saved[0].title, "zahnarzt morgen")
-        // Without a parsed day the clock falls back to today (criterion 5).
-        compare(stub.saved[0].day, "2026-12-11")
-        compare(stub.saved[0].clock, "09:30")
+        compare(stub.saved[0].title, "zahnarzt morgen 9:30")
+        verify(!stub.saved[0].day)
+        verify(!stub.saved[0].clock)
     }
 
-    // Criterion 5: a bare time resolves to the reference day — visible in the chips.
-    function test_clock_only_resolves_to_today_in_chips() {
-        const dayChip = findChild(dated, "dayChip")
-        const clockChip = findChild(dated, "clockChip")
+    // Criterion 5: a bare time resolves to the reference day.
+    function test_clock_only_resolves_to_today() {
         dated.field.text = "zahnarzt 9 uhr"
-        compare(clockChip.visible, true)
-        compare(dayChip.visible, true)
+        compare(visibleMarks(dated).length, 1)
         pressEnter(dated)
         compare(stub.saved[0].day, "2026-12-11")
         compare(stub.saved[0].clock, "09:00")

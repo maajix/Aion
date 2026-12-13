@@ -228,6 +228,75 @@ TestCase {
         compare(r.title, data.title, data.tag)
     }
 
+    // --- issue #42: every resolved section is one continuous highlight -------------
+    // Recognised day and clock spans merge into a single section when only spaces or
+    // a connecting "um"/"at" sit between them, so the field marks the whole phrase —
+    // leading, trailing or mid-sentence. Each case pins the exact covered substrings.
+
+    function spansOf(raw, tokens) {
+        return tokens.map(t => raw.substring(t.start, t.end))
+    }
+
+    function test_phrase_sections_german_data() {
+        return [
+            {tag: "Am dienstag um 13 Uhr", raw: "Am dienstag um 13 Uhr", day: "2026-12-15", clock: "13:00", title: "", spans: ["Am dienstag um 13 Uhr"]},
+            {tag: "am Montag um 15 (nackte Stunde)", raw: "am Montag um 15", day: "2026-12-14", clock: "15:00", title: "", spans: ["am Montag um 15"]},
+            {tag: "morgen um 13 Uhr", raw: "morgen um 13 Uhr", day: "2026-12-12", clock: "13:00", title: "", spans: ["morgen um 13 Uhr"]},
+            {tag: "führende Zeit + Tag (Issue #42)", raw: "13 Uhr Zahnarzt am Dienstag", day: "2026-12-15", clock: "13:00", title: "Zahnarzt", spans: ["13 Uhr", "am Dienstag"]},
+            {tag: "führende Kolon-Zeit", raw: "9:30 Uhr Abholung", day: "", clock: "09:30", title: "Abholung", spans: ["9:30 Uhr"]},
+            {tag: "führendes um 15", raw: "um 15 Telefonat", day: "", clock: "15:00", title: "Telefonat", spans: ["um 15"]},
+            {tag: "Tag + Zeit ohne Füllwort verschmelzen", raw: "Zahnarzt morgen 9:30", day: "2026-12-12", clock: "09:30", title: "Zahnarzt", spans: ["morgen 9:30"]},
+            {tag: "Datum + um-Zeit", raw: "termin am 17.12. um 9 uhr", day: "2026-12-17", clock: "09:00", title: "termin", spans: ["am 17.12. um 9 uhr"]},
+            {tag: "Satzteil dazwischen bleibt Lücke", raw: "morgen übermorgen 9 uhr", day: "2026-12-12", clock: "09:00", title: "übermorgen", spans: ["morgen", "9 uhr"]}
+        ]
+    }
+    function test_phrase_sections_german(data) {
+        const r = DateToken.parse(data.raw, fri)
+        compare(r.day, data.day, data.tag)
+        compare(r.clock, data.clock, data.tag)
+        compare(r.title, data.title, data.tag)
+        compare(spansOf(data.raw, r.tokens), data.spans, data.tag)
+    }
+
+    function test_phrase_sections_english_data() {
+        return [
+            {tag: "on monday at 15 (bare hour)", raw: "call on monday at 15", day: "2026-12-14", clock: "15:00", title: "call", spans: ["on monday at 15"]},
+            {tag: "tomorrow at 3pm", raw: "tomorrow at 3pm dentist", day: "2026-12-12", clock: "15:00", title: "dentist", spans: ["tomorrow at 3pm"]},
+            {tag: "leading time + day", raw: "7am call on friday", day: "2026-12-11", clock: "07:00", title: "call", spans: ["7am", "on friday"]},
+            {tag: "next friday at 9:30", raw: "review next friday at 9:30", day: "2026-12-18", clock: "09:30", title: "review", spans: ["next friday at 9:30"]}
+        ]
+    }
+    function test_phrase_sections_english(data) {
+        const r = DateToken.parse(data.raw, fri)
+        compare(r.day, data.day, data.tag)
+        compare(r.clock, data.clock, data.tag)
+        compare(r.title, data.title, data.tag)
+        compare(spansOf(data.raw, r.tokens), data.spans, data.tag)
+    }
+
+    // --- guards for the bare hour after "um"/"at" (issue #42) ----------------------
+    // The hour must still be a bounded, plausible number: percentages, decimals and
+    // invalid hours stay plain title text exactly like every other bare number.
+
+    function test_guards_bare_hour_data() {
+        return [
+            {tag: "Task 9", raw: "Task 9"},
+            {tag: "kapitel 12 lesen", raw: "kapitel 12 lesen"},
+            {tag: "um 100 prozent", raw: "es geht um 100 prozent"},
+            {tag: "um 3,5 prozent (Komma-Dezimal)", raw: "es geht um 3,5 prozent"},
+            {tag: "at 3.5 hours", raw: "look at 3.5 hours"},
+            {tag: "25 uhr invalid", raw: "termin 25 uhr"},
+            {tag: "Indium 2 (um im Wort)", raw: "Indium 2 testen"}
+        ]
+    }
+    function test_guards_bare_hour(data) {
+        const r = DateToken.parse(data.raw, fri)
+        compare(r.clock, "", data.tag)
+        compare(r.day, "", data.tag)
+        compare(r.tokens.length, 0, data.tag)
+        compare(r.title, data.raw, data.tag)
+    }
+
     // The first token of a class wins; later ones stay plain title text.
     function test_first_token_wins_per_class() {
         let r = DateToken.parse("morgen übermorgen x", fri)
@@ -239,32 +308,50 @@ TestCase {
         compare(r.title, "10 uhr termin")
     }
 
-    // Token spans point at the matched text so the field can highlight it.
+    // Adjacent tokens merge into one continuous section so the field can highlight
+    // the whole phrase at once (issue #42); a word in between keeps two sections.
     function test_token_spans() {
-        const r = DateToken.parse("zahnarzt morgen 9:30", fri)
+        let r = DateToken.parse("zahnarzt morgen 9:30", fri)
+        compare(r.tokens.length, 1)
+        compare(r.tokens[0].kind, "day")
+        compare("zahnarzt morgen 9:30".substring(r.tokens[0].start, r.tokens[0].end), "morgen 9:30")
+
+        r = DateToken.parse("zahnarzt morgen termin 9:30", fri)
         compare(r.tokens.length, 2)
         compare(r.tokens[0].kind, "day")
-        compare("zahnarzt morgen 9:30".substring(r.tokens[0].start, r.tokens[0].end), "morgen")
+        compare("zahnarzt morgen termin 9:30".substring(r.tokens[0].start, r.tokens[0].end), "morgen")
         compare(r.tokens[1].kind, "clock")
-        compare("zahnarzt morgen 9:30".substring(r.tokens[1].start, r.tokens[1].end), "9:30")
+        compare("zahnarzt morgen termin 9:30".substring(r.tokens[1].start, r.tokens[1].end), "9:30")
     }
 
-    // --- excluded spans (chip × / Backspace pull-back) ----------------------------
+    // --- excluded spans (Backspace pull-back / Esc) ---------------------------------
 
     function test_excluded_spans_never_rematch() {
-        const raw = "zahnarzt morgen 9:30"
+        const raw = "zahnarzt morgen termin 9:30"
         const first = DateToken.parse(raw, fri)
         compare(first.tokens.length, 2)
         const dayKey = spanKey(first.tokens[0])
 
-        // Excluding the day token keeps it in the title; the clock stays parsed.
+        // Excluding the day section keeps it in the title; the clock stays parsed.
         let r = DateToken.parse(raw, fri, [dayKey])
         compare(r.day, "")
         compare(r.clock, "09:30")
-        compare(r.title, "zahnarzt morgen")
+        compare(r.title, "zahnarzt morgen termin")
 
         // Excluding both returns the whole text as title.
         r = DateToken.parse(raw, fri, [dayKey, spanKey(first.tokens[1])])
+        compare(r.day, "")
+        compare(r.clock, "")
+        compare(r.title, raw)
+    }
+
+    // Pulling back a merged section excludes day and clock together — the unit the
+    // user sees marked is the unit Backspace restores (issue #42).
+    function test_excluded_merged_section_blocks_both_classes() {
+        const raw = "zahnarzt morgen 9:30"
+        const first = DateToken.parse(raw, fri)
+        compare(first.tokens.length, 1)
+        const r = DateToken.parse(raw, fri, [spanKey(first.tokens[0])])
         compare(r.day, "")
         compare(r.clock, "")
         compare(r.title, raw)
@@ -303,21 +390,6 @@ TestCase {
         compare(r.tokens.length, 0)
         compare(r.day, "")
         verify(r.title === "zahnarzt morgen 9:30")
-    }
-
-    // --- relativeKey helper for chip labels -----------------------------------------
-
-    function test_relative_key_data() {
-        return [
-            {tag: "today", day: "2026-12-11", key: "today"},
-            {tag: "tomorrow", day: "2026-12-12", key: "tomorrow"},
-            {tag: "overmorrow", day: "2026-12-13", key: "overmorrow"},
-            {tag: "farther away", day: "2026-12-18", key: ""},
-            {tag: "past", day: "2026-12-01", key: ""}
-        ]
-    }
-    function test_relative_key(data) {
-        compare(DateToken.relativeKey(data.day, fri), data.key, data.tag)
     }
 
     // --- year and month rollovers ------------------------------------------------------
