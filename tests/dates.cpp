@@ -72,6 +72,8 @@ private slots:    void initTestCase();
     void saveTaskValidation();
     void completingPastTaskMovesItToToday();
     void pastTimeUsesMondayCutoff();
+    void scheduledBlocksAcrossDst();
+    void scheduledBookingAcrossDst();
 };
 
 void Dates::initTestCase()
@@ -623,6 +625,60 @@ void Dates::pastTimeUsesMondayCutoff()
 
     QVERIFY(planner.hasPastTime(lastWeek));   // logged on the Sunday before the current Monday
     QVERIFY(!planner.hasPastTime(thisWeek));  // logged inside the current week
+}
+
+// Issue #27: scheduled blocks follow the wall clock of the display zone, like the
+// saveTime tests do — nonexistent times drop out, ambiguous ones resolve to one pass.
+void Dates::scheduledBlocksAcrossDst()
+{
+    Planner planner(directory.filePath("scheduleddst.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("America/New_York"));
+    // New York springs forward on 2024-03-10: 02:00 jumps to 03:00.
+    QVERIFY(planner.saveTask(0, {{"title", "Early call"}, {"day", "2024-03-10"},
+                                 {"clock", "01:30"}, {"estimate", 90}}));
+    // 02:30 never existed that day; its block is skipped rather than guessed.
+    QVERIFY(planner.saveTask(0, {{"title", "Impossible call"}, {"day", "2024-03-10"},
+                                 {"clock", "02:30"}, {"estimate", 30}}));
+    const auto blocks = planner.scheduledBlocks("2024-03-10", 1);
+    QCOMPARE(blocks.size(), 1);
+    const auto block = blocks.first().toMap();
+    QCOMPARE(block.value("title").toString(), QString("Early call"));
+    // The grid is wall-clock based: real 90 minutes from 01:30 end at 04:00 EDT.
+    QCOMPARE(block.value("startMinute").toDouble(), 90.0);
+    QCOMPARE(block.value("endMinute").toDouble(), 240.0);
+
+    // On the fall-back day (2024-11-03) 01:30 happens twice; the block renders once, and since
+    // a single-day column cannot show the repeated hour twice it keeps its planned length.
+    QVERIFY(planner.saveTask(0, {{"title", "Fall call"}, {"day", "2024-11-03"},
+                                 {"clock", "01:30"}, {"estimate", 30}}));
+    const auto fall = planner.scheduledBlocks("2024-11-03", 1);
+    QCOMPARE(fall.size(), 1);
+    QCOMPARE(fall.first().toMap().value("startMinute").toDouble(), 90.0);
+    QCOMPARE(fall.first().toMap().value("endMinute").toDouble(), 120.0);
+}
+
+// Issue #27: checking off a scheduled task books the same instants saveTime would
+// accept — and completes without residue when the wall clock time never existed.
+void Dates::scheduledBookingAcrossDst()
+{
+    Planner planner(directory.filePath("scheduledbookingdst.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("America/New_York"));
+    QVERIFY(planner.saveTask(0, {{"title", "Impossible call"}, {"day", "2024-03-10"},
+                                 {"clock", "02:30"}, {"estimate", 30}}));
+    const auto impossible = planner.tasks().first().toMap().value("id").toInt();
+    QVERIFY(planner.setDone(impossible, true));
+    QVERIFY(planner.loggedSessions(impossible).isEmpty());
+
+    QVERIFY(planner.saveTask(0, {{"title", "Early call"}, {"day", "2024-03-10"},
+                                 {"clock", "01:30"}, {"estimate", 90}}));
+    const auto early = findRow(planner.tasks(), "title", "Early call").value("id").toInt();
+    QVERIFY(planner.setDone(early, true));
+    const auto entries = planner.timeEntries("2024-03-10");
+    QCOMPARE(entries.size(), 1);
+    // The booked session spans the real 90 minutes of the short day.
+    QCOMPARE(entries.first().toMap().value("seconds").toLongLong(), 5400LL);
 }
 
 QTEST_GUILESS_MAIN(Dates)

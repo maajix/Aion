@@ -142,6 +142,15 @@ it is a list of the ways this interface specifically fails.
   only whitespace or a single connector (`um`/`at`) sits between them; the mark layer paints
   sections, and Backspace-pullback restores exactly what was marked. Any future in-field highlight
   must decide its merge rule at the parser, where the gap text is known — not by gluing delegates.
+- **A `Shape` delegate inside a scrolling, clipped column leaves stale copies painted outside the
+  viewport.** The agenda's dashed planned blocks (issue #27) rendered correctly in the day view but
+  week-view screenshots showed ghost outlines ~240px above the scroll area, over the weekday header —
+  no item existed there in the scene graph (`isVisible` true only at the real positions), it survived
+  a software-renderer grab and appeared instantly with the new delegates while a clean build without
+  them was pristine. Dashed or outlined geometry in the timeline therefore uses `Rectangle` +
+  `Canvas` stroke (see the planned-block delegate in `AgendaTimeline.qml`); `Shape` stays out of the
+  scrolling columns. Manual check: week view, scrolled to midday — nothing paints above the day-name
+  header row.
 - **One live state gets one feedback channel.** The capture box showed recognized dates twice —
   soft marks behind the words *and* a day/time chip bar with × buttons — and the chips added a Tab
   station, label formatting and contrast work for information already on screen. Removing them
