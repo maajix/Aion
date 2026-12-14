@@ -125,6 +125,13 @@ private slots:
     void taskEditorStacksWhenNarrow();
     void taskEditorChoiceTipTracksRow();
     void weekHeaderDonePillRemoved();
+    void scheduledBlockApi();
+    void scheduledBookingBooksAndUndoes();
+    void scheduledBookingIdempotent();
+    void scheduledBookingAdjustedOnEdit();
+    void scheduledBookingMoveToPastUndoes();
+    void scheduledBookingUndoRemovesOccurrence();
+    void scheduledBlocksRender();
 };
 
 void Regressions::signedReleaseAssets()
@@ -2051,6 +2058,442 @@ void Regressions::weekHeaderDonePillRemoved()
         return item->inherits("QQuickText") && item->isVisible()
             && item->property("text").toString() == QString::fromUtf8("\u2713");
     }));
+}
+
+// Issue #27 acceptance 1: the read-only planner.scheduledBlocks API exposes every
+// non-deleted dated task with a clock as a block from clock to clock+estimate,
+// defaulting to 30 minutes so it never collapses to zero height.
+void Regressions::scheduledBlockApi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Standup"}, {"day", today}, {"clock", "09:30"},
+                                 {"estimate", 15}, {"goal", goal}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Focus block"}, {"day", today}, {"clock", "13:00"}}));
+    // Without a clock, undated, or deleted, a task is not a planned block.
+    QVERIFY(planner.saveTask(0, {{"title", "No clock"}, {"day", today}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Deleted"}, {"day", today}, {"clock", "11:00"}}));
+    QVERIFY(planner.removeTask(findRow(planner.tasks(), "title", "Deleted").value("id").toInt()));
+
+    const auto blocks = planner.scheduledBlocks(today, 1);
+    QStringList titles;
+    for (const auto &entry : blocks)
+        titles << entry.toMap().value("title").toString();
+    QCOMPARE(titles, QStringList({"Standup", "Focus block"}));
+
+    const auto standup = findRow(blocks, "title", "Standup");
+    QCOMPARE(standup.value("startMinute").toDouble(), 570.0);
+    QCOMPARE(standup.value("endMinute").toDouble(), 585.0);
+    QVERIFY(!standup.value("done").toBool());
+    QCOMPARE(standup.value("goalColor").toString(), QString("#809950"));
+    const auto focus = findRow(blocks, "title", "Focus block");
+    QCOMPARE(focus.value("startMinute").toDouble(), 780.0);
+    QCOMPARE(focus.value("endMinute").toDouble(), 810.0);  // the 30-minute default
+
+    // Blocks belong to the requested window; malformed input yields nothing.
+    QVERIFY(planner.scheduledBlocks(planner.shiftDay(today, 1), 1).isEmpty());
+    QCOMPARE(planner.scheduledBlocks(today, 2).size(), 2);
+    QVERIFY(planner.scheduledBlocks("", 7).isEmpty());
+    QVERIFY(planner.scheduledBlocks("garbage", 7).isEmpty());
+    QVERIFY(planner.scheduledBlocks(today, 0).isEmpty());
+
+    // A completed scheduled task stays a block (flagged done) and the completion
+    // list carries its id so the calendar can suppress the stray dot.
+    QVERIFY(planner.setDone(standup.value("taskId").toInt(), true));
+    const auto after = planner.scheduledBlocks(today, 1);
+    QCOMPARE(after.size(), 2);
+    QVERIFY(findRow(after, "title", "Standup").value("done").toBool());
+    QVERIFY(!findRow(planner.taskCompletions(today, 1), "taskId", standup.value("taskId")).isEmpty());
+}
+
+// Issue #27 acceptance 3 and 5: checking a scheduled task books clock to
+// clock+estimate on its goal; undo removes the booking and the completion again.
+void Regressions::scheduledBookingBooksAndUndoes()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    const auto week = planner.weekStart(today);
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+    const auto goalSeconds = [&](void) {
+        for (const auto &entry : planner.review(week))
+            if (entry.toMap().value("goal").toInt() == goal)
+                return entry.toMap().value("seconds").toLongLong();
+        return 0LL;
+    };
+
+    QVERIFY(planner.saveTask(0, {{"title", "Meeting"}, {"day", today}, {"clock", "09:00"},
+                                 {"estimate", 45}, {"goal", goal}}));
+    const auto meeting = findRow(planner.tasks(), "title", "Meeting").value("id").toInt();
+    QCOMPARE(goalSeconds(), 0LL);
+
+    QVERIFY(planner.setDone(meeting, true));
+    const auto entries = planner.timeEntries(today);
+    QCOMPARE(entries.size(), 1);
+    const auto booking = entries.first().toMap();
+    QCOMPARE(booking.value("goal").toInt(), goal);
+    QCOMPARE(booking.value("seconds").toLongLong(), 45 * 60LL);
+    QCOMPARE(booking.value("entryClock").toString(), QString("09:00"));
+    QCOMPARE(booking.value("entryEnd").toString(), QString("09:45"));
+    QCOMPARE(goalSeconds(), 45 * 60LL);
+
+    // The booking is undoable through the existing undo log, without residue.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(today).isEmpty());
+    QCOMPARE(goalSeconds(), 0LL);
+    const auto task = findRow(planner.tasks(), "title", "Meeting");
+    QVERIFY(!task.value("done").toBool());
+    QVERIFY(task.value("completed_at").isNull());
+
+    // A past-dated scheduled task books on its own day, and undo restores its date.
+    const auto yesterday = planner.shiftDay(today, -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Yesterday call"}, {"day", yesterday},
+                                 {"clock", "16:00"}, {"estimate", 30}, {"goal", goal}}));
+    const auto past = findRow(planner.tasks(), "title", "Yesterday call").value("id").toInt();
+    QVERIFY(planner.setDone(past, true));
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(yesterday).isEmpty());
+    QCOMPARE(findRow(planner.tasks(), "title", "Yesterday call").value("day").toString(), yesterday);
+
+    // A clock without an estimate books the 30-minute default.
+    QVERIFY(planner.saveTask(0, {{"title", "Untitled slot"}, {"day", today}, {"clock", "20:00"}}));
+    const auto slot = findRow(planner.tasks(), "title", "Untitled slot").value("id").toInt();
+    QVERIFY(planner.setDone(slot, true));
+    const auto booked = planner.timeEntries(today);
+    QCOMPARE(booked.size(), 1);
+    QCOMPARE(booked.first().toMap().value("seconds").toLongLong(), 30 * 60LL);
+}
+
+// Issue #27 acceptance 4: a real focus session (running or saved) on the task's
+// day means checking off must not book anything in addition.
+void Regressions::scheduledBookingIdempotent()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+
+    QVERIFY(planner.saveTask(0, {{"title", "Pairing"}, {"day", today}, {"clock", "09:00"}, {"estimate", 45}}));
+    const auto pairing = findRow(planner.tasks(), "title", "Pairing").value("id").toInt();
+    QVERIFY(planner.startFocus(pairing));
+    QVERIFY(planner.setDone(pairing, true));
+    QCOMPARE(planner.loggedSessions(pairing).size(), 1);  // only the real session
+    QVERIFY(!planner.canUndo());                          // nothing booked → nothing to undo
+
+    // A time entry already saved on the same day counts as booked as well.
+    const auto yesterday = planner.shiftDay(today, -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Old call"}, {"day", yesterday}, {"clock", "09:00"}, {"estimate", 30}}));
+    const auto old = findRow(planner.tasks(), "title", "Old call").value("id").toInt();
+    QVERIFY(planner.saveTime(0, old, {}, yesterday, "10:00", 20));
+    QVERIFY(planner.setDone(old, true));
+    QCOMPARE(planner.loggedSessions(old).size(), 1);
+}
+
+// Issue #27 edge case: changing clock or estimate after checking off adjusts the
+// existing booking in place instead of stacking another session.
+void Regressions::scheduledBookingAdjustedOnEdit()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveTask(0, {{"title", "Sync"}, {"day", today}, {"clock", "09:00"}, {"estimate", 45}}));
+    const auto sync = findRow(planner.tasks(), "title", "Sync").value("id").toInt();
+    QVERIFY(planner.setDone(sync, true));
+    QCOMPARE(planner.timeEntries(today).size(), 1);
+    const auto sessionId = planner.timeEntries(today).first().toMap().value("id");
+
+    // Moving the start time moves the booking; no second one appears.
+    auto task = findRow(planner.tasks(), "title", "Sync");
+    task.insert("clock", "10:00");
+    QVERIFY(planner.saveTask(sync, task));
+    const auto moved = planner.timeEntries(today);
+    QCOMPARE(moved.size(), 1);
+    QCOMPARE(moved.first().toMap().value("id"), sessionId);
+    QCOMPARE(moved.first().toMap().value("entryClock").toString(), QString("10:00"));
+    QCOMPARE(moved.first().toMap().value("entryEnd").toString(), QString("10:45"));
+
+    // Changing the estimate resizes the same booking.
+    task = findRow(planner.tasks(), "title", "Sync");
+    task.insert("estimate", 90);
+    QVERIFY(planner.saveTask(sync, task));
+    const auto resized = planner.timeEntries(today);
+    QCOMPARE(resized.size(), 1);
+    QCOMPARE(resized.first().toMap().value("id"), sessionId);
+    QCOMPARE(resized.first().toMap().value("entryEnd").toString(), QString("11:30"));
+
+    // Clearing the estimate keeps the booking's 30-minute floor — the same one a fresh
+    // check-off applies — instead of collapsing it to zero length.
+    task = findRow(planner.tasks(), "title", "Sync");
+    task.insert("estimate", 0);
+    QVERIFY(planner.saveTask(sync, task));
+    const auto floored = planner.timeEntries(today);
+    QCOMPARE(floored.size(), 1);
+    QCOMPARE(floored.first().toMap().value("id"), sessionId);
+    QCOMPARE(floored.first().toMap().value("entryClock").toString(), QString("10:00"));
+    QCOMPARE(floored.first().toMap().value("entryEnd").toString(), QString("10:30"));
+
+    // Removing the clock leaves the booked time alone as a normal log entry.
+    task = findRow(planner.tasks(), "title", "Sync");
+    task.insert("clock", "");
+    QVERIFY(planner.saveTask(sync, task));
+    QCOMPARE(planner.timeEntries(today).size(), 1);
+    QCOMPARE(planner.timeEntries(today).first().toMap().value("id"), sessionId);
+
+    // A session that does not match the old block window is never touched.
+    const auto yesterday = planner.shiftDay(today, -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Deep work"}, {"day", yesterday}, {"clock", "09:00"}, {"estimate", 30}}));
+    const auto deep = findRow(planner.tasks(), "title", "Deep work").value("id").toInt();
+    QVERIFY(planner.saveTime(0, deep, {}, yesterday, "14:00", 25));
+    QVERIFY(planner.setDone(deep, true));  // same-day session → no booking at all
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+    task = findRow(planner.tasks(), "title", "Deep work");
+    task.insert("clock", "09:30");
+    QVERIFY(planner.saveTask(deep, task));
+    const auto untouched = planner.timeEntries(yesterday);
+    QCOMPARE(untouched.size(), 1);
+    QCOMPARE(untouched.first().toMap().value("entryClock").toString(), QString("14:00"));
+}
+
+// Issue #27 review blocker: dragging a task onto a past day checks it off through moveTask,
+// which books its planned window. The "Moved to …" undo must remove exactly that booking —
+// and nothing else: a move that booked nothing (no clock, or the day already holds a real
+// session) deletes no session at all, and a stale id from an earlier action is never reused.
+void Regressions::scheduledBookingMoveToPastUndoes()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    const auto yesterday = planner.shiftDay(today, -1);
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+
+    // The WeekBoard drop path: moveTask onto a past day checks the task off implicitly.
+    QVERIFY(planner.saveTask(0, {{"title", "Draft"}, {"day", today}, {"clock", "16:00"},
+                                 {"estimate", 45}, {"goal", goal}}));
+    const auto draft = findRow(planner.tasks(), "title", "Draft").value("id").toInt();
+    QVERIFY(planner.moveTask(draft, yesterday));
+    QVERIFY(findRow(planner.tasks(), "title", "Draft").value("done").toBool());
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);  // the implicit check-off booked it
+    QCOMPARE(planner.timeEntries(yesterday).first().toMap().value("seconds").toLongLong(), 45 * 60LL);
+
+    // Undoing the move removes the booking together with day/rank/done — no orphan session.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(yesterday).isEmpty());
+    const auto moved = findRow(planner.tasks(), "title", "Draft");
+    QCOMPARE(moved.value("day").toString(), today);
+    QVERIFY(!moved.value("done").toBool());
+    QVERIFY(moved.value("completed_at").isNull());
+
+    // A move that books nothing (no clock) must not delete anything on undo either.
+    QVERIFY(planner.saveTask(0, {{"title", "No clock"}, {"day", today}}));
+    const auto plain = findRow(planner.tasks(), "title", "No clock").value("id").toInt();
+    QVERIFY(planner.moveTask(plain, yesterday));
+    QVERIFY(findRow(planner.tasks(), "title", "No clock").value("done").toBool());
+    QVERIFY(planner.timeEntries(yesterday).isEmpty());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "No clock").value("day").toString(), today);
+    QVERIFY(!findRow(planner.tasks(), "title", "No clock").value("done").toBool());
+
+    // A pre-existing session on the target day survives: it was not booked by this move.
+    QVERIFY(planner.saveTask(0, {{"title", "Pairing"}, {"day", today}, {"clock", "18:00"},
+                                 {"estimate", 30}}));
+    const auto pairing = findRow(planner.tasks(), "title", "Pairing").value("id").toInt();
+    QVERIFY(planner.saveTime(0, pairing, {}, yesterday, "10:00", 25));
+    QVERIFY(planner.moveTask(pairing, yesterday));
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+    QVERIFY(planner.undo());
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+
+    // An already-done task books nothing on the move, so undo must not touch a booking an
+    // earlier action made — the id from that check-off must never ride the move's undo.
+    QVERIFY(planner.setDone(draft, true));
+    QCOMPARE(planner.timeEntries(today).size(), 1);
+    const auto booked = planner.timeEntries(today).first().toMap().value("id");
+    QVERIFY(planner.moveTask(draft, yesterday));
+    QVERIFY(planner.undo());
+    const auto kept = planner.timeEntries(today);
+    QCOMPARE(kept.size(), 1);
+    QCOMPARE(kept.first().toMap().value("id"), booked);
+}
+
+// Issue #27 review note: undoing a booking also removes the repeat occurrence the same
+// check-off materialised (pushBookingUndo). Not yet materialised successors are appended
+// by the check-off itself, so a far-future series reaches that path deterministically.
+void Regressions::scheduledBookingUndoRemovesOccurrence()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    const auto future = planner.shiftDay(today, 20);  // beyond the scheduler's 14-day horizon
+
+    QVERIFY(planner.saveTask(0, {{"title", "Audit"}, {"day", future}, {"clock", "09:00"},
+                                 {"estimate", 30}, {"repeat", 1}}));
+    const auto audit = findRow(planner.tasks(), "title", "Audit").value("id").toInt();
+    const auto nextDay = planner.shiftDay(future, 1);
+    QVERIFY(findRow(planner.tasks(), "day", nextDay).isEmpty());  // not materialised yet
+
+    QVERIFY(planner.setDone(audit, true));
+    QCOMPARE(planner.timeEntries(future).size(), 1);              // the booking
+    const auto occurrence = findRow(planner.tasks(), "day", nextDay);
+    QVERIFY(!occurrence.isEmpty());                               // appended by the same action
+
+    // Undo removes both — no orphan session, and no occurrence left behind.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(future).isEmpty());
+    QVERIFY(findRow(planner.tasks(), "day", nextDay).isEmpty());
+    const auto task = findRow(planner.tasks(), "title", "Audit");
+    QCOMPARE(task.value("id").toInt(), occurrence.value("previous").toInt());  // sanity: it was the successor
+    QVERIFY(!task.value("done").toBool());
+}
+
+// Issue #27 acceptance 1, 2 and the "done scheduled task" rule in QML: open planned
+// blocks render in day and week view; a done one shows no outline block but a check
+// on its booked session block, with no stray completion dot next to it.
+void Regressions::scheduledBlocksRender()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+
+    // Fixed clock times keep the fixture deterministic; the timeline's own scroll is not part
+    // of this check (the screenshots on the issue show the blocks inside the viewport).
+    QVERIFY(planner.saveTask(0, {{"title", "Daily sync"}, {"day", today}, {"clock", "09:00"},
+                                 {"estimate", 45}, {"goal", goal}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Series"}, {"day", today}, {"clock", "13:30"},
+                                 {"estimate", 45}, {"repeat", 1}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    const auto renderedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            if (item->property("objectName").toString() != "scheduledBlock" || item->height() < 11)
+                return false;
+            const auto row = item->property("scheduledEntry").toMap();  // a QML "var" arrives converted
+            return row.value("title").toString() == title;
+        });
+    };
+    const auto counted = [&](const char *name) {
+        int found = 0;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->isVisible() && item->property("objectName").toString() == QLatin1String(name))
+                ++found;
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(window->contentItem());
+        return found;
+    };
+
+    // Day view (home): planned tasks render as blocks.
+    QTRY_VERIFY(renderedBlock("Daily sync"));
+    QVERIFY(renderedBlock("Series"));
+
+    // Checking one off: no outline block remains; the booked session block carries
+    // a check mark and no completion dot appears next to it.
+    const auto seriesId = findRow(planner.tasks(), "title", "Series").value("id").toInt();
+    QVERIFY(planner.setDone(seriesId, true));
+    QTRY_VERIFY(!renderedBlock("Series"));
+    QTRY_VERIFY(counted("scheduleCheck") == 1);
+    int strayDots = 0;
+    std::function<void(QQuickItem *)> walkDots = [&](QQuickItem *item) {
+        if (item->isVisible() && item->property("text").toString() == QString::fromUtf8("\u2713")
+            && item->property("objectName").toString() != "scheduleCheck")
+            ++strayDots;
+        for (auto *child : item->childItems())
+            walkDots(child);
+    };
+    walkDots(window->contentItem());
+    QCOMPARE(strayDots, 0);
+
+    // Issue #27 UI review: a short block sits at the 11px height floor — its title stays
+    // hidden there instead of overflowing onto the text below (the tooltip carries the full
+    // text), and both delegates inset their labels identically so titles line up in a column.
+    QVERIFY(planner.saveTask(0, {{"title", "Coffee"}, {"day", today}, {"clock", "17:00"},
+                                 {"estimate", 5}}));
+    QTRY_VERIFY(renderedBlock("Coffee"));
+    const auto titledLabel = [](QQuickItem *root, const QString &text) {
+        QQuickItem *found = nullptr;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (!found && item->inherits("QQuickText") && item->property("text").toString() == text)
+                found = item;
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(root);
+        return found;
+    };
+    const auto bookedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            const auto row = item->property("entry").toMap();
+            return !row.isEmpty() && row.value("title").toString() == title && item->height() >= 11;
+        });
+    };
+
+    auto *coffee = renderedBlock("Coffee");
+    QVERIFY(coffee);
+    QVERIFY(coffee->height() < 16);                        // the floor-height block
+    auto *coffeeTitle = titledLabel(coffee, "Coffee");
+    QVERIFY(coffeeTitle);
+    QVERIFY(!coffeeTitle->isVisible());                    // hidden instead of overflowing
+
+    const auto insetOf = [&](QQuickItem *block, const QString &title) {
+        auto *label = titledLabel(block, title);
+        return label ? label->mapToItem(block, QPointF(0, 0)).x() : -1.0;
+    };
+    auto *syncBlock = renderedBlock("Daily sync");         // 45 min: the title stays visible
+    QVERIFY(syncBlock);
+    QVERIFY(titledLabel(syncBlock, "Daily sync")->isVisible());
+    QCOMPARE(insetOf(syncBlock, "Daily sync"), 5.0);
+    auto *seriesBlock = bookedBlock("Series");             // the booked delegate
+    QVERIFY(seriesBlock);
+    QVERIFY(titledLabel(seriesBlock, "Series")->isVisible());
+    QCOMPARE(insetOf(seriesBlock, "Series"), 5.0);
+
+    // Week view: every open scheduled task in the shown week renders exactly one block.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+    QTRY_VERIFY(renderedBlock("Daily sync"));
+    const auto week = planner.weekStart(today);
+    const auto weekEnd = planner.shiftDay(week, 7);
+    int expectedOpen = 0;
+    for (const auto &entry : planner.tasks()) {
+        const auto task = entry.toMap();
+        if (!task.value("done").toBool() && !task.value("clock").isNull()
+            && task.value("day").toString() >= week && task.value("day").toString() < weekEnd)
+            ++expectedOpen;
+    }
+    QVERIFY(expectedOpen >= 2);  // today plus at least one materialised series day
+    QCOMPARE(counted("scheduledBlock"), expectedOpen);
 }
 
 QTEST_MAIN(Regressions)

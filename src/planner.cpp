@@ -494,7 +494,7 @@ QVariantList Planner::taskCompletions(const QString &firstDay, int days) const
         return {};
     const auto from = first.startOfDay(displayZone).toSecsSinceEpoch();
     const auto to = end.startOfDay(displayZone).toSecsSinceEpoch();
-    auto completions = rows("SELECT t.title, t.day, t.completed_at, g.color AS goalColor "
+    auto completions = rows("SELECT t.id AS taskId, t.title, t.day, t.completed_at, g.color AS goalColor "
                             "FROM tasks t LEFT JOIN goals g ON g.id=t.goal "
                             "WHERE t.done=1 AND t.deleted=0 AND "
                             "((t.completed_at>=? AND t.completed_at<?) OR "
@@ -513,6 +513,95 @@ QVariantList Planner::taskCompletions(const QString &firstDay, int days) const
         entry = row;
     }
     return completions;
+}
+
+// Issue #27: every non-deleted dated task with a clock is a planned block from its start
+// time to start plus estimate (30 minutes when no estimate is set). Read-only, so the
+// calendar can draw it apart from measured sessions. Repeat series appear on their own
+// because each occurrence is a real task row.
+QVariantList Planner::scheduledBlocks(const QString &firstDay, int days) const
+{
+    const auto first = QDate::fromString(firstDay, Qt::ISODate);
+    const auto end = first.addDays(days);
+    if (days < 1 || !first.isValid() || !end.isValid())
+        return {};
+    const auto tasks = rows("SELECT t.id AS taskId, t.title, t.day, t.clock, t.estimate, t.done,"
+                            "g.title AS goalTitle, g.color AS goalColor FROM tasks t LEFT JOIN goals g ON g.id=t.goal "
+                            "WHERE t.deleted=0 AND t.clock IS NOT NULL AND t.day>=? AND t.day<? "
+                            "ORDER BY t.day, t.clock, t.id",
+                            {firstDay, end.toString(Qt::ISODate)});
+    QVariantList blocks;
+    for (const auto &item : tasks) {
+        auto block = item.toMap();
+        const auto date = QDate::fromString(block.value("day").toString(), Qt::ISODate);
+        const auto clock = QTime::fromString(block.value("clock").toString(), "HH:mm");
+        // Blocks sit on the display zone's wall clock, like time entries: a time that never
+        // existed (the spring-forward gap) drops out instead of being guessed at.
+        const auto from = QDateTime(date, clock, displayZone);
+        if (!date.isValid() || !clock.isValid() || !from.isValid() || from.time() != clock)
+            continue;
+        const int minutes = block.value("estimate").toInt() > 0 ? block.value("estimate").toInt() : 30;
+        const auto to = from.addSecs(60 * minutes);
+        // The grid is a wall-clock axis, so the end is where the clock reads after that much
+        // real time — 01:30 plus 90 minutes on a spring-forward day ends at 04:00. A block
+        // running past midnight stops at the bottom of its column.
+        const double startMinute = clock.msecsSinceStartOfDay() / 60000.0;
+        double endMinute = to.date() > date ? 1440.0 : to.time().msecsSinceStartOfDay() / 60000.0;
+        // A block must never run backwards in a single-day column: at the fall-back hour the
+        // repeated hour cannot be drawn twice, so it keeps its planned length instead.
+        if (endMinute < startMinute)
+            endMinute = qMin(1440.0, startMinute + minutes);
+        block.insert("startMinute", startMinute);
+        block.insert("endMinute", endMinute);
+        blocks.append(block);
+    }
+    return blocks;
+}
+
+// Issue #27: checking off a scheduled task books the time it was planned for, so the goal's
+// total reflects the intention that was carried out. It runs inside the caller's transaction
+// and only when nothing else was logged for the task on its day — a real focus session or a
+// saved entry always wins over the automatic booking.
+void Planner::bookScheduledTime(const QVariantMap &task)
+{
+    bookedSessionId = 0;
+    const auto date = QDate::fromString(task.value("day").toString(), Qt::ISODate);
+    const auto clock = QTime::fromString(task.value("clock").toString(), "HH:mm");
+    const auto from = QDateTime(date, clock, displayZone);
+    if (!date.isValid() || !clock.isValid() || !from.isValid() || from.time() != clock)
+        return;  // no clock, or a wall clock time that never existed on that day
+    const int minutes = task.value("estimate").toInt() > 0 ? task.value("estimate").toInt() : 30;
+    const qint64 start = from.toSecsSinceEpoch();
+    const qint64 end = from.addSecs(60 * minutes).toSecsSinceEpoch();
+    const qint64 dayStart = date.startOfDay(displayZone).toSecsSinceEpoch();
+    const qint64 nextDay = date.addDays(1).startOfDay(displayZone).toSecsSinceEpoch();
+    if (!rows("SELECT id FROM sessions WHERE task=? AND started<? AND COALESCE(ended,?)>?",
+              {task.value("id"), nextDay, QDateTime::currentSecsSinceEpoch(), dayStart}).isEmpty())
+        return;  // the day already holds a session for this task: nothing to add
+    if (!write("INSERT INTO sessions(task,goal,started,ended) VALUES (?,?,?,?)",
+               {task.value("id"), task.value("goal"), start, end}))
+        return;
+    bookedSessionId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
+}
+
+// Undoing a check-off removes the booked session again, along with the repeat occurrence the
+// same action materialised, and puts the task back on its old day at its old position.
+void Planner::pushBookingUndo(int taskId)
+{
+    const int sessionId = bookedSessionId;
+    const int occurrenceId = appendedOccurrenceId;
+    const QVariant day = checkedTaskState.value("day");
+    const QVariant rank = checkedTaskState.value("rank");
+    pushUndo(tr("Scheduled time booked"), [this, taskId, sessionId, occurrenceId, day, rank] {
+        if (!write("BEGIN IMMEDIATE"))
+            return false;
+        bool restored = write("DELETE FROM sessions WHERE id=?", {sessionId})
+            && write("UPDATE tasks SET done=0,completed_at=NULL,day=?,rank=? WHERE id=?",
+                     {day, rank, taskId});
+        if (occurrenceId > 0)
+            restored = write("UPDATE tasks SET deleted=1 WHERE id=?", {occurrenceId}) && restored;
+        return finish(restored);
+    });
 }
 
 QVariantList Planner::dailyGoalTime(const QString &week, int goalId) const
@@ -688,6 +777,34 @@ bool Planner::saveTask(int id, const QVariantMap &task)
                 return finish(false);
         }
     }
+    // Issue #27: editing a checked-off scheduled task moves or resizes the time it booked
+    // instead of stacking a second session beside it. Only a session whose window matches the
+    // old plan exactly can be that booking, so real logs are never touched.
+    if (!repeat && original.value("done").toBool() && !original.value("clock").isNull()) {
+        const auto oldDay = QDate::fromString(original.value("day").toString(), Qt::ISODate);
+        const auto oldClock = QTime::fromString(original.value("clock").toString(), "HH:mm");
+        const int oldMinutes = original.value("estimate").toInt() > 0 ? original.value("estimate").toInt() : 30;
+        const auto newDay = date.isValid() ? date : oldDay;
+        const auto newClock = QTime::fromString(start, "HH:mm");
+        // The same 30-minute floor bookScheduledTime applies: clearing the estimate resizes
+        // the booking to the default length instead of collapsing it to zero.
+        const int requestedMinutes = scheduledEstimate.isValid() ? scheduledEstimate.toInt() : estimate;
+        const int newMinutes = requestedMinutes > 0 ? requestedMinutes : 30;
+        const auto from = QDateTime(oldDay, oldClock, displayZone);
+        const auto to = QDateTime(newDay, newClock, displayZone);
+        if (!start.isEmpty() && from.isValid() && from.time() == oldClock &&
+            to.isValid() && to.time() == newClock) {
+            const qint64 oldStart = from.toSecsSinceEpoch();
+            const qint64 oldEnd = from.addSecs(60 * oldMinutes).toSecsSinceEpoch();
+            const auto booking = rows("SELECT id FROM sessions WHERE task=? AND started=? AND ended=?",
+                                      {id, oldStart, oldEnd}).value(0).toMap();
+            const qint64 newStart = to.toSecsSinceEpoch();
+            const qint64 newEnd = to.addSecs(60 * newMinutes).toSecsSinceEpoch();
+            if (!booking.isEmpty() && (newStart != oldStart || newEnd != oldEnd) &&
+                !write("UPDATE sessions SET started=?,ended=? WHERE id=?", {newStart, newEnd, booking.value("id")}))
+                return finish(false);
+        }
+    }
     const bool saved = finish(details.isEmpty() || writeTaskDetails(scopedTasks(id, detailScope), details));
     if (saved && repeat)
         scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
@@ -696,33 +813,59 @@ bool Planner::saveTask(int id, const QVariantMap &task)
 
 bool Planner::setDone(int id, bool done)
 {
-    return write("BEGIN IMMEDIATE") && finish(updateDone(id, done));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    bookedSessionId = 0;
+    appendedOccurrenceId = 0;
+    const bool saved = finish(updateDone(id, done));
+    if (saved && bookedSessionId > 0)
+        pushBookingUndo(id);
+    return saved;
 }
 
 bool Planner::updateDone(int id, bool done, bool rehome)
 {
-    const auto task = rows("SELECT id,repeat,done,day,repeat_unit,repeat_until,repeat_limit,"
-                           "repeat_index,repeat_anchor,repeat_schedule FROM tasks WHERE id=? AND deleted=0", {id})
-                          .value(0).toMap();
+    const auto task = rows("SELECT id,repeat,done,day,rank,clock,estimate,goal,repeat_unit,repeat_until,"
+                           "repeat_limit,repeat_index,repeat_anchor,repeat_schedule FROM tasks "
+                           "WHERE id=? AND deleted=0", {id}).value(0).toMap();
     if (task.isEmpty())
         return fail(tr("This task is unavailable."));
     if (task.value("done").toBool() == done)
         return true;
+    bookedSessionId = 0;
+    appendedOccurrenceId = 0;
+    checkedTaskState = {{QStringLiteral("day"), task.value("day")},
+                        {QStringLiteral("rank"), task.value("rank")}};
     if (done && active().value("task").toInt() == id && !closeFocus())
         return false;
     const int index = task.value("repeat_index").toInt() + 1;
     const auto next = occurrenceDate(task, index);
-    if (done && task.value("repeat").toInt() && next >= currentDay &&
-        occurrenceAllowed(task, next, index) && !appendOccurrence(task, next, index))
-        return false;
+    if (done && task.value("repeat").toInt() && next >= currentDay && occurrenceAllowed(task, next, index)) {
+        // A successor already linked to this occurrence means the series was materialised
+        // before, so undoing the check-off must not remove it again.
+        const bool hadSuccessor = rows("SELECT id FROM tasks WHERE previous=?", {id}).value(0).toMap()
+                                      .value("id").isValid();
+        if (!appendOccurrence(task, next, index))
+            return false;
+        if (!hadSuccessor)
+            appendedOccurrenceId = rows("SELECT id FROM tasks WHERE previous=?", {id}).value(0).toMap()
+                                       .value("id").toInt();
+    }
     const QString today = currentDay.toString(Qt::ISODate);
     const QString day = task.value("day").toString();
     const bool moveToToday = rehome && !day.isEmpty() && day != today && (done || day < today);
     const QVariant completedAt = done ? QVariant(QDateTime::currentSecsSinceEpoch()) : QVariant();
-    if (moveToToday)
-        return write("UPDATE tasks SET done=?,completed_at=?,day=?,rank=(SELECT COALESCE(MAX(rank),0)+1 FROM tasks "
-                     "WHERE day=? AND deleted=0) WHERE id=?", {done, completedAt, today, today, id});
-    return write("UPDATE tasks SET done=?,completed_at=? WHERE id=?", {done, completedAt, id});
+    const bool updated = moveToToday
+        ? write("UPDATE tasks SET done=?,completed_at=?,day=?,rank=(SELECT COALESCE(MAX(rank),0)+1 FROM tasks "
+                "WHERE day=? AND deleted=0) WHERE id=?", {done, completedAt, today, today, id})
+        : write("UPDATE tasks SET done=?,completed_at=? WHERE id=?", {done, completedAt, id});
+    if (!updated)
+        return false;
+    // Issue #27: the planned window becomes a logged session. Done after closing focus so a
+    // session that just ended counts as the real thing and is not booked twice.
+    if (done)
+        bookScheduledTime(task);
+    return true;
 }
 
 bool Planner::appendOccurrence(const QVariantMap &source, const QDate &date, int index)
@@ -878,16 +1021,25 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
                    {day, index, ordered[index].toMap().value("id")}))
             return finish(false);
     const QString today = currentDay.toString(Qt::ISODate);
+    // Issue #27 review: a move onto a past day checks the task off, which may book its planned
+    // window; that booking belongs to this move and rides its undo. Reset first — updateDone
+    // returns early for an already-done task without clearing an earlier booking's id.
+    bookedSessionId = 0;
     if (day < today && !updateDone(id, true, false))
         return finish(false);
     if (day > today && !updateDone(id, false, false))
         return finish(false);
+    const int bookedByMove = bookedSessionId;
     const bool moved = finish(true);
     if (moved && !original.isEmpty())
         pushUndo(tr("Moved to %1").arg(QLocale().toString(QDate::fromString(day, Qt::ISODate), tr("MMM d"))),
-                 [this, id, day, original, ordered] {
+                 [this, id, day, original, ordered, bookedByMove] {
             if (!write("BEGIN IMMEDIATE"))
                 return false;
+            // Undo is symmetric: the session this move booked goes with it; when the move
+            // booked nothing (no clock, or the day already held a real session) nothing goes.
+            if (bookedByMove > 0 && !write("DELETE FROM sessions WHERE id=?", {bookedByMove}))
+                return finish(false);
             for (int index = 0; index < ordered.size(); ++index) {
                 const auto peer = ordered[index].toMap();
                 if (peer.value("id").toInt() == id || peer.value("rank").toInt() == index)
@@ -1221,8 +1373,13 @@ bool Planner::stopFocus(bool complete)
 {
     if (!write("BEGIN IMMEDIATE"))
         return false;
+    bookedSessionId = 0;
+    appendedOccurrenceId = 0;
     const int id = active().value("task").toInt();
-    return finish(id && complete ? updateDone(id, true) : closeFocus());
+    const bool saved = finish(id && complete ? updateDone(id, true) : closeFocus());
+    if (saved && bookedSessionId > 0)
+        pushBookingUndo(id);
+    return saved;
 }
 
 bool Planner::stopCurrentFocus(int sessionId)

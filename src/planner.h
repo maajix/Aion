@@ -56,6 +56,7 @@ public:
     Q_INVOKABLE QVariantList dailyGoalTime(const QString &week, int goalId = 0) const;
     Q_INVOKABLE QVariantList timeEntries(const QString &day) const;
     Q_INVOKABLE QVariantList taskCompletions(const QString &firstDay, int days) const;
+    Q_INVOKABLE QVariantList scheduledBlocks(const QString &firstDay, int days) const;
     Q_INVOKABLE QVariantList loggedSessions(int taskId) const;
     Q_INVOKABLE bool saveTask(int id, const QVariantMap &task);
     Q_INVOKABLE bool setDone(int id, bool done);
@@ -122,6 +123,11 @@ private:
     bool fail(const QString &message);
     bool closeFocus();
     bool updateDone(int id, bool done, bool rehome = true);
+    void bookScheduledTime(const QVariantMap &task);
+    void pushBookingUndo(int taskId);
+    int bookedSessionId = 0;       // session created by the last check-off, 0 when none
+    int appendedOccurrenceId = 0;  // repeat occurrence added by the same check-off, 0 when none
+    QVariantMap checkedTaskState;  // day and rank before the check-off, for undo
     bool appendOccurrence(const QVariantMap &source, const QDate &date, int index);
     int seriesRoot(int id) const;
     QVariantMap seriesTail(int id) const;

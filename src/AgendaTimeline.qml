@@ -22,6 +22,9 @@ Rectangle {
 
     readonly property int days: weekView ? 7 : 1
     readonly property real hourHeight: 44
+    // A block shorter than one centred glyph row shows its shape only — the tooltip carries
+    // the text (#27 review: an 11px floor block let its title overflow onto the block below).
+    readonly property real labelMinHeight: 16
     readonly property real gutter: 52
     readonly property real columnWidth: (grid.width - gutter - (weekView ? 0 : 6)) / days
     readonly property int completionSize: 13
@@ -32,6 +35,18 @@ Rectangle {
         const zone = planner.displayTimeZone
         const locale = planner.localeRevision
         return planner.taskCompletions(firstDay, days)
+    }
+    // Issue #27: planned blocks for the shown window. The unused reads keep the binding alive
+    // when tasks change or the display zone moves, exactly like `completions` above.
+    readonly property var scheduled: {
+        if (!visible) return []
+        const tasks = shell.allTasks
+        const zone = planner.displayTimeZone
+        const revision = planner.localeRevision
+        return planner.scheduledBlocks(firstDay, days)
+    }
+    function bookedOn(day, taskId) {
+        return scheduled.some(block => block.done && block.taskId === taskId && block.day === day)
     }
     readonly property real nowMinute: {
         let zone = planner.displayTimeZone
@@ -274,9 +289,13 @@ Rectangle {
                         const clock = timeline.liveSecond
                         return planner.timeEntries(day).filter(entry => !entry.ended || entry.endMinute - entry.startMinute >= 1)
                     }
+                    readonly property var plannedEntries: timeline.scheduled.filter(block => !block.done
+                        && block.day === day)
+                    // A checked-off scheduled task shows its check on the session it booked, so
+                    // the completion dot beside it would only repeat the same fact.
                     readonly property var completionMarkers: {
-                        const timed = timeline.completions.filter(task => task.day === day && task.minute !== undefined)
-                            .sort((a, b) => a.minute - b.minute)
+                        const timed = timeline.completions.filter(task => task.day === day && task.minute !== undefined
+                            && !timeline.bookedOn(day, task.taskId)).sort((a, b) => a.minute - b.minute)
                         const markers = []
                         for (const task of timed) {
                             const previous = markers[markers.length - 1]
@@ -387,6 +406,88 @@ Rectangle {
                             background: Rectangle { color: timeline.shell.accent; radius: 3 }
                         }
                     }
+                    // Issue #27: plans that have not been carried out yet. Outlined and dashed so
+                    // they read apart from the filled blocks of measured time, and deliberately
+                    // without tap or drag handlers — a plan is edited on the task, not here.
+                    Repeater {
+                        model: dayColumn.plannedEntries
+                        delegate: Rectangle {
+                            id: planned
+                            required property var modelData
+                            objectName: "scheduledBlock"
+                            property var scheduledEntry: modelData
+                            readonly property real duration: Math.max(1, modelData.endMinute - modelData.startMinute)
+                            readonly property color tint: modelData.goalColor || timeline.shell.muted
+                            x: 3
+                            y: modelData.startMinute / 60 * timeline.hourHeight
+                            width: dayColumn.width - 6
+                            height: Math.max(11, duration / 60 * timeline.hourHeight)
+                            radius: 3
+                            color: Qt.alpha(planned.tint, Theme.dark ? 0.16 : 0.12)
+                            // Dashed with a Canvas rather than a Shape: a Shape delegate inside the
+                            // scrolling columns leaves stale copies painted above the viewport.
+                            Canvas {
+                                anchors.fill: parent
+                                readonly property color stroke: planned.tint
+                                onStrokeChanged: requestPaint()
+                                onWidthChanged: requestPaint()
+                                onHeightChanged: requestPaint()
+                                onPaint: {
+                                    const ctx = getContext("2d")
+                                    ctx.reset()
+                                    const w = Math.max(1, width - 1)
+                                    const h = Math.max(1, height - 1)
+                                    const r = Math.min(3, w / 2, h / 2)
+                                    ctx.strokeStyle = stroke
+                                    ctx.lineWidth = 1
+                                    ctx.setLineDash([4, 3])
+                                    ctx.beginPath()
+                                    ctx.moveTo(1, r)
+                                    ctx.arcTo(1, 1, 1 + r, 1, r)
+                                    ctx.lineTo(w - r, 1)
+                                    ctx.arcTo(w, 1, w, 1 + r, r)
+                                    ctx.lineTo(w, h - r)
+                                    ctx.arcTo(w, h, w - r, h, r)
+                                    ctx.lineTo(r, h)
+                                    ctx.arcTo(1, h, 1, h - r, r)
+                                    ctx.closePath()
+                                    ctx.stroke()
+                                }
+                            }
+                            Column {
+                                x: 5
+                                y: planned.height >= 28 ? 2 : Math.max(0, (planned.height - plannedTitle.implicitHeight) / 2)
+                                width: parent.width - 10
+                                Label {
+                                    id: plannedTitle
+                                    visible: planned.height >= timeline.labelMinHeight
+                                    width: parent.width
+                                    font.pixelSize: 11
+                                    color: timeline.shell.ink
+                                    text: planned.modelData.title
+                                    textFormat: Text.PlainText
+                                    elide: Text.ElideRight
+                                }
+                                Label {
+                                    visible: planned.height >= 28
+                                    width: parent.width
+                                    font.pixelSize: 10
+                                    color: timeline.shell.muted
+                                    text: timeline.timeRange(planned.modelData.startMinute, planned.duration)
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            HoverHandler { id: plannedHover }
+                            TimelineTip {
+                                visible: plannedHover.hovered
+                                delay: 400
+                                text: [planned.modelData.title, planned.modelData.goalTitle,
+                                    timeline.timeRange(planned.modelData.startMinute, planned.duration, true)].filter(value => !!value).join("\n")
+                            }
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: qsTr("%1 at %2").arg(modelData.title).arg(modelData.clock)
+                        }
+                    }
                     ListModel {
                         id: entryModel
                         dynamicRoles: true
@@ -470,6 +571,7 @@ Rectangle {
                                 width: block.width - 10
                                 Label {
                                     id: blockTitle
+                                    visible: block.height >= timeline.labelMinHeight
                                     width: parent.width
                                     font.pixelSize: 11
                                     color: timeline.shell.ink
@@ -568,6 +670,29 @@ Rectangle {
                                 textFormat: Text.PlainText
                                 color: timeline.shell.palette.highlightedText
                                 background: Rectangle { color: timeline.shell.accent; radius: 3 }
+                            }
+                            // Issue #27: a checked-off scheduled task keeps no outline of its own —
+                            // the session it booked carries the tick instead.
+                            Label {
+                                objectName: "scheduleCheck"
+                                visible: timeline.bookedOn(dayColumn.day, block.entry.task)
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 3
+                                width: 15
+                                height: 15
+                                font.pixelSize: 10
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                text: "✓"
+                                textFormat: Text.PlainText
+                                color: timeline.shell.ink
+                                background: Rectangle {
+                                    radius: height / 2
+                                    color: timeline.shell.panel
+                                    border.color: block.border.color
+                                }
+                                Accessible.ignored: true
                             }
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("%1 at %2").arg(entry.title).arg(entry.startLabel)

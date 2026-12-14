@@ -142,6 +142,15 @@ it is a list of the ways this interface specifically fails.
   only whitespace or a single connector (`um`/`at`) sits between them; the mark layer paints
   sections, and Backspace-pullback restores exactly what was marked. Any future in-field highlight
   must decide its merge rule at the parser, where the gap text is known — not by gluing delegates.
+- **A `Shape` delegate inside a scrolling, clipped column leaves stale copies painted outside the
+  viewport.** The agenda's dashed planned blocks (issue #27) rendered correctly in the day view but
+  week-view screenshots showed ghost outlines ~240px above the scroll area, over the weekday header —
+  no item existed there in the scene graph (`isVisible` true only at the real positions), it survived
+  a software-renderer grab and appeared instantly with the new delegates while a clean build without
+  them was pristine. Dashed or outlined geometry in the timeline therefore uses `Rectangle` +
+  `Canvas` stroke (see the planned-block delegate in `AgendaTimeline.qml`); `Shape` stays out of the
+  scrolling columns. Manual check: week view, scrolled to midday — nothing paints above the day-name
+  header row.
 - **One live state gets one feedback channel.** The capture box showed recognized dates twice —
   soft marks behind the words *and* a day/time chip bar with × buttons — and the chips added a Tab
   station, label formatting and contrast work for information already on screen. Removing them
@@ -212,6 +221,19 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   undo imperative writes. And note for tests: `Popup.x` reports the *effective* position — the popup
   positioner pushes a tip overflowing the right or bottom edge flush with the window
   (`overlayW − margins − size`), so assert against that clamp, not the raw anchor.
+
+- **Text inside a fixed-height block hides itself below the floor it cannot fill.** A 15-minute
+  agenda block renders at the 11px height floor while its vertically centred title measures ~14px,
+  so the glyphs ran past the block's bottom edge into the neighbouring block's text (issue #27
+  review: glyph lines y=317–339 against a block ending at 325). Rule: every timeline block delegate
+  switches its title off below `AgendaTimeline.labelMinHeight` (16px) — the tooltip already carries
+  the full text and the block keeps its `Accessible.name`. Centring text in an item shorter than the
+  text is not a layout; hide it or grow the floor, never let it spill.
+- **Labels inset identically across all delegates that draw the same kind of block.** The planned
+  block column padded its label by 6px while the booked delegate used 5px, so titles in one day
+  column stood 1px apart (issue #27 review). Rule: one shared inset for every delegate of a block
+  family (currently x 5, width − 10); a new delegate copies the existing numbers instead of picking
+  its own.
 
 ## Popups, menus and pickers
 
