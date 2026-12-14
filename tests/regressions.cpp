@@ -129,6 +129,8 @@ private slots:
     void scheduledBookingBooksAndUndoes();
     void scheduledBookingIdempotent();
     void scheduledBookingAdjustedOnEdit();
+    void scheduledBookingMoveToPastUndoes();
+    void scheduledBookingUndoRemovesOccurrence();
     void scheduledBlocksRender();
 };
 
@@ -2233,6 +2235,17 @@ void Regressions::scheduledBookingAdjustedOnEdit()
     QCOMPARE(resized.first().toMap().value("id"), sessionId);
     QCOMPARE(resized.first().toMap().value("entryEnd").toString(), QString("11:30"));
 
+    // Clearing the estimate keeps the booking's 30-minute floor — the same one a fresh
+    // check-off applies — instead of collapsing it to zero length.
+    task = findRow(planner.tasks(), "title", "Sync");
+    task.insert("estimate", 0);
+    QVERIFY(planner.saveTask(sync, task));
+    const auto floored = planner.timeEntries(today);
+    QCOMPARE(floored.size(), 1);
+    QCOMPARE(floored.first().toMap().value("id"), sessionId);
+    QCOMPARE(floored.first().toMap().value("entryClock").toString(), QString("10:00"));
+    QCOMPARE(floored.first().toMap().value("entryEnd").toString(), QString("10:30"));
+
     // Removing the clock leaves the booked time alone as a normal log entry.
     task = findRow(planner.tasks(), "title", "Sync");
     task.insert("clock", "");
@@ -2253,6 +2266,104 @@ void Regressions::scheduledBookingAdjustedOnEdit()
     const auto untouched = planner.timeEntries(yesterday);
     QCOMPARE(untouched.size(), 1);
     QCOMPARE(untouched.first().toMap().value("entryClock").toString(), QString("14:00"));
+}
+
+// Issue #27 review blocker: dragging a task onto a past day checks it off through moveTask,
+// which books its planned window. The "Moved to …" undo must remove exactly that booking —
+// and nothing else: a move that booked nothing (no clock, or the day already holds a real
+// session) deletes no session at all, and a stale id from an earlier action is never reused.
+void Regressions::scheduledBookingMoveToPastUndoes()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    const auto yesterday = planner.shiftDay(today, -1);
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+
+    // The WeekBoard drop path: moveTask onto a past day checks the task off implicitly.
+    QVERIFY(planner.saveTask(0, {{"title", "Draft"}, {"day", today}, {"clock", "16:00"},
+                                 {"estimate", 45}, {"goal", goal}}));
+    const auto draft = findRow(planner.tasks(), "title", "Draft").value("id").toInt();
+    QVERIFY(planner.moveTask(draft, yesterday));
+    QVERIFY(findRow(planner.tasks(), "title", "Draft").value("done").toBool());
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);  // the implicit check-off booked it
+    QCOMPARE(planner.timeEntries(yesterday).first().toMap().value("seconds").toLongLong(), 45 * 60LL);
+
+    // Undoing the move removes the booking together with day/rank/done — no orphan session.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(yesterday).isEmpty());
+    const auto moved = findRow(planner.tasks(), "title", "Draft");
+    QCOMPARE(moved.value("day").toString(), today);
+    QVERIFY(!moved.value("done").toBool());
+    QVERIFY(moved.value("completed_at").isNull());
+
+    // A move that books nothing (no clock) must not delete anything on undo either.
+    QVERIFY(planner.saveTask(0, {{"title", "No clock"}, {"day", today}}));
+    const auto plain = findRow(planner.tasks(), "title", "No clock").value("id").toInt();
+    QVERIFY(planner.moveTask(plain, yesterday));
+    QVERIFY(findRow(planner.tasks(), "title", "No clock").value("done").toBool());
+    QVERIFY(planner.timeEntries(yesterday).isEmpty());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "No clock").value("day").toString(), today);
+    QVERIFY(!findRow(planner.tasks(), "title", "No clock").value("done").toBool());
+
+    // A pre-existing session on the target day survives: it was not booked by this move.
+    QVERIFY(planner.saveTask(0, {{"title", "Pairing"}, {"day", today}, {"clock", "18:00"},
+                                 {"estimate", 30}}));
+    const auto pairing = findRow(planner.tasks(), "title", "Pairing").value("id").toInt();
+    QVERIFY(planner.saveTime(0, pairing, {}, yesterday, "10:00", 25));
+    QVERIFY(planner.moveTask(pairing, yesterday));
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+    QVERIFY(planner.undo());
+    QCOMPARE(planner.timeEntries(yesterday).size(), 1);
+
+    // An already-done task books nothing on the move, so undo must not touch a booking an
+    // earlier action made — the id from that check-off must never ride the move's undo.
+    QVERIFY(planner.setDone(draft, true));
+    QCOMPARE(planner.timeEntries(today).size(), 1);
+    const auto booked = planner.timeEntries(today).first().toMap().value("id");
+    QVERIFY(planner.moveTask(draft, yesterday));
+    QVERIFY(planner.undo());
+    const auto kept = planner.timeEntries(today);
+    QCOMPARE(kept.size(), 1);
+    QCOMPARE(kept.first().toMap().value("id"), booked);
+}
+
+// Issue #27 review note: undoing a booking also removes the repeat occurrence the same
+// check-off materialised (pushBookingUndo). Not yet materialised successors are appended
+// by the check-off itself, so a far-future series reaches that path deterministically.
+void Regressions::scheduledBookingUndoRemovesOccurrence()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    const auto future = planner.shiftDay(today, 20);  // beyond the scheduler's 14-day horizon
+
+    QVERIFY(planner.saveTask(0, {{"title", "Audit"}, {"day", future}, {"clock", "09:00"},
+                                 {"estimate", 30}, {"repeat", 1}}));
+    const auto audit = findRow(planner.tasks(), "title", "Audit").value("id").toInt();
+    const auto nextDay = planner.shiftDay(future, 1);
+    QVERIFY(findRow(planner.tasks(), "day", nextDay).isEmpty());  // not materialised yet
+
+    QVERIFY(planner.setDone(audit, true));
+    QCOMPARE(planner.timeEntries(future).size(), 1);              // the booking
+    const auto occurrence = findRow(planner.tasks(), "day", nextDay);
+    QVERIFY(!occurrence.isEmpty());                               // appended by the same action
+
+    // Undo removes both — no orphan session, and no occurrence left behind.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(planner.timeEntries(future).isEmpty());
+    QVERIFY(findRow(planner.tasks(), "day", nextDay).isEmpty());
+    const auto task = findRow(planner.tasks(), "title", "Audit");
+    QCOMPARE(task.value("id").toInt(), occurrence.value("previous").toInt());  // sanity: it was the successor
+    QVERIFY(!task.value("done").toBool());
 }
 
 // Issue #27 acceptance 1, 2 and the "done scheduled task" rule in QML: open planned

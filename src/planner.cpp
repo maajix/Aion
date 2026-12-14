@@ -786,7 +786,10 @@ bool Planner::saveTask(int id, const QVariantMap &task)
         const int oldMinutes = original.value("estimate").toInt() > 0 ? original.value("estimate").toInt() : 30;
         const auto newDay = date.isValid() ? date : oldDay;
         const auto newClock = QTime::fromString(start, "HH:mm");
-        const int newMinutes = scheduledEstimate.isValid() ? scheduledEstimate.toInt() : estimate;
+        // The same 30-minute floor bookScheduledTime applies: clearing the estimate resizes
+        // the booking to the default length instead of collapsing it to zero.
+        const int requestedMinutes = scheduledEstimate.isValid() ? scheduledEstimate.toInt() : estimate;
+        const int newMinutes = requestedMinutes > 0 ? requestedMinutes : 30;
         const auto from = QDateTime(oldDay, oldClock, displayZone);
         const auto to = QDateTime(newDay, newClock, displayZone);
         if (!start.isEmpty() && from.isValid() && from.time() == oldClock &&
@@ -1018,16 +1021,25 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
                    {day, index, ordered[index].toMap().value("id")}))
             return finish(false);
     const QString today = currentDay.toString(Qt::ISODate);
+    // Issue #27 review: a move onto a past day checks the task off, which may book its planned
+    // window; that booking belongs to this move and rides its undo. Reset first — updateDone
+    // returns early for an already-done task without clearing an earlier booking's id.
+    bookedSessionId = 0;
     if (day < today && !updateDone(id, true, false))
         return finish(false);
     if (day > today && !updateDone(id, false, false))
         return finish(false);
+    const int bookedByMove = bookedSessionId;
     const bool moved = finish(true);
     if (moved && !original.isEmpty())
         pushUndo(tr("Moved to %1").arg(QLocale().toString(QDate::fromString(day, Qt::ISODate), tr("MMM d"))),
-                 [this, id, day, original, ordered] {
+                 [this, id, day, original, ordered, bookedByMove] {
             if (!write("BEGIN IMMEDIATE"))
                 return false;
+            // Undo is symmetric: the session this move booked goes with it; when the move
+            // booked nothing (no clock, or the day already held a real session) nothing goes.
+            if (bookedByMove > 0 && !write("DELETE FROM sessions WHERE id=?", {bookedByMove}))
+                return finish(false);
             for (int index = 0; index < ordered.size(); ++index) {
                 const auto peer = ordered[index].toMap();
                 if (peer.value("id").toInt() == id || peer.value("rank").toInt() == index)
