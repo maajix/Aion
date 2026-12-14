@@ -22,6 +22,9 @@ Rectangle {
 
     readonly property int days: weekView ? 7 : 1
     readonly property real hourHeight: 44
+    // A block shorter than one centred glyph row shows its shape only — the tooltip carries
+    // the text (#27 review: an 11px floor block let its title overflow onto the block below).
+    readonly property real labelMinHeight: 16
     readonly property real gutter: 52
     readonly property real columnWidth: (grid.width - gutter - (weekView ? 0 : 6)) / days
     readonly property int completionSize: 13
@@ -452,11 +455,12 @@ Rectangle {
                                 }
                             }
                             Column {
-                                x: 6
+                                x: 5
                                 y: planned.height >= 28 ? 2 : Math.max(0, (planned.height - plannedTitle.implicitHeight) / 2)
-                                width: parent.width - 12
+                                width: parent.width - 10
                                 Label {
                                     id: plannedTitle
+                                    visible: planned.height >= timeline.labelMinHeight
                                     width: parent.width
                                     font.pixelSize: 11
                                     color: timeline.shell.ink
@@ -567,6 +571,7 @@ Rectangle {
                                 width: block.width - 10
                                 Label {
                                     id: blockTitle
+                                    visible: block.height >= timeline.labelMinHeight
                                     width: parent.width
                                     font.pixelSize: 11
                                     color: timeline.shell.ink

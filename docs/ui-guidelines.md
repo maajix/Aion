@@ -222,6 +222,19 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   positioner pushes a tip overflowing the right or bottom edge flush with the window
   (`overlayW − margins − size`), so assert against that clamp, not the raw anchor.
 
+- **Text inside a fixed-height block hides itself below the floor it cannot fill.** A 15-minute
+  agenda block renders at the 11px height floor while its vertically centred title measures ~14px,
+  so the glyphs ran past the block's bottom edge into the neighbouring block's text (issue #27
+  review: glyph lines y=317–339 against a block ending at 325). Rule: every timeline block delegate
+  switches its title off below `AgendaTimeline.labelMinHeight` (16px) — the tooltip already carries
+  the full text and the block keeps its `Accessible.name`. Centring text in an item shorter than the
+  text is not a layout; hide it or grow the floor, never let it spill.
+- **Labels inset identically across all delegates that draw the same kind of block.** The planned
+  block column padded its label by 6px while the booked delegate used 5px, so titles in one day
+  column stood 1px apart (issue #27 review). Rule: one shared inset for every delegate of a block
+  family (currently x 5, width − 10); a new delegate copies the existing numbers instead of picking
+  its own.
+
 ## Popups, menus and pickers
 
 - **One shell for all of them** (`PlannerPopup`, `src/PlannerPopup.qml`): `Theme.surfaceRaised` fill,

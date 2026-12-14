@@ -2436,6 +2436,50 @@ void Regressions::scheduledBlocksRender()
     walkDots(window->contentItem());
     QCOMPARE(strayDots, 0);
 
+    // Issue #27 UI review: a short block sits at the 11px height floor — its title stays
+    // hidden there instead of overflowing onto the text below (the tooltip carries the full
+    // text), and both delegates inset their labels identically so titles line up in a column.
+    QVERIFY(planner.saveTask(0, {{"title", "Coffee"}, {"day", today}, {"clock", "17:00"},
+                                 {"estimate", 5}}));
+    QTRY_VERIFY(renderedBlock("Coffee"));
+    const auto titledLabel = [](QQuickItem *root, const QString &text) {
+        QQuickItem *found = nullptr;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (!found && item->inherits("QQuickText") && item->property("text").toString() == text)
+                found = item;
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(root);
+        return found;
+    };
+    const auto bookedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            const auto row = item->property("entry").toMap();
+            return !row.isEmpty() && row.value("title").toString() == title && item->height() >= 11;
+        });
+    };
+
+    auto *coffee = renderedBlock("Coffee");
+    QVERIFY(coffee);
+    QVERIFY(coffee->height() < 16);                        // the floor-height block
+    auto *coffeeTitle = titledLabel(coffee, "Coffee");
+    QVERIFY(coffeeTitle);
+    QVERIFY(!coffeeTitle->isVisible());                    // hidden instead of overflowing
+
+    const auto insetOf = [&](QQuickItem *block, const QString &title) {
+        auto *label = titledLabel(block, title);
+        return label ? label->mapToItem(block, QPointF(0, 0)).x() : -1.0;
+    };
+    auto *syncBlock = renderedBlock("Daily sync");         // 45 min: the title stays visible
+    QVERIFY(syncBlock);
+    QVERIFY(titledLabel(syncBlock, "Daily sync")->isVisible());
+    QCOMPARE(insetOf(syncBlock, "Daily sync"), 5.0);
+    auto *seriesBlock = bookedBlock("Series");             // the booked delegate
+    QVERIFY(seriesBlock);
+    QVERIFY(titledLabel(seriesBlock, "Series")->isVisible());
+    QCOMPARE(insetOf(seriesBlock, "Series"), 5.0);
+
     // Week view: every open scheduled task in the shown week renders exactly one block.
     QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
     QTRY_VERIFY(renderedBlock("Daily sync"));
