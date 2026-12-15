@@ -216,6 +216,8 @@ private slots:
     void inboxCaptureFlow();
     void captureSuggestionSingleHighlight();
     void captureSuggestionScrollUnderRestingCursor();
+    void editorGoalRowsSingleHighlight();
+    void commandPaletteSingleHighlight();
     void naturalDateCaptureFlow();
     void dateChipTabChain();
     void germanTranslationsCoverNewDateString();
@@ -2990,6 +2992,222 @@ void Regressions::planListOrderInUi()
     const int three = findRow(planner.tasks(), "title", "Three").value("id").toInt();
     QVERIFY(planner.moveTask(one, planner.today(), three, true));
     QTRY_COMPARE(renderedOrder(), QStringList({"Two", "Three", "One"}));
+}
+
+// Issue #55 class: the compact editor's inline goal rows and the command palette painted
+// `parent.hovered || currentIndex === index`, so a pointer resting on one row next to a
+// keyboard/selection highlight on another lit *two* rows at once. Exactly one fill may be
+// painted in every state. Offscreen runs default ItemDelegate to hover-off, so the tests
+// turn each delegate's own hover painting on — the desktop situation with hover effects
+// enabled (QT_QUICK_CONTROLS_HOVER_ENABLED=1) must not decide whether the red shows.
+void Regressions::editorGoalRowsSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Alpha", "", "#a855f7", ""));
+    QVERIFY(planner.saveGoal(0, "Beta", "", "#3b82f6", ""));
+    QVERIFY(planner.saveGoal(0, "Gamma", "", "#22c55e", ""));
+    QVERIFY(planner.saveTask(0, {{"title", "Draft"}}));
+    const auto task = planner.tasks().first().toMap();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *taskEditor = qmlContext(window)->objectForName("taskEditor");
+    QVERIFY(taskEditor);
+    auto *capture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(capture);
+    auto *anchor = capture->property("field").value<QQuickItem *>();
+    QVERIFY(anchor);
+
+    // Open the editor anchored to the capture field — the compact popover with inline goal rows.
+    QVERIFY(QMetaObject::invokeMethod(taskEditor, "showTask", QVariant(task), QVariant(""),
+                                      QVariant::fromValue(anchor)));
+    // The anchor sits right of a full-width field, which would push the popover offscreen;
+    // pull it back to a fully visible spot (its x/y bindings clamp within the window).
+    taskEditor->setProperty("anchorPosition", QPointF(240.0, 160.0));
+    QTRY_VERIFY(taskEditor->property("compact").toBool());
+    QTRY_VERIFY(taskEditor->property("visible").toBool());
+    // onOpened may reset state once the enter transition finishes — wait it out first.
+    QTRY_VERIFY_WITH_TIMEOUT(taskEditor->property("opened").toBool(), 3000);
+
+    // Repeater delegates live in the *visual* tree only (docs pattern of
+    // captureSuggestionScrollUnderRestingCursor), so walk childItems() from the window root;
+    // the open dialog reparents its content to the overlay, which hangs under it.
+    const auto collectRows = [window]() {
+        QVector<QQuickItem *> rows;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+            if (it->objectName() == QLatin1String("goalChoiceRow") && it->isVisible())
+                rows.append(it);
+            for (auto *c : it->childItems())
+                walk(c);
+        };
+        walk(window->contentItem());
+        std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+        return rows;
+    };
+    const auto painted = [](const QVector<QQuickItem *> &rows) {
+        int n = 0;
+        for (auto *row : rows) {
+            auto *bg = qvariant_cast<QQuickItem *>(row->property("background"));
+            if (bg && bg->property("color").value<QColor>().alpha() > 0)
+                ++n;
+        }
+        return n;
+    };
+    auto *goalSelect = taskEditor->findChild<QQuickItem *>("goalSelect");
+    QVERIFY(goalSelect);
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() == 4, 2000); // "No goal" plus the three goals
+
+    for (auto *row : collectRows())
+        row->setProperty("hoverEnabled", true);
+
+    // Select Beta, then rest the pointer on Alpha. Before the fix: fill under the cursor plus
+    // fill on the selected row — painted=2, the two-rows-selected look from the issue report.
+    goalSelect->setProperty("currentIndex", 2);
+    QTRY_COMPARE(goalSelect->property("currentIndex").toInt(), 2);
+    auto rows = collectRows();
+    QTest::mouseMove(window, QPoint(5, 5)); // park outside first
+    QTest::qWait(60);
+    QTest::mouseMove(window, centerOf(rows.at(0)));
+    QTest::mouseMove(window, centerOf(rows.at(0)) + QPoint(1, 0)); // nudge: guarantees a delivered enter
+    QTRY_VERIFY(rows.at(0)->property("hovered").toBool()); // the red below is the defect, not a dead hover
+    QTest::qWait(250); // let any color crossfade settle before counting
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Hover the selected row itself: one highlight.
+    rows = collectRows();
+    QTest::mouseMove(window, centerOf(rows.at(2)));
+    QTest::mouseMove(window, centerOf(rows.at(2)) + QPoint(1, 0)); // nudge for a delivered enter
+    QTRY_VERIFY(rows.at(2)->property("hovered").toBool());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Move the selection while the pointer rests on another row — arrows and hover must share
+    // one state, never each paint their own.
+    goalSelect->setProperty("currentIndex", 0);
+    QTRY_COMPARE(goalSelect->property("currentIndex").toInt(), 0);
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Leaving the list hands the single fill back to the selection.
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!rows.at(0)->property("hovered").toBool());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // The modal editor repeats the same row list (its own Repeater) — same rule there.
+    QVERIFY(QMetaObject::invokeMethod(taskEditor, "close"));
+    QTRY_VERIFY(!taskEditor->property("visible").toBool());
+    QVERIFY(QMetaObject::invokeMethod(taskEditor, "showTask", QVariant(task), QVariant(""), QVariant()));
+    QTRY_VERIFY(taskEditor->property("modalMode").toBool());
+    QTRY_VERIFY_WITH_TIMEOUT(taskEditor->property("opened").toBool(), 3000);
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() == 4, 2000);
+
+    auto modalRows = collectRows();
+    for (auto *row : modalRows)
+        row->setProperty("hoverEnabled", true);
+    goalSelect->setProperty("currentIndex", 2);
+    QTRY_COMPARE(goalSelect->property("currentIndex").toInt(), 2);
+    QTest::mouseMove(window, centerOf(collectRows().at(0)));
+    QTest::mouseMove(window, centerOf(collectRows().at(0)) + QPoint(1, 0)); // nudge for enter
+    QTRY_VERIFY(collectRows().at(0)->property("hovered").toBool());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Selection moves under a resting pointer: still one fill.
+    goalSelect->setProperty("currentIndex", 3);
+    QTRY_COMPARE(goalSelect->property("currentIndex").toInt(), 3);
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+}
+
+void Regressions::commandPaletteSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Draft"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    QTest::keyClick(window, Qt::Key_K, Qt::ControlModifier);
+    auto *list = window->findChild<QQuickItem *>("commandList");
+    QVERIFY(list);
+    // onOpened resets currentIndex and grabs focus — it fires only when the enter transition
+    // finishes, so drive nothing before it has (otherwise a late reset wipes test state).
+    QTRY_VERIFY(window->findChild<QObject *>("commandPalette")->property("opened").toBool());
+
+    const auto collectRows = [window]() {
+        QVector<QQuickItem *> rows;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+            if (it->objectName() == QLatin1String("commandRow") && it->isVisible())
+                rows.append(it);
+            for (auto *c : it->childItems())
+                walk(c);
+        };
+        walk(window->contentItem());
+        std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+            return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+        return rows;
+    };
+    const auto painted = [](const QVector<QQuickItem *> &rows) {
+        int n = 0;
+        for (auto *row : rows) {
+            auto *bg = qvariant_cast<QQuickItem *>(row->property("background"));
+            if (bg && bg->property("color").value<QColor>().alpha() > 0)
+                ++n;
+        }
+        return n;
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(collectRows().size() >= 3, 2000);
+    QTRY_COMPARE(list->property("currentIndex").toInt(), 0);
+
+    for (auto *row : collectRows())
+        row->setProperty("hoverEnabled", true);
+
+    // Real pointer motion moves the selection itself (Spotlight-style), so exactly one shared
+    // state can ever paint a fill. Before the fix: hover painted its own highlight next to the
+    // current-index fill — painted=2 while the cursor stayed on row 0.
+    auto rows = collectRows();
+    QTest::mouseMove(window, centerOf(rows.at(1)));
+    QTRY_VERIFY(rows.at(1)->property("hovered").toBool());
+    QTRY_COMPARE(list->property("currentIndex").toInt(), rows.at(1)->property("index").toInt());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Arrow key while the pointer rests on the row it entered: the resting hover must not keep
+    // its own fill next to the keyboard row.
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(list->property("currentIndex").toInt() >= 2);
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Hover the cursor's own row: still exactly one.
+    rows = collectRows();
+    const int cursor = list->property("currentIndex").toInt();
+    auto *cursorRow = rows.at(qMin(cursor, rows.size() - 1));
+    QTest::mouseMove(window, centerOf(cursorRow) + QPoint(3, 0)); // real motion, same row
+    QTRY_VERIFY(cursorRow->property("hovered").toBool());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
+
+    // Leaving the list hands the single fill back to the selection.
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!cursorRow->property("hovered").toBool());
+    QTest::qWait(250);
+    QCOMPARE(painted(collectRows()), 1);
 }
 
 QTEST_MAIN(Regressions)
