@@ -27,6 +27,16 @@ it is a list of the ways this interface specifically fails.
   labels, icons and glyphs through `Theme.accent` (5.03 dark / 6.74 light), never by retuning the
   global muted roles that a dozen other surfaces depend on; when no existing role clears both
   thresholds against a fill, add a dedicated semantic token to `Theme`.
+- **Contrast floors are token obligations, and tests pin them.** The dashed capture outline —
+  `Theme.borderInput` at #d8d4d8 on `surface` — measured 1.47:1, under the 3:1 floor for non-text UI
+  edges, and placeholder text sat at 3.56:1 (#8d877f through the role; a fixed
+  `Qt.alpha(windowText, 0.32)` derivation in `GoalField` was worse still at 2.05:1) against the 4.5:1
+  floor for body-size text (issue #37). State-bearing edges need ≥ 3:1 against their background and
+  placeholder/hint text ≥ 4.5:1 against the field fill; express both through a `Theme` role, never as
+  a per-widget alpha derivation of the text ink — such derivations land under the floors on light
+  backgrounds unnoticed. `tests/qmltests/tst_ThemeContrast.qml` computes WCAG ratios from the roles
+  and guards the light floors; it pins the dark input tokens to their shipped values so those stay a
+  deliberate decision, not drift.
 - **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
   `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
   hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,

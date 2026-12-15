@@ -71,14 +71,18 @@ QtObject {
     readonly property color borderFaint: dark ? "#0affffff" : "#12000000"
     readonly property color borderHairline: dark ? "#1fffffff" : "#14000000"
     readonly property color borderElevated: dark ? "#1fffffff" : "#29000000"
-    readonly property color borderInput: dark ? "#2c2c30" : "#d8d4d8"
+    // Non-text UI edge (the dashed capture outline): ≥ 3:1 against `surface` in light
+    // (was #d8d4d8 at 1.47:1, issue #37); the dark value stays as shipped by design.
+    readonly property color borderInput: dark ? "#2c2c30" : "#8f8a84"
     readonly property color controlBorder: dark ? "#45454b" : "#d3d2d4"
     readonly property color borderSoft: dark ? "#26ffffff" : "#22000000"
 
     // Idle glyphs: dots, chevrons, secondary icons.
     readonly property color glyphIdle: dark ? "#45454b" : "#948f8a"
     readonly property color iconDefault: "#73737a"
-    readonly property color placeholderText: dark ? "#535359" : "#8d877f"
+    // Placeholder ink at body size must reach 4.5:1 against the field fill (`surface`);
+    // light sits on textTertiary (was #8d877f at 3.56:1, issue #37). Dark stays as shipped.
+    readonly property color placeholderText: dark ? "#535359" : "#716c68"
 
     // Task checkbox and its hover.
     readonly property color checkIdle: dark ? "#3e3e44" : "#b8b2aa"
