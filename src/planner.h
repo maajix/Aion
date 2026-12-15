@@ -119,6 +119,9 @@ private:
     bool write(const QString &sql, const QVariantList &values = {});
     QVariantList rows(const QString &sql, const QVariantList &values = {}) const;
     bool change(const QString &sql, const QVariantList &values);
+    qint64 bumpHlc();                              // advance and persist the hybrid logical clock (issue #34)
+    int allocateId(const QString &table);          // explicit id from the per-table sync counter (issue #34)
+    bool tombstone(const QString &table, const QVariant &id, qint64 hlc); // record a hard delete (issue #34)
     bool finish(bool success);
     bool fail(const QString &message);
     bool closeFocus();
@@ -128,7 +131,8 @@ private:
     int bookedSessionId = 0;       // session created by the last check-off, 0 when none
     int appendedOccurrenceId = 0;  // repeat occurrence added by the same check-off, 0 when none
     QVariantMap checkedTaskState;  // day and rank before the check-off, for undo
-    bool appendOccurrence(const QVariantMap &source, const QDate &date, int index);
+    bool appendOccurrence(const QVariantMap &source, const QDate &date, int index, int *newId = nullptr);
+    bool removeSessionsOf(int taskId); // hard-deletes a task's sessions and records tombstones (issue #34)
     int seriesRoot(int id) const;
     QVariantMap seriesTail(int id) const;
     QVariantList scopedTasks(int id, int scope) const;
@@ -143,6 +147,7 @@ private:
     QDate currentDay = QDate::currentDate();
     QSqlDatabase db;
     QString databasePath;
+    qint64 lastHlc = 0; // highest HLC stamp this client has issued or seen (issue #34)
     void checkDayRollover();
     void ensureDailyBackup();
     bool createBackup(const QString &kind, QString *fileName, QString *message);

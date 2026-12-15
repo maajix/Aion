@@ -189,14 +189,17 @@ void BackupTests::freshStartCreatesAutoBackupAndKeepsRecentOne()
     {
         Planner planner(directory.filePath("planner.sqlite3"));
         QVERIFY(planner.ready());
+        // The version stamp in the name is the schema of the database being backed up,
+        // read from the live file so this stays true across future schema bumps.
+        const int head = schemaVersion(directory.filePath("planner.sqlite3"));
         QTRY_COMPARE_WITH_TIMEOUT(backupCount(backups), 1, 5000);
         const auto name = backupFiles(backups).first();
         QVERIFY2(backupNamePattern.match(name).hasMatch(), qUtf8Printable(name));
-        QVERIFY2(name.contains("-v6."), qUtf8Printable(name)); // schema version in the file name
+        QVERIFY2(name.contains(QStringLiteral("-v%1.").arg(head)), qUtf8Printable(name)); // schema version in the file name
         const auto entry = backupEntry(planner, name);
         QVERIFY(!entry.isEmpty());
         QCOMPARE(entry.value("kind").toString(), QString("auto"));
-        QCOMPARE(entry.value("schemaVersion").toInt(), 6);
+        QCOMPARE(entry.value("schemaVersion").toInt(), head);
     }
     {
         Planner restarted(directory.filePath("planner.sqlite3"));
@@ -446,7 +449,13 @@ void BackupTests::migrationOnlyRunsAfterItsPreBackupExists()
         bool dropped = false;
         withRaw(path, [&](const QSqlDatabase &db) {
             QSqlQuery drop(db);
-            dropped = drop.exec("ALTER TABLE tasks DROP COLUMN repeat_schedule");
+            // Drop everything that arrived after v5 — including issue #34's columns —
+            // so the ladder really replays the v6 and v7 ALTER steps.
+            dropped = drop.exec("ALTER TABLE tasks DROP COLUMN repeat_schedule")
+                && drop.exec("ALTER TABLE tasks DROP COLUMN sort_key")
+                && drop.exec("ALTER TABLE tasks DROP COLUMN updated_at")
+                && drop.exec("ALTER TABLE goals DROP COLUMN updated_at")
+                && drop.exec("ALTER TABLE sessions DROP COLUMN updated_at");
             QSqlQuery version(db);
             dropped = dropped && version.exec("PRAGMA user_version=5");
         });
@@ -456,7 +465,17 @@ void BackupTests::migrationOnlyRunsAfterItsPreBackupExists()
 
     Planner upgraded(path);
     QVERIFY(upgraded.ready());
-    QCOMPARE(schemaVersion(path), 6);
+    // Upgraded to the head of the ladder — derived, not hardcoded, so a future
+    // bump keeps proving "the migration lands on the current version".
+    int head = -1;
+    {
+        QTemporaryDir fresh;
+        Planner freshPlanner(fresh.filePath("planner.sqlite3"));
+        QVERIFY(freshPlanner.ready());
+        head = schemaVersion(fresh.filePath("planner.sqlite3"));
+    }
+    QVERIFY(head >= 6);
+    QCOMPARE(schemaVersion(path), head);
 
     const auto preMigrationId = firstOfKind(upgraded, "pre-migration");
     QVERIFY2(!preMigrationId.isEmpty(), "a pre-migration backup must exist");
@@ -494,12 +513,16 @@ void BackupTests::restoreRejectsNewerSchemaVersion()
     planner.backupNow();
     QVERIFY(waitForFinishedBackup(finished).value("ok").toBool());
 
-    const auto future = plantFile(backupsDirOf(directory), "planner-2030-01-01_1200-v7.sqlite3");
+    // One schema above this build — derived, so the refusal keeps being proven
+    // after future version bumps.
+    const int futureVersion = schemaVersion(path) + 1;
+    const auto futureName = QStringLiteral("planner-2030-01-01_1200-v%1.sqlite3").arg(futureVersion);
+    const auto future = plantFile(backupsDirOf(directory), futureName);
     QVERIFY(!future.isEmpty());
-    withRaw(future, [](const QSqlDatabase &db) { QSqlQuery(db).exec("PRAGMA user_version=7"); });
+    withRaw(future, [&](const QSqlDatabase &db) { QSqlQuery(db).exec(QStringLiteral("PRAGMA user_version=%1").arg(futureVersion)); });
 
     const int before = backupCount(backupsDirOf(directory));
-    QVERIFY(!planner.restoreBackup("planner-2030-01-01_1200-v7.sqlite3"));
+    QVERIFY(!planner.restoreBackup(futureName));
     QVERIFY(planner.error().contains("newer", Qt::CaseInsensitive));
     QCOMPARE(backupCount(backupsDirOf(directory)), before); // no pre-restore copy was made
     QCOMPARE(countRows(path, "tasks"), 1LL);
@@ -576,7 +599,8 @@ void BackupTests::backupsListCarriesFullMetadata()
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
     const auto dir = backupsDirOf(directory);
-    Planner planner(directory.filePath("planner.sqlite3"));
+    const auto livePath = directory.filePath("planner.sqlite3");
+    Planner planner(livePath);
     QVERIFY(planner.ready());
     QTRY_COMPARE_WITH_TIMEOUT(backupCount(dir), 1, 5000); // the startup automatic backup
 
@@ -593,7 +617,7 @@ void BackupTests::backupsListCarriesFullMetadata()
     QVERIFY(entry.value("dateTime").toDateTime().isValid());
     QVERIFY(entry.value("dateTime").toDateTime().secsTo(QDateTime::currentDateTime()) < 300);
     QCOMPARE(entry.value("sizeBytes").toLongLong(), QFileInfo(dir + "/" + id).size());
-    QCOMPARE(entry.value("schemaVersion").toInt(), 6);
+    QCOMPARE(entry.value("schemaVersion").toInt(), schemaVersion(livePath)); // the live build's version, not a constant
     QCOMPARE(entry.value("kind").toString(), QString("manual"));
 
     // an older file sorts after the newest one
