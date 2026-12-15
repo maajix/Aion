@@ -31,7 +31,7 @@
 
 namespace {
 // The schema this build migrates to; also stamped into every backup name.
-constexpr int kSchemaVersion = 6;
+constexpr int kSchemaVersion = 7;
 
 // planner-YYYY-MM-DD_HHMM-v<version>.sqlite3, with an optional collision suffix.
 const QRegularExpression &backupNameRegex()
@@ -245,9 +245,39 @@ Planner::Planner(const QString &path)
     const bool completionReady = rankReady && (version >= 5 ||
         (write("ALTER TABLE tasks ADD COLUMN completed_at INTEGER") &&
          write("PRAGMA user_version = 5")));
-    initialized = finish(completionReady && (version >= kSchemaVersion ||
+    const bool scheduleReady = completionReady && (version >= 6 ||
         (write("ALTER TABLE tasks ADD COLUMN repeat_schedule TEXT NOT NULL DEFAULT ''") &&
+         write("PRAGMA user_version = 6")));
+    // Issue #34 (sync phase 1): HLC stamps, an explicit per-table id counter and a
+    // tombstone ledger, so the follow-up sync never touches this schema again.
+    const auto migrationMs = QDateTime::currentMSecsSinceEpoch();
+    initialized = finish(scheduleReady && (version >= kSchemaVersion ||
+        (write("ALTER TABLE tasks ADD COLUMN updated_at INTEGER") &&
+         write("ALTER TABLE goals ADD COLUMN updated_at INTEGER") &&
+         write("ALTER TABLE sessions ADD COLUMN updated_at INTEGER") &&
+         // Fractional order key replacing the dense per-day rank rewrites; seeded
+         // from rank so the visible task order does not move on upgrade.
+         write("ALTER TABLE tasks ADD COLUMN sort_key REAL NOT NULL DEFAULT 0") &&
+         write("UPDATE tasks SET sort_key=CAST(rank AS REAL)") &&
+         write("CREATE TABLE IF NOT EXISTS sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)") &&
+         write("CREATE TABLE IF NOT EXISTS tombstones (tbl TEXT NOT NULL, id TEXT NOT NULL, "
+               "deleted_hlc INTEGER NOT NULL, PRIMARY KEY (tbl, id))") &&
+         // Every existing row carries the migration instant as its HLC.
+         write(QStringLiteral("UPDATE tasks SET updated_at=%1").arg(migrationMs)) &&
+         write(QStringLiteral("UPDATE goals SET updated_at=%1").arg(migrationMs)) &&
+         write(QStringLiteral("UPDATE sessions SET updated_at=%1").arg(migrationMs)) &&
+         // Per-table id counters start above the highest row already present; the
+         // HLC seed keeps stamps monotonic across a restart.
+         write("INSERT OR IGNORE INTO sync_meta(key,value) "
+               "SELECT 'next_id:tasks', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM tasks") &&
+         write("INSERT OR IGNORE INTO sync_meta(key,value) "
+               "SELECT 'next_id:goals', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM goals") &&
+         write("INSERT OR IGNORE INTO sync_meta(key,value) "
+               "SELECT 'next_id:sessions', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM sessions") &&
+         write(QStringLiteral("INSERT OR IGNORE INTO sync_meta(key,value) VALUES ('hlc','%1')").arg(migrationMs)) &&
          write(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)))));
+    if (initialized)
+        lastHlc = rows("SELECT value AS v FROM sync_meta WHERE key='hlc'").value(0).toMap().value("v").toLongLong();
     if (initialized) // first start of a day: back up when the newest snapshot aged out
         QTimer::singleShot(0, this, [this] { ensureDailyBackup(); });
 
@@ -318,6 +348,47 @@ bool Planner::change(const QString &sql, const QVariantList &values)
     return true;
 }
 
+// Hybrid logical clock (issue #34): wall clock as long as it advances, strictly
+// past the last seen stamp when it does not — so stamps stay unique and ordered
+// even for writes inside the same millisecond or after a peer pushed a future one.
+qint64 Planner::bumpHlc()
+{
+    lastHlc = qMax(QDateTime::currentMSecsSinceEpoch(), lastHlc + 1);
+    write("INSERT INTO sync_meta(key,value) VALUES ('hlc',?) "
+          "ON CONFLICT(key) DO UPDATE SET value=excluded.value", {QString::number(lastHlc)});
+    return lastHlc;
+}
+
+// Explicit id from the per-table counter (issue #34): SQLite's rowid may not hand
+// out ids anymore, because rows of other devices make max(rowid)+1 drift into
+// their range. The counter starts at 1 on a fresh database, exactly where the
+// old implicit rowids started, so single-device behaviour is unchanged.
+int Planner::allocateId(const QString &table)
+{
+    const auto key = QStringLiteral("next_id:%1").arg(table);
+    // Defensive against rows that arrived without going through the counter (raw
+    // imports, or — once devices sync — foreign ids): never hand out an id that is
+    // already taken on this device. All callers run inside a transaction or a single
+    // autocommitted statement, so no other writer can slip in between the reads.
+    const qint64 id = std::max<qint64>({rows(QStringLiteral("SELECT value AS v FROM sync_meta WHERE key=?"), {key})
+                                       .value(0).toMap().value("v").toLongLong(),
+                                    rows(QStringLiteral("SELECT COALESCE(MAX(id),0)+1 AS v FROM %1").arg(table))
+                                        .value(0).toMap().value("v").toLongLong(),
+                                    1LL});
+    write("INSERT INTO sync_meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+          {key, QString::number(id + 1)});
+    return static_cast<int>(id);
+}
+
+// Records a hard delete of a synchronised row so a future sync can see "deleted
+// at HLC x" after the row itself is gone (issue #34).
+bool Planner::tombstone(const QString &table, const QVariant &id, qint64 hlc)
+{
+    return write("INSERT INTO tombstones(tbl,id,deleted_hlc) VALUES (?,?,?) "
+                 "ON CONFLICT(tbl,id) DO UPDATE SET deleted_hlc=excluded.deleted_hlc",
+                 {table, id.toString(), hlc});
+}
+
 QVariantList Planner::tasks() const
 {
     auto tasks = rows("WITH RECURSIVE series(id,root) AS (SELECT id,id FROM tasks WHERE previous IS NULL "
@@ -325,7 +396,7 @@ QVariantList Planner::tasks() const
                 "SELECT t.*, series.root AS seriesId, g.title AS goalTitle, g.color AS goalColor, "
                 "COALESCE((SELECT SUM(ended - started) FROM sessions WHERE task = t.id), 0) AS seconds "
                 "FROM tasks t LEFT JOIN series ON series.id=t.id LEFT JOIN goals g ON g.id = t.goal WHERE t.deleted = 0 "
-                "ORDER BY t.done, t.day, t.repeat_pin, t.rank, t.clock IS NULL, t.clock, t.priority DESC, t.id");
+                "ORDER BY t.done, t.day, t.repeat_pin, t.sort_key, t.clock IS NULL, t.clock, t.priority DESC, t.id");
     for (auto &entry : tasks) {
         auto task = entry.toMap();
         const int next = task.value("repeat_index").toInt() + 1;
@@ -578,10 +649,11 @@ void Planner::bookScheduledTime(const QVariantMap &task)
     if (!rows("SELECT id FROM sessions WHERE task=? AND started<? AND COALESCE(ended,?)>?",
               {task.value("id"), nextDay, QDateTime::currentSecsSinceEpoch(), dayStart}).isEmpty())
         return;  // the day already holds a session for this task: nothing to add
-    if (!write("INSERT INTO sessions(task,goal,started,ended) VALUES (?,?,?,?)",
-               {task.value("id"), task.value("goal"), start, end}))
+    const int sessionId = allocateId("sessions");
+    if (!write("INSERT INTO sessions(id,task,goal,started,ended,updated_at) VALUES (?,?,?,?,?,?)",
+               {sessionId, task.value("id"), task.value("goal"), start, end, bumpHlc()}))
         return;
-    bookedSessionId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
+    bookedSessionId = sessionId;
 }
 
 // Undoing a check-off removes the booked session again, along with the repeat occurrence the
@@ -592,14 +664,17 @@ void Planner::pushBookingUndo(int taskId)
     const int occurrenceId = appendedOccurrenceId;
     const QVariant day = checkedTaskState.value("day");
     const QVariant rank = checkedTaskState.value("rank");
-    pushUndo(tr("Scheduled time booked"), [this, taskId, sessionId, occurrenceId, day, rank] {
+    const QVariant sortKey = checkedTaskState.value("sort_key");
+    pushUndo(tr("Scheduled time booked"), [this, taskId, sessionId, occurrenceId, day, rank, sortKey] {
         if (!write("BEGIN IMMEDIATE"))
             return false;
-        bool restored = write("DELETE FROM sessions WHERE id=?", {sessionId})
-            && write("UPDATE tasks SET done=0,completed_at=NULL,day=?,rank=? WHERE id=?",
-                     {day, rank, taskId});
+        const auto hlc = bumpHlc();
+        bool restored = tombstone("sessions", sessionId, hlc)
+            && write("DELETE FROM sessions WHERE id=?", {sessionId})
+            && write("UPDATE tasks SET done=0,completed_at=NULL,day=?,rank=?,sort_key=?,updated_at=? WHERE id=?",
+                     {day, rank, sortKey, hlc, taskId});
         if (occurrenceId > 0)
-            restored = write("UPDATE tasks SET deleted=1 WHERE id=?", {occurrenceId}) && restored;
+            restored = write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {hlc, occurrenceId}) && restored;
         return finish(restored);
     });
 }
@@ -719,11 +794,15 @@ bool Planner::saveTask(int id, const QVariantMap &task)
                         repeatLimit, repeatPin, savedSchedule};
     if (id <= 0) {
         const bool first = task.value("first").toBool();
-        values << anchor << scheduledDay << (first ? -1 : 1);
+        const int newId = allocateId("tasks");
+        values.prepend(newId);
+        values << anchor << scheduledDay << (first ? -1 : 1)
+               << scheduledDay << (first ? -1 : 1) << bumpHlc();
         const bool saved = finish(write(QString(
-            "INSERT INTO tasks (title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,"
-            "repeat_limit,repeat_pin,repeat_schedule,repeat_anchor,rank) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(%1(rank),0) FROM tasks WHERE day IS ?) + ?)")
+            "INSERT INTO tasks (id,title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,"
+            "repeat_limit,repeat_pin,repeat_schedule,repeat_anchor,rank,sort_key,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(%1(rank),0) FROM tasks WHERE day IS ?) + ?, "
+            "(SELECT COALESCE(%1(sort_key),0) FROM tasks WHERE day IS ?) + ?, ?)")
             .arg(first ? "MIN" : "MAX"), values));
         if (saved && repeat)
             scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
@@ -731,22 +810,21 @@ bool Planner::saveTask(int id, const QVariantMap &task)
         // the feedback toast's "Undo" removes it without a trace. The full editor omits
         // the flag and keeps its old behaviour.
         if (saved && !repeat && task.value("undo").toBool()) {
-            const int addedId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
-            pushUndo(tr("Task added"), [this, addedId] {
+            pushUndo(tr("Task added"), [this, newId] {
                 if (!write("BEGIN IMMEDIATE"))
                     return false;
-                const bool removed = write("UPDATE tasks SET deleted=1 WHERE id=?", {addedId})
-                    && write("DELETE FROM sessions WHERE task=?", {addedId});
+                const bool removed = write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), newId})
+                    && removeSessionsOf(newId);
                 return finish(removed);
             });
         }
         return saved;
     }
-    values << replaceFuture << scheduledDay << anchor << replaceFuture << id;
+    values << replaceFuture << scheduledDay << anchor << replaceFuture << bumpHlc() << id;
     const QString update = "UPDATE tasks SET title=?,notes=?,goal=?,day=?,clock=?,estimate=?,"
         "priority=?,repeat=?,repeat_unit=?,repeat_until=?,repeat_limit=?,repeat_pin=?,repeat_schedule=?,"
         "repeat_anchor=CASE WHEN ? OR repeat=0 OR (repeat_index=1 AND day IS NOT ?) THEN ? ELSE repeat_anchor END,"
-        "repeat_index=CASE WHEN ? THEN 1 ELSE repeat_index END WHERE id=? AND deleted=0";
+        "repeat_index=CASE WHEN ? THEN 1 ELSE repeat_index END,updated_at=? WHERE id=? AND deleted=0";
     QVariantMap details;
     if (title != original.value("title").toString())
         details.insert("title", title);
@@ -758,22 +836,23 @@ bool Planner::saveTask(int id, const QVariantMap &task)
             (!write("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
                     "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
                     "UPDATE tasks SET repeat=0,deleted=CASE WHEN done=0 AND "
-                    "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END "
-                    "WHERE id IN(SELECT id FROM successors)", {id}) ||
-             !write("UPDATE tasks SET previous=NULL WHERE previous=?", {id})))
+                    "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END,"
+                    "updated_at=? WHERE id IN(SELECT id FROM successors)", {id, bumpHlc()}) ||
+             !write("UPDATE tasks SET previous=NULL,updated_at=? WHERE previous=?", {bumpHlc(), id})))
         return finish(false);
     if (timingChanged && !replaceFuture) {
         const auto successors = rows("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
             "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
             "SELECT id,day,done,deleted FROM tasks WHERE repeat>0 AND id IN(SELECT id FROM successors)", {id});
+        const auto hlc = bumpHlc();
         for (const auto &entry : successors) {
             const auto row = entry.toMap();
             const auto day = QDate::fromString(row.value("day").toString(), Qt::ISODate);
             const auto [start, minutes] = occurrenceTiming(schedule, day);
             const bool updateTime = day >= currentDay && !row.value("done").toBool() && !row.value("deleted").toBool();
             if (!write("UPDATE tasks SET repeat_schedule=?,clock=CASE WHEN ? THEN NULLIF(?,'') ELSE clock END,"
-                       "estimate=CASE WHEN ? THEN ? ELSE estimate END WHERE id=?",
-                       {savedSchedule, updateTime, start, updateTime, minutes, row.value("id")}))
+                       "estimate=CASE WHEN ? THEN ? ELSE estimate END,updated_at=? WHERE id=?",
+                       {savedSchedule, updateTime, start, updateTime, minutes, hlc, row.value("id")}))
                 return finish(false);
         }
     }
@@ -801,7 +880,8 @@ bool Planner::saveTask(int id, const QVariantMap &task)
             const qint64 newStart = to.toSecsSinceEpoch();
             const qint64 newEnd = to.addSecs(60 * newMinutes).toSecsSinceEpoch();
             if (!booking.isEmpty() && (newStart != oldStart || newEnd != oldEnd) &&
-                !write("UPDATE sessions SET started=?,ended=? WHERE id=?", {newStart, newEnd, booking.value("id")}))
+                !write("UPDATE sessions SET started=?,ended=?,updated_at=? WHERE id=?",
+                       {newStart, newEnd, bumpHlc(), booking.value("id")}))
                 return finish(false);
         }
     }
@@ -825,7 +905,7 @@ bool Planner::setDone(int id, bool done)
 
 bool Planner::updateDone(int id, bool done, bool rehome)
 {
-    const auto task = rows("SELECT id,repeat,done,day,rank,clock,estimate,goal,repeat_unit,repeat_until,"
+    const auto task = rows("SELECT id,repeat,done,day,rank,sort_key,clock,estimate,goal,repeat_unit,repeat_until,"
                            "repeat_limit,repeat_index,repeat_anchor,repeat_schedule FROM tasks "
                            "WHERE id=? AND deleted=0", {id}).value(0).toMap();
     if (task.isEmpty())
@@ -835,7 +915,8 @@ bool Planner::updateDone(int id, bool done, bool rehome)
     bookedSessionId = 0;
     appendedOccurrenceId = 0;
     checkedTaskState = {{QStringLiteral("day"), task.value("day")},
-                        {QStringLiteral("rank"), task.value("rank")}};
+                        {QStringLiteral("rank"), task.value("rank")},
+                        {QStringLiteral("sort_key"), task.value("sort_key")}};
     if (done && active().value("task").toInt() == id && !closeFocus())
         return false;
     const int index = task.value("repeat_index").toInt() + 1;
@@ -855,10 +936,13 @@ bool Planner::updateDone(int id, bool done, bool rehome)
     const QString day = task.value("day").toString();
     const bool moveToToday = rehome && !day.isEmpty() && day != today && (done || day < today);
     const QVariant completedAt = done ? QVariant(QDateTime::currentSecsSinceEpoch()) : QVariant();
+    const auto hlc = bumpHlc();
     const bool updated = moveToToday
         ? write("UPDATE tasks SET done=?,completed_at=?,day=?,rank=(SELECT COALESCE(MAX(rank),0)+1 FROM tasks "
-                "WHERE day=? AND deleted=0) WHERE id=?", {done, completedAt, today, today, id})
-        : write("UPDATE tasks SET done=?,completed_at=? WHERE id=?", {done, completedAt, id});
+                "WHERE day=? AND deleted=0),sort_key=(SELECT COALESCE(MAX(sort_key),0)+1 FROM tasks "
+                "WHERE day=? AND deleted=0),updated_at=? WHERE id=?",
+                {done, completedAt, today, today, today, hlc, id})
+        : write("UPDATE tasks SET done=?,completed_at=?,updated_at=? WHERE id=?", {done, completedAt, hlc, id});
     if (!updated)
         return false;
     // Issue #27: the planned window becomes a logged session. Done after closing focus so a
@@ -868,16 +952,33 @@ bool Planner::updateDone(int id, bool done, bool rehome)
     return true;
 }
 
-bool Planner::appendOccurrence(const QVariantMap &source, const QDate &date, int index)
+bool Planner::removeSessionsOf(int taskId)
+{
+    const auto ids = rows("SELECT id FROM sessions WHERE task=?", {taskId});
+    if (ids.isEmpty())
+        return write("DELETE FROM sessions WHERE task=?", {taskId});
+    const auto hlc = bumpHlc();
+    for (const auto &item : ids) {
+        const QVariant id = item.toMap().value("id");
+        if (!tombstone("sessions", id, hlc) || !write("DELETE FROM sessions WHERE id=?", {id}))
+            return false;
+    }
+    return true;
+}
+
+bool Planner::appendOccurrence(const QVariantMap &source, const QDate &date, int index, int *newId)
 {
     const auto schedule = QJsonDocument::fromJson(source.value("repeat_schedule").toByteArray()).object();
     const auto [clock, estimate] = occurrenceTiming(schedule, date);
-    return write("INSERT INTO tasks(title,notes,goal,day,clock,estimate,priority,repeat,previous,"
-                 "repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_index,repeat_anchor,repeat_schedule) "
-                 "SELECT title,notes,goal,?,NULLIF(COALESCE(?,clock),''),COALESCE(?,estimate),"
-                 "priority,repeat,id,repeat_unit,repeat_until,repeat_limit,repeat_pin,?,repeat_anchor,repeat_schedule FROM tasks WHERE id=? "
+    const int id = allocateId("tasks");
+    if (newId)
+        *newId = id;
+    return write("INSERT INTO tasks(id,title,notes,goal,day,clock,estimate,priority,repeat,previous,"
+                 "repeat_unit,repeat_until,repeat_limit,repeat_pin,repeat_index,repeat_anchor,repeat_schedule,updated_at) "
+                 "SELECT ?,title,notes,goal,?,NULLIF(COALESCE(?,clock),''),COALESCE(?,estimate),"
+                 "priority,repeat,id,repeat_unit,repeat_until,repeat_limit,repeat_pin,?,repeat_anchor,repeat_schedule,? FROM tasks WHERE id=? "
                  "ON CONFLICT(previous) DO NOTHING",
-                 {date.toString(Qt::ISODate), clock, estimate, index, source.value("id")});
+                 {id, date.toString(Qt::ISODate), clock, estimate, index, bumpHlc(), source.value("id")});
 }
 
 bool Planner::scheduleRepeats(const QString &through)
@@ -895,9 +996,10 @@ bool Planner::scheduleRepeats(const QString &through)
         auto [next, index] = nextOccurrence(tail, currentDay);
         while (occurrenceAllowed(tail, next, index) && next <= end) {
             writing = true;
-            if (!appendOccurrence(tail, next, index))
+            int addedId = 0;
+            if (!appendOccurrence(tail, next, index, &addedId))
                 return finish(false);
-            tail["id"] = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id");
+            tail["id"] = addedId;
             next = occurrenceDate(tail, ++index);
         }
     }
@@ -918,10 +1020,10 @@ bool Planner::removeTask(int id, int scope)
         if (taskId == activeId && !closeFocus())
             return finish(false);
         if (!scope)
-            removedSessions = rows("SELECT task,goal,started,ended FROM sessions WHERE task=?", {id});
-        if (!write(scope ? "UPDATE tasks SET deleted=1,repeat=0 WHERE id=?"
-                         : "UPDATE tasks SET deleted=1 WHERE id=?", {taskId})
-                || !write("DELETE FROM sessions WHERE task=?", {taskId}))
+            removedSessions = rows("SELECT id,task,goal,started,ended FROM sessions WHERE task=?", {id});
+        if (!write(scope ? "UPDATE tasks SET deleted=1,repeat=0,updated_at=? WHERE id=?"
+                         : "UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), taskId})
+                || !removeSessionsOf(taskId))
             return finish(false);
     }
     const bool deleted = finish(true);
@@ -929,12 +1031,17 @@ bool Planner::removeTask(int id, int scope)
         pushUndo(tr("Task deleted"), [this, id, removedSessions] {
             if (!write("BEGIN IMMEDIATE"))
                 return false;
-            if (!write("UPDATE tasks SET deleted=0 WHERE id=?", {id}))
+            auto hlc = bumpHlc();
+            if (!write("UPDATE tasks SET deleted=0,updated_at=? WHERE id=?", {hlc, id}))
                 return finish(false);
             for (const auto &item : removedSessions) {
                 const auto s = item.toMap();
-                if (!write("INSERT INTO sessions(task,goal,started,ended) VALUES(?,?,?,?)",
-                           {s.value("task"), s.value("goal"), s.value("started"), s.value("ended")}))
+                // The rows come back under their original ids, so a future sync sees
+                // the delete-and-restore pair as the no-op it is.
+                if (!write("INSERT INTO sessions(id,task,goal,started,ended,updated_at) VALUES(?,?,?,?,?,?)",
+                           {s.value("id"), s.value("task"), s.value("goal"), s.value("started"), s.value("ended"), hlc})
+                        || !write("DELETE FROM tombstones WHERE tbl='sessions' AND id=?",
+                                  {s.value("id").toString()}))
                     return finish(false);
             }
             return finish(true);
@@ -995,8 +1102,8 @@ bool Planner::stopRepeating(int id)
     return change("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE id=? "
                   "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
                   "UPDATE tasks SET repeat=0,repeat_schedule='',deleted=CASE WHEN id<>? AND done=0 AND "
-                  "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END "
-                  "WHERE id IN(SELECT id FROM successors)", {id, id});
+                  "NOT EXISTS(SELECT 1 FROM sessions s WHERE s.task=tasks.id) THEN 1 ELSE deleted END,"
+                  "updated_at=? WHERE id IN(SELECT id FROM successors)", {id, id, bumpHlc()});
 }
 
 bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
@@ -1005,9 +1112,9 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
         return fail(tr("Choose a valid date."));
     if (!write("BEGIN IMMEDIATE"))
         return false;
-    const auto original = rows("SELECT day,rank,done,completed_at FROM tasks WHERE id=?", {id}).value(0).toMap();
-    auto ordered = rows("SELECT id,rank FROM tasks WHERE day=? AND deleted=0 AND id<>? "
-                        "ORDER BY done, repeat_pin, rank, clock IS NULL, clock, priority DESC, id",
+    const auto original = rows("SELECT day,done,completed_at,sort_key,repeat_pin FROM tasks WHERE id=?", {id}).value(0).toMap();
+    auto ordered = rows("SELECT id,done,repeat_pin,sort_key FROM tasks WHERE day=? AND deleted=0 AND id<>? "
+                        "ORDER BY done, repeat_pin, sort_key, clock IS NULL, clock, priority DESC, id",
                         {day, id});
     int position = ordered.size();
     for (int index = 0; index < ordered.size(); ++index)
@@ -1015,11 +1122,64 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
             position = index + (after ? 1 : 0);
             break;
         }
-    ordered.insert(position, QVariantMap{{"id", id}});
-    for (int index = 0; index < ordered.size(); ++index)
-        if (!write("UPDATE tasks SET day=?,rank=? WHERE id=?",
-                   {day, index, ordered[index].toMap().value("id")}))
-            return finish(false);
+    // Issue #34: instead of renumbering the whole day, the moved task takes a fractional
+    // key between its new neighbours inside its own done/pinned section — only its row is
+    // written. Sections are ordered by sort_key exactly like the display, so the visible
+    // result matches the old dense-rank behaviour: among its section peers the task lands
+    // after everything shown above the drop point and before everything below it.
+    const bool movedDone = original.value("done").toBool();
+    const int movedPin = original.value("repeat_pin").toInt();
+    auto neighbours = [&ordered, position, movedDone, movedPin] {
+        double lower = 0.0, upper = 0.0;
+        bool hasLower = false, hasUpper = false;
+        for (int index = position - 1; index >= 0; --index) {
+            const auto row = ordered[index].toMap();
+            if (row.value("done").toBool() == movedDone && row.value("repeat_pin").toInt() == movedPin) {
+                lower = row.value("sort_key").toDouble();
+                hasLower = true;
+                break;
+            }
+        }
+        for (int index = position; index < ordered.size(); ++index) {
+            const auto row = ordered[index].toMap();
+            if (row.value("done").toBool() == movedDone && row.value("repeat_pin").toInt() == movedPin) {
+                upper = row.value("sort_key").toDouble();
+                hasUpper = true;
+                break;
+            }
+        }
+        return std::tuple<double, double, bool, bool>(lower, upper, hasLower, hasUpper);
+    };
+    auto [lower, upper, hasLower, hasUpper] = neighbours();
+    double key;
+    if (hasLower && hasUpper)
+        key = (lower + upper) / 2.0;
+    else if (hasLower)
+        key = lower + 1.0;
+    else if (hasUpper)
+        key = upper - 1.0;
+    else
+        key = original.value("sort_key").toDouble(); // alone in its section — stay where it is
+    const auto hlc = bumpHlc();
+    if (hasLower && hasUpper && (key == lower || key == upper)) {
+        // Doubles ran out of room after many half-steps: renumber the section densely,
+        // then the gap between any two peers is at least 1 and a midpoint always fits.
+        int dense = 0;
+        for (const auto &entry : ordered) {
+            const auto row = entry.toMap();
+            if (row.value("done").toBool() != movedDone || row.value("repeat_pin").toInt() != movedPin)
+                continue;
+            if (!write("UPDATE tasks SET sort_key=?,updated_at=? WHERE id=?", {++dense, hlc, row.value("id")}))
+                return finish(false);
+        }
+        ordered = rows("SELECT id,done,repeat_pin,sort_key FROM tasks WHERE day=? AND deleted=0 AND id<>? "
+                       "ORDER BY done, repeat_pin, sort_key, clock IS NULL, clock, priority DESC, id",
+                       {day, id});
+        std::tie(lower, upper, hasLower, hasUpper) = neighbours();
+        key = (lower + upper) / 2.0;
+    }
+    if (!write("UPDATE tasks SET day=?,sort_key=?,updated_at=? WHERE id=?", {day, key, hlc, id}))
+        return finish(false);
     const QString today = currentDay.toString(Qt::ISODate);
     // Issue #27 review: a move onto a past day checks the task off, which may book its planned
     // window; that booking belongs to this move and rides its undo. Reset first — updateDone
@@ -1033,24 +1193,19 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
     const bool moved = finish(true);
     if (moved && !original.isEmpty())
         pushUndo(tr("Moved to %1").arg(QLocale().toString(QDate::fromString(day, Qt::ISODate), tr("MMM d"))),
-                 [this, id, day, original, ordered, bookedByMove] {
+                 [this, id, day, original, bookedByMove] {
             if (!write("BEGIN IMMEDIATE"))
                 return false;
+            const auto hlc = bumpHlc();
             // Undo is symmetric: the session this move booked goes with it; when the move
             // booked nothing (no clock, or the day already held a real session) nothing goes.
-            if (bookedByMove > 0 && !write("DELETE FROM sessions WHERE id=?", {bookedByMove}))
+            if (bookedByMove > 0 && (!tombstone("sessions", bookedByMove, hlc) ||
+                                     !write("DELETE FROM sessions WHERE id=?", {bookedByMove})))
                 return finish(false);
-            for (int index = 0; index < ordered.size(); ++index) {
-                const auto peer = ordered[index].toMap();
-                if (peer.value("id").toInt() == id || peer.value("rank").toInt() == index)
-                    continue;
-                if (!write("UPDATE tasks SET rank=? WHERE id=? AND day=? AND rank=? AND deleted=0",
-                           {peer.value("rank"), peer.value("id"), day, index}))
-                    return finish(false);
-            }
-            return finish(write("UPDATE tasks SET day=?,rank=?,done=?,completed_at=? WHERE id=?",
-                                {original.value("day"), original.value("rank"), original.value("done"),
-                                 original.value("completed_at"), id}));
+            // Fractional keys left every peer untouched — undo only restores the moved row.
+            return finish(write("UPDATE tasks SET day=?,done=?,completed_at=?,sort_key=?,updated_at=? WHERE id=?",
+                                {original.value("day"), original.value("done"), original.value("completed_at"),
+                                 original.value("sort_key"), hlc, id}));
         });
     return moved;
 }
@@ -1062,13 +1217,14 @@ bool Planner::writeTaskDetails(const QVariantList &tasks, const QVariantMap &det
     const auto title = details.value("title").toString().trimmed();
     const int goal = details.value("goal").toInt();
     const QVariant assignedGoal = goal > 0 ? QVariant(goal) : QVariant();
+    const auto hlc = bumpHlc();
     for (const auto &task : tasks) {
         const auto id = task.toMap().value("id");
-        if (rename && !write("UPDATE tasks SET title=? WHERE id=?", {title, id}))
+        if (rename && !write("UPDATE tasks SET title=?,updated_at=? WHERE id=?", {title, hlc, id}))
             return false;
         if (reassign &&
-            (!write("UPDATE tasks SET goal=? WHERE id=?", {assignedGoal, id}) ||
-             !write("UPDATE sessions SET goal=? WHERE task=?", {assignedGoal, id})))
+            (!write("UPDATE tasks SET goal=?,updated_at=? WHERE id=?", {assignedGoal, hlc, id}) ||
+             !write("UPDATE sessions SET goal=?,updated_at=? WHERE task=?", {assignedGoal, hlc, id})))
             return false;
     }
     return true;
@@ -1104,24 +1260,26 @@ bool Planner::setRepeatPin(int id, int pin)
     const auto affected = rows(QString(series) + "SELECT id,repeat_pin FROM tasks "
                                "WHERE id IN(SELECT id FROM successors) AND repeat>0 AND (id IN (?,?) OR done=0)",
                                {id, id, tailId});
+    const auto hlc = bumpHlc();
     for (const auto &entry : affected)
-        if (!write("UPDATE tasks SET repeat_pin=? WHERE id=?", {pin, entry.toMap().value("id")}))
+        if (!write("UPDATE tasks SET repeat_pin=?,updated_at=? WHERE id=?", {pin, hlc, entry.toMap().value("id")}))
             return finish(false);
     if (!finish(true))
         return false;
     pushUndo(tr("Repeat pin changed"), [this, tailId, pin, affected, previous = tail.value("repeat_pin")] {
         if (!write("BEGIN IMMEDIATE"))
             return false;
+        const auto hlc = bumpHlc();
         for (const auto &entry : affected) {
             const auto row = entry.toMap();
-            if (!write("UPDATE tasks SET repeat_pin=? WHERE id=? AND repeat_pin=?",
-                       {row.value("repeat_pin"), row.value("id"), pin}))
+            if (!write("UPDATE tasks SET repeat_pin=?,updated_at=? WHERE id=? AND repeat_pin=?",
+                       {row.value("repeat_pin"), hlc, row.value("id"), pin}))
                 return finish(false);
         }
         return finish(write("WITH RECURSIVE successors(id) AS (SELECT id FROM tasks WHERE previous=? "
                             "UNION ALL SELECT t.id FROM tasks t JOIN successors s ON t.previous=s.id) "
-                            "UPDATE tasks SET repeat_pin=? WHERE id IN(SELECT id FROM successors) "
-                            "AND repeat_pin=?", {tailId, previous, pin}));
+                            "UPDATE tasks SET repeat_pin=?,updated_at=? WHERE id IN(SELECT id FROM successors) "
+                            "AND repeat_pin=?", {tailId, previous, hlc, pin}));
     });
     return true;
 }
@@ -1133,11 +1291,12 @@ bool Planner::applyOrderScope(int id, int scope, bool unpin)
         return false;
     if (!write("BEGIN IMMEDIATE"))
         return false;
-    if (unpin && !write("UPDATE tasks SET repeat_pin=0 WHERE id=?", {id}))
+    const auto hlc = bumpHlc();
+    if (unpin && !write("UPDATE tasks SET repeat_pin=0,updated_at=? WHERE id=?", {hlc, id}))
         return finish(false);
     if (scope > 0) {
         const auto day = self.value("day").toString();
-        const auto peers = rows("SELECT id FROM tasks WHERE day=? AND deleted=0 ORDER BY done, repeat_pin, rank, id", {day});
+        const auto peers = rows("SELECT id FROM tasks WHERE day=? AND deleted=0 ORDER BY done, repeat_pin, sort_key, id", {day});
         int index = 0;
         for (int i = 0; i < peers.size(); ++i)
             if (peers[i].toMap().value("id").toInt() == id)
@@ -1149,13 +1308,13 @@ bool Planner::applyOrderScope(int id, int scope, bool unpin)
                                   "AND t.id<>? AND t.deleted=0 AND t.done=0 AND t.day>=?", {root, id, day});
         for (const auto &entry : members) {
             const auto member = entry.toMap();
-            if (unpin && !write("UPDATE tasks SET repeat_pin=0 WHERE id=?", {member.value("id")}))
+            if (unpin && !write("UPDATE tasks SET repeat_pin=0,updated_at=? WHERE id=?", {hlc, member.value("id")}))
                 return finish(false);
             auto ordered = rows("SELECT id FROM tasks WHERE day=? AND deleted=0 AND id<>? "
-                                "ORDER BY done, repeat_pin, rank, id", {member.value("day"), member.value("id")});
+                                "ORDER BY done, repeat_pin, sort_key, id", {member.value("day"), member.value("id")});
             ordered.insert(qMin<int>(index, ordered.size()), QVariantMap{{"id", member.value("id")}});
             for (int i = 0; i < ordered.size(); ++i)
-                if (!write("UPDATE tasks SET rank=? WHERE id=?", {i, ordered[i].toMap().value("id")}))
+                if (!write("UPDATE tasks SET sort_key=?,updated_at=? WHERE id=?", {i, hlc, ordered[i].toMap().value("id")}))
                     return finish(false);
         }
     }
@@ -1174,8 +1333,10 @@ bool Planner::moveGoal(int id, int before)
             break;
         }
     ordered.insert(position, QVariantMap{{"id", id}});
+    const auto hlc = bumpHlc();
     for (int index = 0; index < ordered.size(); ++index)
-        if (!write("UPDATE goals SET rank=? WHERE id=?", {index + 1, ordered[index].toMap().value("id")}))
+        if (!write("UPDATE goals SET rank=?,updated_at=? WHERE id=?",
+                   {index + 1, hlc, ordered[index].toMap().value("id")}))
             return finish(false);
     return finish(true);
 }
@@ -1187,9 +1348,13 @@ bool Planner::saveGoal(int id, const QString &title, const QString &notes, const
         return fail(tr("Enter a goal name."));
     if (!QColor::isValidColorName(color))
         return fail(tr("Choose a valid goal color."));
-    if (id <= 0)
-        return change("INSERT INTO goals (title,notes,color,icon) VALUES (?,?,?,?)", {title.trimmed(), notes, color, icon});
-    return change("UPDATE goals SET title=?, notes=?, color=?, icon=? WHERE id=?", {title.trimmed(), notes, color, icon, id});
+    if (id <= 0) {
+        const int newId = allocateId("goals");
+        return change("INSERT INTO goals (id,title,notes,color,icon,updated_at) VALUES (?,?,?,?,?,?)",
+                      {newId, title.trimmed(), notes, color, icon, bumpHlc()});
+    }
+    return change("UPDATE goals SET title=?, notes=?, color=?, icon=?, updated_at=? WHERE id=?",
+                  {title.trimmed(), notes, color, icon, bumpHlc(), id});
 }
 
 QVariantMap Planner::colorTags() const
@@ -1206,8 +1371,13 @@ bool Planner::setColorTag(const QString &color, const QString &name)
     const QString clean = name.trimmed();
     if (!QColor::isValidColorName(key))
         return fail(tr("Choose a valid goal color."));
-    if (clean.isEmpty())
+    if (clean.isEmpty()) {
+        // Hard delete of a synchronised row — record "deleted at HLC x" first (issue #34).
+        const auto hlc = bumpHlc();
+        if (!tombstone("color_tags", key, hlc))
+            return false;
         return change("DELETE FROM color_tags WHERE color=?", {key});
+    }
     if (clean.size() > 40 || clean.contains('\n'))
         return fail(tr("Use a name with 1–40 characters and no line breaks."));
     return change("INSERT INTO color_tags (color,name) VALUES (?,?) ON CONFLICT(color) DO UPDATE SET name=excluded.name", {key, clean});
@@ -1215,11 +1385,11 @@ bool Planner::setColorTag(const QString &color, const QString &name)
 
 bool Planner::archiveGoal(int id, bool archived)
 {
-    if (!change("UPDATE goals SET archived=? WHERE id=?", {archived, id}))
+    if (!change("UPDATE goals SET archived=?,updated_at=? WHERE id=?", {archived, bumpHlc(), id}))
         return false;
     if (archived)
         pushUndo(tr("Goal completed"), [this, id] {
-            return change("UPDATE goals SET archived=0 WHERE id=?", {id});
+            return change("UPDATE goals SET archived=0,updated_at=? WHERE id=?", {bumpHlc(), id});
         });
     return true;
 }
@@ -1235,10 +1405,13 @@ bool Planner::removeGoal(int id, int destination, bool updatePastWeeks)
     const auto weekStartDay = currentDay.addDays(1 - currentDay.dayOfWeek());
     const auto weekStartSecs = weekStartDay.startOfDay(displayZone).toSecsSinceEpoch();
     const QVariant target = destination > 0 ? QVariant(destination) : QVariant();
-    return finish(write("UPDATE tasks SET goal=? WHERE goal=?", {target, id}) &&
-                  write("UPDATE sessions SET goal=? WHERE goal=? AND (? OR started >= ?)",
-                        {target, id, updatePastWeeks, weekStartSecs}) &&
-                  write("UPDATE sessions SET goal=NULL WHERE goal=?", {id}) &&
+    const auto hlc = bumpHlc();
+    // The goal row itself goes away — leave a tombstone behind (issue #34).
+    return finish(write("UPDATE tasks SET goal=?,updated_at=? WHERE goal=?", {target, hlc, id}) &&
+                  write("UPDATE sessions SET goal=?,updated_at=? WHERE goal=? AND (? OR started >= ?)",
+                        {target, hlc, id, updatePastWeeks, weekStartSecs}) &&
+                  write("UPDATE sessions SET goal=NULL,updated_at=? WHERE goal=?", {hlc, id}) &&
+                  tombstone("goals", id, hlc) &&
                   write("DELETE FROM goals WHERE id=?", {id}));
 }
 
@@ -1347,8 +1520,8 @@ void Planner::toggleCheck(QObject *document, int position)
 
 bool Planner::closeFocus()
 {
-    return write("UPDATE sessions SET ended=MAX(started,?) WHERE ended IS NULL",
-                 {QDateTime::currentSecsSinceEpoch()});
+    return write("UPDATE sessions SET ended=MAX(started,?),updated_at=? WHERE ended IS NULL",
+                 {QDateTime::currentSecsSinceEpoch(), bumpHlc()});
 }
 
 bool Planner::startFocus(int id)
@@ -1360,11 +1533,13 @@ bool Planner::startFocus(int id)
     const auto current = active();
     if (current.value("task").toInt() == id)
         return finish(true);
+    const auto hlc = bumpHlc();
+    const int sessionId = allocateId("sessions");
     return finish(closeFocus() &&
-                  write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END "
-                        "WHERE id=?", {today(), today(), id}) &&
-                  write("INSERT INTO sessions (task,goal,started) SELECT id,goal,? FROM tasks WHERE id=?",
-                        {QDateTime::currentSecsSinceEpoch(), id}) &&
+                  write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END,updated_at=? "
+                        "WHERE id=?", {today(), today(), hlc, id}) &&
+                  write("INSERT INTO sessions (id,task,goal,started,updated_at) SELECT ?,id,goal,?,? FROM tasks WHERE id=?",
+                        {sessionId, QDateTime::currentSecsSinceEpoch(), hlc, id}) &&
                   write("INSERT INTO focus_state VALUES (1,?) "
                         "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}));
 }
@@ -1412,10 +1587,12 @@ bool Planner::saveTime(int id, int taskId, const QString &newTitle, const QStrin
     if ((id > 0 || preserveTime) && previous.isEmpty())
         return finish(fail(tr("This time entry is unavailable.")));
     if (taskId <= 0) {
-        if (!write("INSERT INTO tasks(title,notes,day,goal,estimate,priority,repeat,done) "
-                   "VALUES (?,'',?,?,0,0,0,1)", {newTitle.trimmed(), day, goal > 0 ? QVariant(goal) : QVariant()}))
+        const int newTaskId = allocateId("tasks");
+        if (!write("INSERT INTO tasks(id,title,notes,day,goal,estimate,priority,repeat,done,updated_at) "
+                   "VALUES (?,?,'',?,?,0,0,0,1,?)",
+                   {newTaskId, newTitle.trimmed(), day, goal > 0 ? QVariant(goal) : QVariant(), bumpHlc()}))
             return finish(false);
-        taskId = rows("SELECT last_insert_rowid() AS id").value(0).toMap().value("id").toInt();
+        taskId = newTaskId;
     }
     const auto task = rows("SELECT goal, deleted FROM tasks WHERE id=?", {taskId}).value(0).toMap();
     const bool sameTask = !previous.isEmpty() && taskId == previous.value("task").toInt();
@@ -1436,22 +1613,25 @@ bool Planner::saveTime(int id, int taskId, const QString &newTitle, const QStrin
         if (!writeTaskDetails(targets, {{"goal", goal}}))
             return finish(false);
     }
+    const auto hlc = bumpHlc();
     if (id > 0)
-        return finish(write("UPDATE sessions SET task=?,goal=?,started=?,ended=? WHERE id=?",
-                            {taskId, assignedGoal, from, ended, id}));
-    return finish(write("INSERT INTO sessions(task,goal,started,ended) VALUES(?,?,?,?)",
-                         {taskId, assignedGoal, from, ended}));
+        return finish(write("UPDATE sessions SET task=?,goal=?,started=?,ended=?,updated_at=? WHERE id=?",
+                            {taskId, assignedGoal, from, ended, hlc, id}));
+    const int sessionId = allocateId("sessions");
+    return finish(write("INSERT INTO sessions(id,task,goal,started,ended,updated_at) VALUES(?,?,?,?,?,?)",
+                        {sessionId, taskId, assignedGoal, from, ended, hlc}));
 }
 
 bool Planner::removeTime(int id)
 {
     if (!write("BEGIN IMMEDIATE"))
         return false;
-    const auto entry = rows("SELECT task,goal,started,ended FROM sessions WHERE id=? "
+    const auto entry = rows("SELECT id,task,goal,started,ended FROM sessions WHERE id=? "
                             "AND ended IS NOT NULL", {id}).value(0).toMap();
     if (entry.isEmpty())
         return finish(fail(tr("This time entry is unavailable.")));
-    if (!finish(write("DELETE FROM sessions WHERE id=?", {id})))
+    // Hard delete of a synchronised row — leave a tombstone behind (issue #34).
+    if (!finish(tombstone("sessions", id, bumpHlc()) && write("DELETE FROM sessions WHERE id=?", {id})))
         return false;
     if (deletedLogs.size() >= 20)
         deletedLogs.removeFirst();
@@ -1487,10 +1667,16 @@ bool Planner::undoLogDeletion()
     if (deletedLogs.isEmpty())
         return false;
     const auto entry = deletedLogs.last();
-    if (!change("INSERT INTO sessions(task,goal,started,ended) "
-                "VALUES (?,(SELECT id FROM goals WHERE id=?),?,?)",
-                {entry.value("task"), entry.value("goal"), entry.value("started"), entry.value("ended")}))
+    // The row comes back under its original id and the tombstone goes away, so a
+    // future sync sees the delete-and-restore pair as the no-op it is (issue #34).
+    if (!write("INSERT INTO sessions(id,task,goal,started,ended,updated_at) "
+               "VALUES (?,?,(SELECT id FROM goals WHERE id=?),?,?,?)",
+               {entry.value("id"), entry.value("task"), entry.value("goal"), entry.value("started"),
+                entry.value("ended"), bumpHlc()}) ||
+        !write("DELETE FROM tombstones WHERE tbl='sessions' AND id=?", {entry.value("id").toString()}))
         return false;
+    clearError();
+    emit changed();
     deletedLogs.removeLast();
     emit undoLogChanged();
     return true;

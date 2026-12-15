@@ -15,7 +15,9 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QSqlQuery>
+#include <QSqlRecord>
 #include <QTemporaryDir>
+#include <QUuid>
 #include <QtTest>
 #include <algorithm>
 #include <functional>
@@ -42,6 +44,102 @@ bool execute(const QString &path, const QString &statement)
     }
     QSqlDatabase::removeDatabase(name);
     return success;
+}
+
+// Reads raw rows through a separate short-lived connection while the planner
+// sits idle between transactions — needed to look at columns the C++ API does
+// not expose (updated_at, sort_key, sync_meta, tombstones).
+QVariantList rawRows(const QString &path, const QString &sql)
+{
+    const auto name = QUuid::createUuid().toString();
+    QVariantList items;
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", name);
+        db.setDatabaseName(path);
+        if (db.open()) {
+            QSqlQuery result(db);
+            if (result.exec(sql)) {
+                const auto record = result.record();
+                while (result.next()) {
+                    QVariantMap row;
+                    for (int i = 0; i < record.count(); ++i)
+                        row.insert(record.fieldName(i), result.value(i));
+                    items.append(row);
+                }
+            }
+        }
+    }
+    QSqlDatabase::removeDatabase(name);
+    return items;
+}
+
+qint64 rawScalar(const QString &path, const QString &sql, const QString &column)
+{
+    const auto row = rawRows(path, sql).value(0).toMap();
+    return row.value(column).toLongLong();
+}
+
+QStringList tableColumns(const QString &path, const QString &table)
+{
+    QStringList names;
+    for (const auto &entry : rawRows(path, "PRAGMA table_info(" + table + ")"))
+        names.append(entry.toMap().value("name").toString());
+    return names;
+}
+
+// Builds a schema-v5 or v6 database exactly like the shipped migration ladder
+// leaves it, plus a small fixed dataset, so an upgrade to v7 can be verified.
+bool createLegacySchema(const QString &path, int version)
+{
+    const QStringList statements = {
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '', "
+        "archived INTEGER NOT NULL DEFAULT 0, color TEXT NOT NULL DEFAULT '#80aaff', icon TEXT NOT NULL DEFAULT '', "
+        "rank INTEGER NOT NULL DEFAULT 0)",
+        "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, notes TEXT NOT NULL, "
+        "goal INTEGER REFERENCES goals(id), day TEXT, clock TEXT, estimate INTEGER NOT NULL, "
+        "priority INTEGER NOT NULL, repeat INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0, "
+        "deleted INTEGER NOT NULL DEFAULT 0, previous INTEGER UNIQUE REFERENCES tasks(id), "
+        "rank INTEGER NOT NULL DEFAULT 0, repeat_unit TEXT NOT NULL DEFAULT 'day', repeat_until TEXT, "
+        "repeat_limit INTEGER NOT NULL DEFAULT 0, repeat_index INTEGER NOT NULL DEFAULT 1, "
+        "repeat_anchor TEXT, repeat_pin INTEGER NOT NULL DEFAULT 0, completed_at INTEGER)",
+        "CREATE TABLE sessions (id INTEGER PRIMARY KEY, task INTEGER NOT NULL REFERENCES tasks(id), "
+        "goal INTEGER REFERENCES goals(id), started INTEGER NOT NULL, ended INTEGER, "
+        "CHECK(ended IS NULL OR ended >= started))",
+        "CREATE TABLE focus_state (singleton INTEGER PRIMARY KEY CHECK(singleton=1), task INTEGER REFERENCES tasks(id))",
+        "CREATE TABLE color_tags (color TEXT PRIMARY KEY, name TEXT NOT NULL)",
+        "CREATE UNIQUE INDEX one_focus ON sessions ((1)) WHERE ended IS NULL",
+    };
+    QStringList inserts = {
+        "INSERT INTO goals (id,title,color,rank) VALUES (7,'Ship legacy','#809950',1)",
+        "INSERT INTO tasks (id,title,notes,goal,day,clock,estimate,priority,repeat,done,deleted,rank,completed_at) "
+        "VALUES (10,'Open task','',7,'2026-01-05',NULL,30,0,0,0,0,0,NULL)",
+        "INSERT INTO tasks (id,title,notes,goal,day,clock,estimate,priority,repeat,done,deleted,rank,completed_at) "
+        "VALUES (11,'Finished task','',7,'2026-01-05',NULL,30,0,0,1,0,1,1767600000)",
+        "INSERT INTO tasks (id,title,notes,day,estimate,priority,repeat,deleted,rank) "
+        "VALUES (12,'Gone task','',0,0,0,0,1,2)",
+        "INSERT INTO sessions (id,task,goal,started,ended) VALUES (20,11,7,1767596400,1767600000)",
+        "INSERT INTO color_tags (color,name) VALUES ('#ff0000','Legacy red')",
+    };
+    if (version >= 6)
+        inserts.prepend("ALTER TABLE tasks ADD COLUMN repeat_schedule TEXT NOT NULL DEFAULT ''");
+    inserts << QStringLiteral("PRAGMA user_version=%1").arg(version);
+    bool ok = true;
+    for (const auto &statement : statements)
+        ok = ok && execute(path, statement);
+    for (const auto &statement : inserts)
+        ok = ok && execute(path, statement);
+    return ok;
+}
+
+// The schema version a brand-new database is created at — the head of the ladder.
+int headSchemaVersion()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    if (!planner.ready())
+        return -1;
+    return static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version"));
 }
 
 QQuickItem *visibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &matches)
@@ -132,6 +230,14 @@ private slots:
     void scheduledBookingMoveToPastUndoes();
     void scheduledBookingUndoRemovesOccurrence();
     void scheduledBlocksRender();
+    void syncMigrationFromFiveAndSix();
+    void explicitIdsAvoidForeignCollision();
+    void hlcBumpedOnEveryWritePath();
+    void hlcSurvivesReopenAndFutureClock();
+    void tombstonesRecordHardDeletes();
+    void taskWithSessionsNeverHardDeleted();
+    void sortKeyOrderStableAfterMove();
+    void planListOrderInUi();
 };
 
 void Regressions::signedReleaseAssets()
@@ -460,7 +566,13 @@ void Regressions::recurringTiming()
         QVERIFY(legacy.saveTask(0, {{"title", "Meeting"}, {"day", sunday}}));
         meeting = legacy.tasks().first().toMap();
     }
+    // Simulate a schema-5 file: drop every column that arrived after v5, so the
+    // upgrade ladder from version 5 runs its full ALTER path (issue #34 added two).
     QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN repeat_schedule"));
+    QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN sort_key"));
+    QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN updated_at"));
+    QVERIFY(execute(path, "ALTER TABLE goals DROP COLUMN updated_at"));
+    QVERIFY(execute(path, "ALTER TABLE sessions DROP COLUMN updated_at"));
     QVERIFY(execute(path, "PRAGMA user_version=5"));
     Planner planner(path);
     QVERIFY(planner.ready());
@@ -2494,6 +2606,390 @@ void Regressions::scheduledBlocksRender()
     }
     QVERIFY(expectedOpen >= 2);  // today plus at least one materialised series day
     QCOMPARE(counted("scheduledBlock"), expectedOpen);
+}
+
+// --- issue #34: sync foundation (HLC stamps, explicit ids, tombstones, sort key) -----
+
+void Regressions::syncMigrationFromFiveAndSix()
+{
+    const int head = headSchemaVersion();
+    QVERIFY2(head >= 7, "the schema head must be v7 or later for this test to prove anything");
+    for (const int from : {5, 6}) {
+        QTemporaryDir directory;
+        const auto path = directory.filePath("planner.sqlite3");
+        QVERIFY2(createLegacySchema(path, from), qPrintable(QStringLiteral("fixture v%1").arg(from)));
+        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), from);
+
+        Planner planner(path);
+        QVERIFY2(planner.ready(), qPrintable(planner.error()));
+        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), head);
+
+        // Every row survived with its original id — a future sync must not renumber data.
+        QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM tasks", "n"), 3LL);
+        QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM sessions", "n"), 1LL);
+        QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM goals", "n"), 1LL);
+        QCOMPARE(findRow(planner.tasks(), "id", 10).value("title").toString(), QString("Open task"));
+        QCOMPARE(findRow(planner.goals(), "id", 7).value("title").toString(), QString("Ship legacy"));
+        QCOMPARE(rawScalar(path, "SELECT id AS v FROM sessions LIMIT 1", "v"), 20LL);
+
+        // The new columns exist on every synchronised table …
+        const auto taskCols = tableColumns(path, "tasks");
+        QVERIFY2(taskCols.contains("updated_at") && taskCols.contains("sort_key"),
+                 qPrintable(QStringLiteral("v%1 tasks: %2").arg(from).arg(taskCols.join(','))));
+        for (const QString &table : {QStringLiteral("goals"), QStringLiteral("sessions")})
+            QVERIFY2(tableColumns(path, table).contains("updated_at"),
+                     qPrintable(table + " lacks updated_at"));
+        QVERIFY(tableColumns(path, "tombstones").contains("deleted_hlc"));
+
+        // … and were backfilled with the migration instant (epoch milliseconds).
+        const qint64 migrated = rawScalar(path, "SELECT updated_at AS v FROM tasks WHERE id=10", "v");
+        QVERIFY2(migrated > 1'000'000'000'000LL, "backfill must be epoch milliseconds");
+        QCOMPARE(rawScalar(path, "SELECT updated_at AS v FROM goals WHERE id=7", "v"), migrated);
+        QCOMPARE(rawScalar(path, "SELECT updated_at AS v FROM sessions WHERE id=20", "v"), migrated);
+
+        // sort_key was seeded from the old rank, so the visible order is unchanged:
+        // open before done, then by rank.
+        QCOMPARE(rawScalar(path, "SELECT sort_key AS v FROM tasks WHERE id=10", "v"), 0LL);
+        QCOMPARE(rawScalar(path, "SELECT sort_key AS v FROM tasks WHERE id=11", "v"), 1LL);
+        QStringList order;
+        for (const auto &entry : planner.tasks())
+            order << QString::number(entry.toMap().value("id").toInt());
+        QCOMPARE(order, QStringList({"10", "11"}));
+
+        // The per-table id counters and the HLC seed are in place.
+        for (const QString &key : {QStringLiteral("next_id:tasks"), QStringLiteral("next_id:goals"),
+                                   QStringLiteral("next_id:sessions"), QStringLiteral("hlc")})
+            QVERIFY2(!rawRows(path, "SELECT value AS v FROM sync_meta WHERE key='" + key + "'").isEmpty(),
+                     qPrintable(key + " missing from sync_meta"));
+
+        // And the upgraded database keeps working normally.
+        QVERIFY(planner.saveTask(0, {{"title", "Added after upgrade"}, {"day", planner.today()}}));
+        QVERIFY(findRow(planner.tasks(), "title", "Added after upgrade").value("id").toInt() > 0);
+    }
+}
+
+void Regressions::explicitIdsAvoidForeignCollision()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+
+    QVERIFY(planner.saveTask(0, {{"title", "First"}}));
+    QVERIFY(planner.saveGoal(0, "North", "", "#809950", ""));
+    const auto first = findRow(planner.tasks(), "title", "First");
+    QVERIFY2(first.value("id").toInt() > 0, "ids must stay in the positive rowid range (0 means 'new')");
+
+    // The new id comes from the per-table counter — not from SQLite's rowid.
+    const qint64 nextTask = rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='next_id:tasks'", "v");
+    QVERIFY2(nextTask > 0, "a per-table id counter must exist");
+    QVERIFY(planner.saveTask(0, {{"title", "Counter child"}}));
+    const int counterChild = findRow(planner.tasks(), "title", "Counter child").value("id").toInt();
+    QCOMPARE(counterChild, static_cast<int>(nextTask));
+    QCOMPARE(rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='next_id:tasks'", "v"), nextTask + 1);
+
+    // A row from a foreign device's id range sits in every table. The next local
+    // INSERT must not land on it — max(rowid)+1 would.
+    const int foreign = 900000001;
+    QVERIFY(execute(path, QStringLiteral("INSERT INTO tasks (id,title,notes,estimate,priority,repeat) "
+                                         "VALUES (%1,'Foreign task','',0,0,0)").arg(foreign)));
+    QVERIFY(execute(path, QStringLiteral("INSERT INTO goals (id,title) VALUES (%1,'Foreign goal')").arg(foreign)));
+    QVERIFY(execute(path, QStringLiteral("INSERT INTO sessions (id,task,started,ended) VALUES (%1,%2,1767596400,1767600000)")
+                             .arg(foreign).arg(first.value("id").toInt())));
+
+    QVERIFY(planner.saveTask(0, {{"title", "Local after foreign"}}));
+    const auto local = findRow(planner.tasks(), "title", "Local after foreign");
+    QVERIFY2(local.value("id").toInt() != foreign, "the task counter must skip the foreign id");
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT COUNT(*) AS n FROM tasks WHERE id=%1")
+                           .arg(local.value("id").toInt()), "n"), 1LL);
+
+    QVERIFY(planner.saveGoal(0, "Local goal", "", "#809950", ""));
+    const auto localGoal = findRow(planner.goals(), "title", "Local goal");
+    QVERIFY2(localGoal.value("id").toInt() != foreign, "the goal counter must skip the foreign id");
+
+    // A session started on the new task also avoids the foreign id.
+    QVERIFY(planner.startFocus(local.value("id").toInt()));
+    const int sessionId = planner.active().value("sessionId").toInt();
+    QVERIFY2(sessionId > 0 && sessionId != foreign, "the session counter must skip the foreign id");
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT COUNT(*) AS n FROM sessions WHERE id=%1")
+                           .arg(sessionId), "n"), 1LL);
+    QVERIFY(planner.stopFocus());
+
+    // No table holds duplicate ids.
+    for (const char *table : {"tasks", "goals", "sessions"})
+        QCOMPARE(rawScalar(path, QStringLiteral("SELECT COUNT(*) - COUNT(DISTINCT id) AS n FROM %1").arg(table), "n"), 0LL);
+}
+
+void Regressions::hlcBumpedOnEveryWritePath()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto taskStamp = [&](int id) {
+        return rawScalar(path, QStringLiteral("SELECT updated_at AS v FROM tasks WHERE id=%1").arg(id), "v");
+    };
+
+    QVERIFY(planner.saveTask(0, {{"title", "Edit me"}, {"day", planner.today()}}));
+    const int editId = findRow(planner.tasks(), "title", "Edit me").value("id").toInt();
+    qint64 seen = taskStamp(editId);
+    QVERIFY2(seen > 1'000'000'000'000LL, "updated_at must be epoch milliseconds");
+
+    // Edit through the full save path.
+    QVERIFY(planner.saveTask(editId, {{"title", "Edited"}, {"day", planner.today()}}));
+    QVERIFY2(taskStamp(editId) > seen, qPrintable(QStringLiteral("saveTask edit kept stamp %1").arg(seen)));
+    seen = taskStamp(editId);
+
+    // Edit through the detail path.
+    QVERIFY(planner.updateTaskDetails(editId, {{"title", "Edited again"}}));
+    QVERIFY2(taskStamp(editId) > seen, "updateTaskDetails must raise updated_at");
+    seen = taskStamp(editId);
+
+    // Move to another day.
+    QVERIFY(planner.moveTask(editId, planner.shiftDay(planner.today(), 1)));
+    QVERIFY2(taskStamp(editId) > seen, "moveTask must raise updated_at");
+    seen = taskStamp(editId);
+
+    // Check-off raises the HLC and stamps completed_at.
+    QVERIFY(planner.setDone(editId, true));
+    QVERIFY2(taskStamp(editId) > seen, "checking off must raise updated_at");
+    QVERIFY(rawScalar(path, QStringLiteral("SELECT completed_at AS v FROM tasks WHERE id=%1").arg(editId), "v") > 0);
+    seen = taskStamp(editId);
+
+    // Un-checking is a write too.
+    QVERIFY(planner.setDone(editId, false));
+    QVERIFY2(taskStamp(editId) > seen, "un-checking must raise updated_at");
+    seen = taskStamp(editId);
+
+    // Soft-delete raises the HLC and keeps the row with deleted=1.
+    QVERIFY(planner.removeTask(editId));
+    QVERIFY2(taskStamp(editId) > seen, "soft-delete must raise updated_at");
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT deleted AS v FROM tasks WHERE id=%1").arg(editId), "v"), 1LL);
+
+    // Starting and ending a session raises the session's HLC.
+    QVERIFY(planner.saveTask(0, {{"title", "Focus me"}, {"day", planner.today()}}));
+    const int focusId = findRow(planner.tasks(), "title", "Focus me").value("id").toInt();
+    QVERIFY(planner.startFocus(focusId));
+    const int sessionId = planner.active().value("sessionId").toInt();
+    QVERIFY(sessionId > 0);
+    const auto sessionStamp = [&]() {
+        return rawScalar(path, QStringLiteral("SELECT updated_at AS v FROM sessions WHERE id=%1").arg(sessionId), "v");
+    };
+    const qint64 startedAt = sessionStamp();
+    QVERIFY2(startedAt > 1'000'000'000'000LL, "sessions need an HLC stamp as well");
+    QTest::qWait(5); // keep the two stamps unambiguously ordered
+    QVERIFY(planner.stopFocus());
+    QVERIFY2(sessionStamp() > startedAt, "ending a session must raise its updated_at");
+
+    // Goal writes raise the goal's HLC.
+    QVERIFY(planner.saveGoal(0, "Track", "", "#809950", ""));
+    const int goalId = findRow(planner.goals(), "title", "Track").value("id").toInt();
+    const auto goalStamp = [&]() {
+        return rawScalar(path, QStringLiteral("SELECT updated_at AS v FROM goals WHERE id=%1").arg(goalId), "v");
+    };
+    qint64 goalSeen = goalStamp();
+    QVERIFY(goalSeen > 1'000'000'000'000LL);
+    QVERIFY(planner.saveGoal(goalId, "Track renamed", "", "#809950", ""));
+    QVERIFY2(goalStamp() > goalSeen, "saveGoal edit must raise updated_at");
+    goalSeen = goalStamp();
+    QVERIFY(planner.archiveGoal(goalId, true));
+    QVERIFY2(goalStamp() > goalSeen, "archiving a goal must raise updated_at");
+}
+
+void Regressions::hlcSurvivesReopenAndFutureClock()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    qint64 lastSeen = 0;
+    {
+        Planner planner(path);
+        QVERIFY(planner.ready());
+        QVERIFY(planner.saveTask(0, {{"title", "Before reopen"}}));
+        lastSeen = rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='hlc'", "v");
+        QVERIFY(lastSeen > 1'000'000'000'000LL);
+    }
+
+    // A clock that ran ahead (the stamp of a future sync peer) must be respected:
+    // hlc = max(wall clock, last seen + 1), never simply the wall clock.
+    const qint64 future = QDateTime::currentMSecsSinceEpoch() + 600'000;
+    QVERIFY(execute(path, "UPDATE sync_meta SET value='" + QString::number(future) + "' WHERE key='hlc'"));
+
+    Planner reopened(path);
+    QVERIFY(reopened.ready());
+    QVERIFY(reopened.saveTask(0, {{"title", "After reopen"}}));
+    const int id = findRow(reopened.tasks(), "title", "After reopen").value("id").toInt();
+    const qint64 stamp = rawScalar(path, QStringLiteral("SELECT updated_at AS v FROM tasks WHERE id=%1").arg(id), "v");
+    QVERIFY2(stamp > future, qPrintable(QStringLiteral("expected a stamp past %1, got %2").arg(future).arg(stamp)));
+    QVERIFY(rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='hlc'", "v") >= stamp);
+}
+
+void Regressions::tombstonesRecordHardDeletes()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto tombstone = [&](const QString &table, const QString &id) {
+        return rawRows(path, QStringLiteral(
+            "SELECT deleted_hlc AS v FROM tombstones WHERE tbl='%1' AND id='%2'").arg(table, id));
+    };
+
+    // Removing a colour tag leaves "deleted at HLC x" behind.
+    QVERIFY(planner.setColorTag("#ff0000", "Coral"));
+    QVERIFY(!planner.colorTags().isEmpty());
+    QVERIFY(planner.setColorTag("#ff0000", ""));
+    const auto tagTomb = tombstone("color_tags", "#ff0000");
+    QVERIFY2(!tagTomb.isEmpty(), "removing a colour tag must leave a tombstone");
+    const qint64 tagHlc = tagTomb.first().toMap().value("v").toLongLong();
+    QVERIFY(tagHlc > 1'000'000'000'000LL);
+    QVERIFY(planner.colorTags().isEmpty());
+
+    // Removing a goal leaves a tombstone; the row is gone from the app.
+    QVERIFY(planner.saveGoal(0, "Retire", "", "#809950", ""));
+    const int goalId = findRow(planner.goals(), "title", "Retire").value("id").toInt();
+    QVERIFY(planner.removeGoal(goalId));
+    const auto goalTomb = tombstone("goals", QString::number(goalId));
+    QVERIFY2(!goalTomb.isEmpty(), "removing a goal must leave a tombstone");
+    const qint64 goalHlc = goalTomb.first().toMap().value("v").toLongLong();
+    QVERIFY(goalHlc > tagHlc); // strictly monotonic across operations
+    QVERIFY(findRow(planner.goals(), "id", goalId).isEmpty());
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT COUNT(*) AS n FROM goals WHERE id=%1").arg(goalId), "n"), 0LL);
+
+    // Removing a time entry (a hard session delete) leaves a tombstone.
+    QVERIFY(planner.saveTask(0, {{"title", "Measured"}, {"day", planner.today()}}));
+    const int taskId = findRow(planner.tasks(), "title", "Measured").value("id").toInt();
+    const auto loggedDay = planner.shiftDay(planner.today(), -1);
+    QVERIFY(planner.saveTime(0, taskId, QString(), loggedDay, "12:00", 30, -1, false, 0));
+    const auto entries = planner.timeEntries(loggedDay);
+    QCOMPARE(entries.size(), 1);
+    const int entryId = entries.first().toMap().value("id").toInt();
+    QVERIFY(planner.removeTime(entryId));
+    const auto sessionTomb = tombstone("sessions", QString::number(entryId));
+    QVERIFY2(!sessionTomb.isEmpty(), "removing a time entry must leave a tombstone");
+    QVERIFY(sessionTomb.first().toMap().value("v").toLongLong() > goalHlc);
+    QVERIFY(planner.timeEntries(loggedDay).isEmpty());
+}
+
+void Regressions::taskWithSessionsNeverHardDeleted()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Has history"}, {"day", planner.today()}}));
+    const int taskId = findRow(planner.tasks(), "title", "Has history").value("id").toInt();
+    QVERIFY(planner.startFocus(taskId));
+    QTest::qWait(5);
+    QVERIFY(planner.stopFocus());
+
+    QVERIFY(planner.removeTask(taskId));
+    // The task survives as a soft delete …
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT deleted AS v FROM tasks WHERE id=%1").arg(taskId), "v"), 1LL);
+    // … its sessions are gone from the live table but visible to a future sync.
+    QCOMPARE(rawScalar(path, QStringLiteral("SELECT COUNT(*) AS n FROM sessions WHERE task=%1").arg(taskId), "n"), 0LL);
+    QVERIFY(!rawRows(path, QStringLiteral("SELECT id AS v FROM tombstones WHERE tbl='sessions'")).isEmpty());
+}
+
+void Regressions::sortKeyOrderStableAfterMove()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    for (const QString &title : {"Alpha", "Bravo", "Charlie", "Delta"})
+        QVERIFY(planner.saveTask(0, {{"title", title}, {"day", planner.today()}}));
+
+    const auto titles = [&]() {
+        QStringList list;
+        for (const auto &entry : planner.tasks()) {
+            const auto task = entry.toMap();
+            if (task.value("day").toString() == planner.today() && !task.value("done").toBool())
+                list << task.value("title").toString();
+        }
+        return list;
+    };
+    const auto keys = [&]() {
+        QVariantMap map;
+        for (const auto &row : rawRows(path, "SELECT id AS i, sort_key AS k FROM tasks WHERE day IS NOT NULL"))
+            map.insert(row.toMap().value("i").toString(), row.toMap().value("k"));
+        return map;
+    };
+    const auto idOf = [&](const QString &title) {
+        return findRow(planner.tasks(), "title", title).value("id").toInt();
+    };
+
+    QCOMPARE(titles(), QStringList({"Alpha", "Bravo", "Charlie", "Delta"}));
+    QVariantMap before = keys();
+    QVERIFY(!before.isEmpty());
+
+    // Reorder Delta between Bravo and Charlie: the visible order follows …
+    QVERIFY(planner.moveTask(idOf("Delta"), planner.today(), idOf("Bravo"), true));
+    QCOMPARE(titles(), QStringList({"Alpha", "Bravo", "Delta", "Charlie"}));
+    QVariantMap after = keys();
+    const double deltaKey = after.value(QString::number(idOf("Delta"))).toDouble();
+    QVERIFY2(deltaKey > before.value(QString::number(idOf("Bravo"))).toDouble()
+                 && deltaKey < before.value(QString::number(idOf("Charlie"))).toDouble(),
+             "the moved task must sit fractionally between its new neighbours");
+    // … and only that one row was written — siblings keep their keys (no renumbering).
+    for (const QString &title : {"Alpha", "Bravo", "Charlie"})
+        QCOMPARE(after.value(QString::number(idOf(title))), before.value(QString::number(idOf(title))));
+
+    // Move Alpha behind Charlie, then Bravo to the end of the day.
+    before = after; // keys may have shifted for Delta in the first move — compare per step
+    QVERIFY(planner.moveTask(idOf("Alpha"), planner.today(), idOf("Charlie"), true));
+    QCOMPARE(titles(), QStringList({"Bravo", "Delta", "Charlie", "Alpha"}));
+    after = keys();
+    for (const QString &title : {"Bravo", "Delta", "Charlie"})
+        QCOMPARE(after.value(QString::number(idOf(title))), before.value(QString::number(idOf(title))));
+    QVERIFY(planner.moveTask(idOf("Bravo"), planner.today()));
+    QCOMPARE(titles(), QStringList({"Delta", "Charlie", "Alpha", "Bravo"}));
+}
+
+void Regressions::planListOrderInUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    for (const QString &title : {"One", "Two", "Three"})
+        QVERIFY(planner.saveTask(0, {{"title", title}, {"day", planner.today()}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // The rendered card order on the plan page is the model's order — that is what
+    // criterion 5 promises the user after the switch to the sort key.
+    const auto renderedOrder = [&]() {
+        QList<QPair<qreal, QString>> cards;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            const QVariant task = item->property("task");
+            if (item->isVisible() && task.canConvert<QVariantMap>() && !task.toMap().isEmpty()
+                && task.toMap().contains(QStringLiteral("title")))
+                cards.append({item->mapToScene(QPointF(0, 0)).y(), task.toMap().value("title").toString()});
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(window->contentItem());
+        std::sort(cards.begin(), cards.end(), [](const auto &left, const auto &right) { return left.first < right.first; });
+        QStringList titles;
+        for (const auto &card : cards)
+            if (QStringList({"One", "Two", "Three"}).contains(card.second))
+                titles << card.second;
+        return titles;
+    };
+    QTRY_COMPARE(renderedOrder(), QStringList({"One", "Two", "Three"}));
+
+    // Drag-equivalent reorder (the same moveTask the drop handler calls) reorders the UI.
+    const int one = findRow(planner.tasks(), "title", "One").value("id").toInt();
+    const int three = findRow(planner.tasks(), "title", "Three").value("id").toInt();
+    QVERIFY(planner.moveTask(one, planner.today(), three, true));
+    QTRY_COMPARE(renderedOrder(), QStringList({"Two", "Three", "One"}));
 }
 
 QTEST_MAIN(Regressions)
