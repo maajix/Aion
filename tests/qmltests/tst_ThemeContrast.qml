@@ -67,10 +67,21 @@ TestCase {
                + field.placeholderTextColor.toString())
     }
 
-    // The repair is light-side only; the dark theme's tokens stay exactly as shipped.
-    function test_dark_tokens_unchanged() {
+    // The dark theme ships quieter input tokens than light on purpose; the placeholder
+    // still has a floor so a token retune cannot drop it below what GoalField rendered
+    // before issue #37 (alpha derivation, ~2.74:1). Floor 2.8 leaves deliberate buffer.
+    function test_dark_placeholder_floor() {
+        Theme.appearance = 0
+        var r = contrast(Theme.placeholderText, Theme.surface)
+        verify(r >= 2.8, "dark placeholderText on surface is " + r.toFixed(2) + ":1, needs ≥ 2.8:1")
+    }
+
+    // The repair is light-side; the dark theme's tokens are pinned to their decided
+    // values (placeholderText lifted from #535359/2.39:1 by the PR #53 review note so
+    // the GoalField default stays at least as readable as its old alpha derivation).
+    function test_dark_tokens_pinned() {
         Theme.appearance = 0
         verify(Qt.colorEqual(Theme.borderInput, "#2c2c30"), "dark borderInput must keep its value")
-        verify(Qt.colorEqual(Theme.placeholderText, "#535359"), "dark placeholderText must keep its value")
+        verify(Qt.colorEqual(Theme.placeholderText, "#5e5e65"), "dark placeholderText must keep its decided value")
     }
 }

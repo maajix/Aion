@@ -80,9 +80,11 @@ QtObject {
     // Idle glyphs: dots, chevrons, secondary icons.
     readonly property color glyphIdle: dark ? "#45454b" : "#948f8a"
     readonly property color iconDefault: "#73737a"
-    // Placeholder ink at body size must reach 4.5:1 against the field fill (`surface`);
-    // light sits on textTertiary (was #8d877f at 3.56:1, issue #37). Dark stays as shipped.
-    readonly property color placeholderText: dark ? "#535359" : "#716c68"
+    // Placeholder ink at body size must reach 4.5:1 against the field fill (`surface`) in
+    // light and stays a floor of 2.8:1 there in dark (PR #53 review: the GoalField default's
+    // old alpha derivation rendered ~2.74:1, so #535359 at 2.39:1 was a regression). Light
+    // sits on textTertiary (was #8d877f at 3.56:1, issue #37); dark keeps the tint family.
+    readonly property color placeholderText: dark ? "#5e5e65" : "#716c68"
 
     // Task checkbox and its hover.
     readonly property color checkIdle: dark ? "#3e3e44" : "#b8b2aa"

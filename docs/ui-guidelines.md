@@ -35,8 +35,10 @@ it is a list of the ways this interface specifically fails.
   placeholder/hint text ≥ 4.5:1 against the field fill; express both through a `Theme` role, never as
   a per-widget alpha derivation of the text ink — such derivations land under the floors on light
   backgrounds unnoticed. `tests/qmltests/tst_ThemeContrast.qml` computes WCAG ratios from the roles
-  and guards the light floors; it pins the dark input tokens to their shipped values so those stay a
-  deliberate decision, not drift.
+  and guards the light floors; it pins the dark input tokens too — `borderInput` as shipped,
+  `placeholderText` at its decided floor (the PR #53 review lifted it above the ~2.74:1 the old
+  alpha derivation rendered, so unifying on the role could not quietly regress dark) — which keeps
+  those values a deliberate decision, not drift.
 - **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
   `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
   hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
