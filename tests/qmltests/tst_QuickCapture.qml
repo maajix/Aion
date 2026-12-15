@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtTest
 import "../../src"
+import aion
 
 // Component-level tests for the quick-capture field behind the Inbox feature (issue #21):
 // whitespace-only Enter is discarded, Enter creates a title-only task (no day, no goal),
@@ -318,5 +319,79 @@ TestCase {
         pressEnter(dated)
         compare(stub.saved.length, 0)
         compare(dated.field.text, "übermorgen")
+    }
+
+    // --- Visible focus state (issue #36) -------------------------------------------
+    // The capture box's only border is its dashed outline, and that outline never
+    // changed with focus: focused vs unfocused differed by the caret alone. It now
+    // speaks the same language as every other input in Home/Plan — GoalField, DateField
+    // and GoalSelect all switch their 1px border to the focus colour while focused and
+    // back to the idle hairline when not. Colours are Theme roles; the change animates
+    // over Motion.fast, so reads wait for the animation to settle.
+
+    // The outline is a ShapePath inside a Shape; `Shape.paths` does not resolve from QML
+    // JS on Qt 6.8, so the path itself carries the objectName and is the assert target.
+    function captureBorder(capture) {
+        const path = findChild(capture, "captureBorder")
+        verify(!!path, "the capture box exposes its outline as captureBorder")
+        return path
+    }
+
+    // Offscreen windows report `active` before the window system has handed them focus,
+    // and until that hand-off no item in them can hold activeFocus — requestActivate()
+    // first, then focus is ordinary.
+    function focusField(capture) {
+        host.requestActivate()
+        capture.field.forceActiveFocus()
+        tryCompare(capture.field, "activeFocus", true)
+    }
+
+    // Focus is a per-window resource and all three captures share this window, so each
+    // test starts from a known unfocused state — settled, so the outline reads idle.
+    function blurAll() {
+        plain.field.focus = false
+        inbox.field.focus = false
+        dated.field.focus = false
+        wait(Motion.fast + 120)
+    }
+
+    // A focused capture paints the focus role on its outline; idle keeps the hairline.
+    function test_focus_marks_the_capture_border() {
+        blurAll()
+        const border = captureBorder(plain)
+        compare(border.strokeColor.toString(), Theme.borderInput.toString(), "unfocused starts idle")
+        focusField(plain)
+        wait(Motion.fast + 120)
+        compare(border.strokeColor.toString(), Theme.accent.toString(), "focused paints the focus role")
+        plain.field.focus = false
+        tryCompare(plain.field, "activeFocus", false)
+        wait(Motion.fast + 120)
+        compare(border.strokeColor.toString(), Theme.borderInput.toString(), "blur returns the hairline")
+    }
+
+    // Exactly the focused capture lights up; a sibling in the same window stays idle.
+    function test_only_the_focused_capture_shows_focus() {
+        blurAll()
+        focusField(plain)
+        wait(Motion.fast + 120)
+        compare(captureBorder(inbox).strokeColor.toString(), Theme.borderInput.toString(),
+                "an unfocused sibling keeps its idle outline")
+        focusField(inbox)
+        wait(Motion.fast + 120)
+        compare(captureBorder(plain).strokeColor.toString(), Theme.borderInput.toString(),
+                "the previous field falls back to idle")
+        compare(captureBorder(inbox).strokeColor.toString(), Theme.accent.toString())
+    }
+
+    // The focus marking is one channel, not a pile: the outline stays one pixel wide in
+    // both states, so focus cannot read as a heavier box (and hover must never add a
+    // second paint source — see the double-highlight rule in docs/ui-guidelines.md).
+    function test_focus_marking_does_not_thicken_the_box() {
+        blurAll()
+        const border = captureBorder(plain)
+        compare(border.strokeWidth, 1)
+        focusField(plain)
+        wait(Motion.fast + 120)
+        compare(border.strokeWidth, 1)
     }
 }
