@@ -1833,6 +1833,7 @@ ApplicationWindow {
 
     PlannerDialog {
         id: commands
+        objectName: "commandPalette"
         parent: Overlay.overlay
         x: (parent.width - width) / 2
         y: Math.max(12, Math.min(92, parent.height - height - 12))
@@ -1841,6 +1842,22 @@ ApplicationWindow {
         width: Math.min(600, parent.width - 28)
         header: null
         property bool planLayoutMode: false
+        // Where the pointer last really moved, in scene coordinates. Hover signals alone are no
+        // evidence of motion — scrolling fires entered/positionChanged on rows sliding under a
+        // resting cursor too — so only a changed scene position counts (see QuickCapture.qml's
+        // resumePointerControl; measured jitter ~0.1px per event through fractional contentY).
+        property real pointerSceneX: -1
+        property real pointerSceneY: -1
+        // Real pointer motion moves the selection itself, Spotlight-style, so exactly one row —
+        // `commandList.currentIndex` — can ever paint a fill (issue #55).
+        function trackPointer(scenePos, row) {
+            if (Math.abs(scenePos.x - commands.pointerSceneX) < 0.5 &&
+                Math.abs(scenePos.y - commands.pointerSceneY) < 0.5)
+                return
+            commands.pointerSceneX = scenePos.x
+            commands.pointerSceneY = scenePos.y
+            commandList.currentIndex = row
+        }
         readonly property var actions: [
             {group: qsTr("ACTIONS"), label: qsTr("New task"), icon: "plus", key: "N", run: () => {
                 window.navigate("home")
@@ -1946,6 +1963,7 @@ ApplicationWindow {
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.menuDivider }
             ListView {
                 id: commandList
+                objectName: "commandList"
                 Label {
                     anchors.centerIn: parent
                     visible: commands.results.length === 0
@@ -1975,6 +1993,7 @@ ApplicationWindow {
                 }
                 delegate: ItemDelegate {
                     id: command
+                    objectName: "commandRow"
                     required property var modelData
                     required property int index
                     width: ListView.view.width
@@ -1982,7 +2001,10 @@ ApplicationWindow {
                     horizontalPadding: 12
                     verticalPadding: 0
                     text: modelData.label
-                    readonly property bool current: command.hovered || commandList.currentIndex === command.index
+                    // One paint source: the fill follows the shared selection only; hovering a
+                    // row *moves* that selection (commands.trackPointer) instead of painting a
+                    // second highlight next to the keyboard cursor (issue #55).
+                    readonly property bool current: commandList.currentIndex === command.index
                     background: Rectangle {
                         radius: 6
                         color: command.current ? (Theme.fillSelected) : "transparent"
@@ -2002,6 +2024,13 @@ ApplicationWindow {
                             border.color: window.edge
                             Label { id: chipText; anchors.centerIn: parent; text: command.modelData.key || ""; color: window.muted; font.pixelSize: 10; font.family: "monospace" }
                         }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.NoButton
+                        hoverEnabled: true
+                        onEntered: commands.trackPointer(mapToItem(null, mouseX, mouseY), index)
+                        onPositionChanged: commands.trackPointer(mapToItem(null, mouseX, mouseY), index)
                     }
                     onClicked: commands.run(index)
                 }

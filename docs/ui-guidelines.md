@@ -277,6 +277,19 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   spacing, so it holds when the label elides). The popup is then wide enough for its longest row —
   icon + longest label + gap + longest shortcut — measured with hidden `Text` elements whose
   `implicitWidth` is the widest joined line; never narrower than that.
+- **A selection must have exactly one paint source.** `background: parent.hovered || view.currentIndex === index`
+  lights two rows the moment hover and keyboard disagree — issue #55, found twice: quick capture (fixed by #30),
+  then still live in the task editor's goal rows and the command palette. Pick one of two shapes: let real pointer
+  motion *move* the shared state (command palette's `commands.trackPointer`, gated on the scene position actually
+  changing so a scroll under a resting cursor steals nothing), or suppress the selection fill while any row is
+  hovered (`hoverCount` per Repeater in `TaskEditor.qml`). A row's own hover never paints next to the current index.
+- **Hover-dependent acceptance needs hover switched on in the test.** Offscreen harnesses start without
+  `QT_QUICK_CONTROLS_HOVER_ENABLED`, so a delegate that only lights on hover never lights — #30's first repair was
+  reviewed against exactly this blind spot. Tests for selection rows set `hoverEnabled` on every delegate themselves
+  (`row->setProperty("hoverEnabled", true)`) and count painted backgrounds via the bound `background.color.a > 0`;
+  run them both with and without the env var. Popup delegates live in the *visual* tree only — walk `childItems()`,
+  `findChildren` finds nothing — and a popup's `onOpened` (state resets!) fires only after the enter transition, so
+  wait for the `opened` property before driving input.
 - **Shadow is drawn, not blurred.** `MultiEffect`'s shadow pass renders nothing on this software GL
   stack (and Qt5Compat is not available), so elevation is two translucent offset fills behind the
   card. Do not reach for a shader shadow here.

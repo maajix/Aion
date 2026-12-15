@@ -340,6 +340,7 @@ PlannerDialog {
             Label { Layout.topMargin: 4; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
             GoalSelect {
                 id: goal
+                objectName: "goalSelect"
                 visible: !editor.compact
                 Layout.fillWidth: true
                 model: editor.choices
@@ -348,17 +349,27 @@ PlannerDialog {
                 Accessible.name: qsTr("Goal")
             }
             Repeater {
+                id: compactGoalRows
+                property int hoverCount: 0 // rows currently under the pointer
                 model: editor.compact ? editor.choices : []
                 delegate: ItemDelegate {
+                    objectName: "goalChoiceRow"
                     required property var modelData
                     required property int index
                     Layout.fillWidth: true
                     implicitHeight: 31
                     horizontalPadding: 10
                     verticalPadding: 0
+                    // One highlight at a time (issue #55): hover and the arrow-key selection are
+                    // separate states, so paint only while nothing is hovered — otherwise just
+                    // the hovered rows light up, never both.
+                    onHoveredChanged: compactGoalRows.hoverCount += hovered ? 1 : -1
+                    Component.onDestruction: if (hovered) compactGoalRows.hoverCount -= 1
                     background: Rectangle {
                         radius: 6
-                        color: parent.hovered || goal.currentIndex === index ? (Theme.fillSelected) : "transparent"
+                        color: parent.hovered
+                               || (compactGoalRows.hoverCount === 0 && goal.currentIndex === index)
+                               ? Theme.fillSelected : "transparent"
                     }
                     contentItem: RowLayout {
                         spacing: 10
@@ -589,18 +600,26 @@ PlannerDialog {
                 }
                 Label { Layout.topMargin: 12; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
                 Repeater {
+                    id: modalGoalRows
+                    property int hoverCount: 0 // rows currently under the pointer
                     model: editor.modalMode ? editor.choices : []
                     delegate: ItemDelegate {
                         required property var modelData
                         required property int index
                         id: choiceRow
+                        objectName: "goalChoiceRow"
                         Layout.fillWidth: true
                         implicitHeight: 32
                         horizontalPadding: 10
                         verticalPadding: 0
+                        // One highlight at a time (issue #55) — see the compact rows above.
+                        onHoveredChanged: modalGoalRows.hoverCount += hovered ? 1 : -1
+                        Component.onDestruction: if (hovered) modalGoalRows.hoverCount -= 1
                         background: Rectangle {
                             radius: 6
-                            color: parent.hovered || goal.currentIndex === index ? (Theme.fillSelected) : "transparent"
+                            color: parent.hovered
+                                   || (modalGoalRows.hoverCount === 0 && goal.currentIndex === index)
+                                   ? Theme.fillSelected : "transparent"
                         }
                         contentItem: RowLayout {
                             spacing: 10
