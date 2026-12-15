@@ -178,11 +178,21 @@ Item {
         onDropped: event => { capture.taskDropped(event.source.task); event.accept() }
     }
 
+    // The dashed outline is this box's only border — the field inside is drawn without
+    // one — so it also carries the focus state (issue #36). Idle paints the input
+    // hairline; a focused field paints the accent, which is exactly what GoalField,
+    // DateField and GoalSelect do with their borders, so every input in Home/Plan says
+    // "focused" the same way. Colour only: width and dash pattern stay fixed, keeping it
+    // a single feedback channel that hover cannot double up into a second highlight.
     Shape {
+        id: outline
         anchors.fill: parent
+        property color borderColor: input.activeFocus ? Theme.accent : Theme.borderInput
+        Behavior on borderColor { ColorAnimation { duration: Motion.fast } }
         ShapePath {
+            objectName: "captureBorder"
             strokeWidth: 1
-            strokeColor: Theme.borderInput
+            strokeColor: outline.borderColor
             fillColor: Theme.surface
             strokeStyle: ShapePath.DashLine
             dashPattern: [3, 2]

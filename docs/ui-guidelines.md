@@ -325,6 +325,20 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   chip × buttons showed focus only as a fill change bound to `containsMouse`, i.e. nothing for a
   keyboard user. They now draw `border.width: activeFocus ? 1 : 0` in `Theme.accent` — the same ring
   language as the rest of the app — while pure mouse use stays unchanged.
+- **A field's border is its focus indicator; a caret alone is not one.** Every input in Home/Plan says
+  "focused" the same way — its 1px border switches to the accent (`GoalField`, `DateField`, `GoalSelect`,
+  `IntervalStepper`) — but the quick-capture box draws no field border at all: its only edge is the dashed
+  outline it paints itself, bound unconditionally to `Theme.borderInput`. Focused read identical to
+  unfocused except for the caret (issue #36). A component that owns its outline therefore has to bind that
+  outline's *colour* to focus too — `Theme.accent` while the field holds activeFocus, `Theme.borderInput`
+  idle, animated over `Motion.fast`, colour only: width and dash pattern stay fixed so the box never reads
+  as heavier and the marking stays a single channel. Two traps come with it. (1) Hover must not add a second
+  paint source beside the ring: with `QT_QUICK_CONTROLS_HOVER_ENABLED=1` and the pointer resting on the field,
+  the grabbed pixel band across the outline shows exactly one accent line — same as without hover. (2) For
+  assertions, `Shape.paths` does not resolve from QML JS on Qt 6.8 (`undefined`, no error), so name the
+  `ShapePath` itself and read `strokeColor`/`strokeWidth` off it — see `captureBorder()` in
+  `tst_QuickCapture.qml`. Offscreen test windows also report `active: true` before focus has actually been
+  handed over; call `requestActivate()` once, or `forceActiveFocus()` silently leaves `activeFocus` false.
 
 ## Motion
 
