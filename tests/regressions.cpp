@@ -237,6 +237,7 @@ private slots:
     void hlcBumpedOnEveryWritePath();
     void hlcSurvivesReopenAndFutureClock();
     void tombstonesRecordHardDeletes();
+    void colorTagRenameCarriesHlcStamp();
     void taskWithSessionsNeverHardDeleted();
     void sortKeyOrderStableAfterMove();
     void planListOrderInUi();
@@ -569,12 +570,14 @@ void Regressions::recurringTiming()
         meeting = legacy.tasks().first().toMap();
     }
     // Simulate a schema-5 file: drop every column that arrived after v5, so the
-    // upgrade ladder from version 5 runs its full ALTER path (issue #34 added two).
+    // upgrade ladder from version 5 runs its full ALTER path (issue #34 added two,
+    // issue #35 phase 2 added color_tags.updated_at).
     QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN repeat_schedule"));
     QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN sort_key"));
     QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN updated_at"));
     QVERIFY(execute(path, "ALTER TABLE goals DROP COLUMN updated_at"));
     QVERIFY(execute(path, "ALTER TABLE sessions DROP COLUMN updated_at"));
+    QVERIFY(execute(path, "ALTER TABLE color_tags DROP COLUMN updated_at"));
     QVERIFY(execute(path, "PRAGMA user_version=5"));
     Planner planner(path);
     QVERIFY(planner.ready());
@@ -2608,6 +2611,60 @@ void Regressions::scheduledBlocksRender()
     }
     QVERIFY(expectedOpen >= 2);  // today plus at least one materialised series day
     QCOMPARE(counted("scheduledBlock"), expectedOpen);
+}
+
+// --- issue #35 phase 2 (M3): colour tag edits must reach the sync path -----
+
+void Regressions::colorTagRenameCarriesHlcStamp()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+
+    // Sync captures changes by their HLC stamp — without updated_at on the
+    // table, a tag rename is invisible to every other device forever.
+    QVERIFY2(tableColumns(path, "color_tags").contains("updated_at"),
+             "color_tags must carry updated_at so renames reach sync");
+
+    const auto tagRow = [&](const QString &name) {
+        for (const auto &entry : rawRows(path, "SELECT color,name,updated_at AS u FROM color_tags"))
+            if (entry.toMap().value("name").toString() == name)
+                return entry.toMap();
+        return QVariantMap{};
+    };
+
+    // A freshly set tag carries an epoch stamp …
+    QVERIFY(planner.setColorTag("#e05d5d", "Focus"));
+    const auto created = tagRow("Focus");
+    QVERIFY(!created.isEmpty());
+    QVERIFY(created.value("u").toLongLong() > 1'000'000'000'000LL);
+
+    // … and renaming it advances the global HLC and restamps the row.
+    const qint64 hlcBefore = rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='hlc'", "v");
+    QVERIFY(planner.setColorTag("#e05d5d", "Deep Work"));
+    const qint64 hlcAfter = rawScalar(path, "SELECT value AS v FROM sync_meta WHERE key='hlc'", "v");
+    QVERIFY2(hlcAfter > hlcBefore, "renaming a colour tag must bump the HLC");
+    const auto renamed = tagRow("Deep Work");
+    QVERIFY(!renamed.isEmpty());
+    QVERIFY(renamed.value("u").toLongLong() >= hlcAfter);
+
+    // Migration in phase-1 style: tags of an older database get backfilled.
+    QVERIFY(execute(path, "ALTER TABLE color_tags DROP COLUMN updated_at"));
+    QVERIFY(execute(path, "PRAGMA user_version = 7"));
+    {
+        Planner reopened(path);
+        QVERIFY2(reopened.ready(), qPrintable(reopened.error()));
+    }
+    QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), headSchemaVersion());
+    const auto migrated = tagRow("Deep Work");
+    QVERIFY(!migrated.isEmpty());
+    QVERIFY2(migrated.value("u").toLongLong() > 1'000'000'000'000LL,
+             "existing tags must be backfilled with the migration instant");
+
+    // And the app keeps working on the migrated database.
+    QVERIFY(planner.setColorTag("#3fa7d6", "Admin"));
+    QCOMPARE(planner.colorTags().size(), 2);
 }
 
 // --- issue #34: sync foundation (HLC stamps, explicit ids, tombstones, sort key) -----
