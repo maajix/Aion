@@ -311,6 +311,9 @@ private slots:
     void syncRefusesProtocolMismatch();
     void syncTlsPinningRejectsDifferentCertificate();
     void syncBelowPurgeFloorDemandsBootstrap();
+    void syncSeedsExistingInventoryIntoEmptyRelay();
+    void syncWarnsWhenOwnDataMeetsPopulatedRelay();
+    void syncTwoPopulatedDevicesNeverOverwriteSilently();
 };
 
 void Regressions::signedReleaseAssets()
@@ -3709,6 +3712,127 @@ void Regressions::syncBelowPurgeFloorDemandsBootstrap()
     QVERIFY(pairEngine(engineC, relay));
     QVERIFY(!syncOnce(engineC));
     QVERIFY2(engineC.errorText().contains("bootstrap", Qt::CaseInsensitive), qPrintable(engineC.errorText()));
+}
+
+// Issue #60 acceptance (a): pairing a device that already has an inventory against an EMPTY
+// relay must seed that inventory into the dirty ledger — one transaction, each row with its
+// own HLC stamp — so it flows over the existing push/pull path like any other op. Before the
+// fix installLedger only installs triggers and startRound/pushBatch read nothing but the
+// ledger: the second device stayed empty forever.
+void Regressions::syncSeedsExistingInventoryIntoEmptyRelay()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    // A worked long before sync existed: tasks, a goal and a colour tag, all unpaired.
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Fahrrad reparieren"}, {"day", a.today()}}));
+    QVERIFY(a.saveTask(0, {{"title", "Steuererklaerung abgeben"}, {"day", a.today()}}));
+    QVERIFY(a.saveGoal(0, "Werkstattkram", "", "#ff8800", ""));
+    QVERIFY(a.setColorTag("#ff8800", "Wichtig"));
+
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay)); // empty relay → the inventory enters the ledger here
+
+    // The freshly paired laptop catches up: every legacy row arrives as a normal op.
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    SyncEngine engineB(&b);
+    QVERIFY(pairEngine(engineB, relay));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+
+    QVERIFY2(!findRow(b.tasks(), "title", "Fahrrad reparieren").isEmpty(),
+             "legacy task 1 never reached the second device");
+    QVERIFY2(!findRow(b.tasks(), "title", "Steuererklaerung abgeben").isEmpty(),
+             "legacy task 2 never reached the second device");
+    QCOMPARE(tableCount(dirB.filePath("planner.sqlite3"), "tasks"), qint64(2));
+    QCOMPARE(tableCount(dirB.filePath("planner.sqlite3"), "goals"), qint64(1));
+    QCOMPARE(tableCount(dirB.filePath("planner.sqlite3"), "color_tags"), qint64(1));
+
+    // The ledger drains — the seed was ops, not a one-off copy.
+    QVERIFY(syncOnce(engineA));
+    QCOMPARE(engineA.pendingCount(), 0);
+}
+
+// Issue #60 acceptance (b): a device with its own inventory pairing to an already POPULATED
+// relay must surface the situation instead of syncing half of it silently: pairing still
+// succeeds, but the engine sets a visible flag and the pre-pairing rows are never uploaded.
+void Regressions::syncWarnsWhenOwnDataMeetsPopulatedRelay()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    // The server side is already in use: A pairs into the empty relay and seeds its data.
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Server-Kopie"}, {"day", a.today()}}));
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(syncOnce(engineA));
+
+    // B arrives with its own pre-pairing inventory and pairs into the populated relay.
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Lokale Altlast"}, {"day", b.today()}}));
+    SyncEngine engineB(&b);
+    QVERIFY(pairEngine(engineB, relay)); // pairing itself must not fail — the notice is the point
+
+    // The visible signal the settings section renders (engine property, red before the fix).
+    QVERIFY2(engineB.property("existingDataHeldBack").toBool(),
+             "pairing own data to a populated relay stayed silent");
+    QVERIFY(!engineA.property("existingDataHeldBack").toBool()); // A paired into an empty one
+
+    // No silent upload: B's legacy row must never travel, in either direction.
+    QVERIFY(syncOnce(engineB));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY2(findRow(a.tasks(), "title", "Lokale Altlast").isEmpty(),
+             "the second device's pre-pairing inventory was uploaded anyway");
+    QCOMPARE(tableCount(dirA.filePath("planner.sqlite3"), "tasks"), qint64(1));
+}
+
+// Issue #60 acceptance (c), the collision trap: two devices with separate histories pair to
+// one relay (A first into an empty one, B second into a populated one). Editing B's legacy
+// row after pairing must NOT silently overwrite A's same-numbered row via row_id + LWW —
+// B's held-back inventory never goes on the wire, and both sides keep their own rows.
+void Regressions::syncTwoPopulatedDevicesNeverOverwriteSilently()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Alpha auf A"}, {"day", a.today()}})); // row id 1 on A
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay)); // empty → seeded
+    QVERIFY(syncOnce(engineA));
+
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Beta auf B"}, {"day", b.today()}})); // same row id on B
+    SyncEngine engineB(&b);
+    QVERIFY(pairEngine(engineB, relay)); // populated + own data → notice, nothing seeded
+
+    // The trap: the user edits B's legacy row after pairing — triggers fire for it.
+    const int betaId = findRow(b.tasks(), "title", "Beta auf B").value("id").toInt();
+    QVERIFY(betaId > 0);
+    QVERIFY(b.saveTask(betaId, {{"title", "Beta auf B bearbeitet"}}));
+    QVERIFY(syncOnce(engineB));
+    QVERIFY(syncOnce(engineA));
+
+    // Neither side may lose a row silently: A keeps its Alpha, B keeps its edited Beta.
+    QVERIFY2(!findRow(a.tasks(), "title", "Alpha auf A").isEmpty(),
+             "B's legacy edit silently overwrote A's same-id task");
+    QVERIFY2(!findRow(b.tasks(), "title", "Beta auf B bearbeitet").isEmpty(),
+             "B lost its own edited legacy row");
+
+    // The collision case is only survivable because the notice tells the user about it.
+    QVERIFY2(engineB.property("existingDataHeldBack").toBool(),
+             "the collision case must carry the visible notice");
 }
 
 // Issue #55 class A: the GoalSelect popup (PreferencesView ×4, GoalEditor, TaskEditor's

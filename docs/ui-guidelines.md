@@ -222,6 +222,14 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   rounded `Rectangle` to keep one corner round leave a rounded corner floating against another
   radius, which looks like a rendering bug. Round all corners, or clip the panel to the container's
   own radius.
+- **A lasting condition belongs in the section that is visible while it lasts, bound to engine
+  state — not in a transient message.** Issue #60 first reported "your existing data stayed local"
+  through `pairMessage`, which sits in the *unpaired* column: exactly when pairing succeeded and the
+  condition began, the text vanished with the view that carried it. Anything true beyond the next
+  repaint needs a `Q_PROPERTY` on the engine bound to a `visible:` inside the section shown in that
+  state; one-shot signals are only fit for immediate feedback. Mind QML enum truthiness when testing
+  such labels: `Text.ElideNone` is **3**, so `verify(!label.elide)` fails on correctly wrapped text —
+  compare against the enum (`compare(label.elide, Text.ElideNone)`).
 
 ## Overflow and elision
 

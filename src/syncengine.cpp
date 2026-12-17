@@ -39,6 +39,7 @@ constexpr auto kDeviceKey = "sync.device_id";
 constexpr auto kTokenKey = "sync.token";
 constexpr auto kPinKey = "sync.pin";
 constexpr auto kCursorKey = "sync.cursor";
+constexpr auto kHeldBackKey = "sync.held_back"; // issue #60: persisted notice + hold-back marker
 
 // Payloads carry the row columns plus the sender's base stamp under "__base"
 // (issue #35 rule 2: the revision of the row as this device last saw it).
@@ -149,6 +150,7 @@ SyncEngine::SyncEngine(Planner *planner, QObject *parent)
     token = configValue(db(), kTokenKey);
     pin = configValue(db(), kPinKey);
     cursor = configValue(db(), kCursorKey).toLongLong();
+    heldBack = configValue(db(), kHeldBackKey) == QLatin1String("1");
 
     debounce = new QTimer(this);
     debounce->setSingleShot(true);
@@ -274,6 +276,11 @@ void SyncEngine::installLedger()
     q.exec("CREATE TABLE IF NOT EXISTS sync_seen (tbl TEXT NOT NULL, row_id TEXT NOT NULL, "
            "seen INTEGER NOT NULL, PRIMARY KEY (tbl, row_id))");
     q.exec("CREATE TABLE IF NOT EXISTS sync_guard (n INTEGER)");
+    // Issue #60: rows that existed when this device paired into a populated relay.
+    // pushBatch skips them — their ids predate the device's id range and could
+    // silently overwrite a peer's same-numbered row via LWW.
+    q.exec("CREATE TABLE IF NOT EXISTS sync_holdback (tbl TEXT NOT NULL, row_id TEXT NOT NULL, "
+           "PRIMARY KEY (tbl, row_id))");
     for (const auto &table : kSyncTables) {
         const auto id = pkColumn(table);
         // Same statement shape for insert and update: mark the row dirty with
@@ -354,7 +361,10 @@ void SyncEngine::pair(const QString &url, const QString &code, const QString &de
             installLedger();
             periodic->start();
             setState(QStringLiteral("idle"));
-            emit pairFinished(true, tr("Paired with %1.").arg(parsed.host()));
+            // Issue #60: triggers only see future edits, so whatever was written before
+            // pairing must be dealt with explicitly — seed it into an empty relay, or
+            // hold it back and say so when the relay already has content of its own.
+            assessLocalInventory(parsed.host());
         } else if (status == 401 || status == 403) {
             emit pairFinished(false, tr("The pairing code was not accepted — show it again on the server."));
         } else if (reply->error() != QNetworkReply::NoError) {
@@ -363,6 +373,112 @@ void SyncEngine::pair(const QString &url, const QString &code, const QString &de
             emit pairFinished(false, tr("Pairing failed (HTTP %1).").arg(status));
         }
         reply->deleteLater();
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Issue #60 — what happens to rows that were written before pairing
+// ---------------------------------------------------------------------------
+
+bool SyncEngine::existingDataHeldBack() const { return heldBack; }
+
+bool SyncEngine::hasLocalInventory() const
+{
+    QSqlQuery q(db());
+    if (!q.exec("SELECT (SELECT COUNT(*) FROM tasks WHERE deleted=0) "
+                "+ (SELECT COUNT(*) FROM goals) "
+                "+ (SELECT COUNT(*) FROM color_tags) "
+                "+ (SELECT COUNT(*) FROM sessions WHERE ended IS NOT NULL)"))
+        return false; // an unreadable database is not inventory we could push anyway
+    return q.next() && q.value(0).toLongLong() > 0;
+}
+
+// Pairing into an empty relay: every live local row enters the dirty ledger in ONE
+// transaction, each with its own HLC stamp — from there it travels as a normal op.
+bool SyncEngine::seedLocalInventory()
+{
+    QSqlQuery q(db());
+    if (!q.exec("BEGIN IMMEDIATE"))
+        return false;
+    const bool ok =
+        q.exec("INSERT INTO sync_dirty(tbl,row_id,stamp) "
+               "SELECT 'tasks', CAST(id AS TEXT), COALESCE(updated_at, 0) FROM tasks WHERE deleted=0 "
+               "ON CONFLICT(tbl,row_id) DO UPDATE SET stamp=excluded.stamp") &&
+        q.exec("INSERT INTO sync_dirty(tbl,row_id,stamp) "
+               "SELECT 'goals', CAST(id AS TEXT), COALESCE(updated_at, 0) FROM goals WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO UPDATE SET stamp=excluded.stamp") &&
+        // Open sessions never travel (rule 4) — they enter the ledger when they close.
+        q.exec("INSERT INTO sync_dirty(tbl,row_id,stamp) "
+               "SELECT 'sessions', CAST(id AS TEXT), COALESCE(updated_at, 0) FROM sessions WHERE ended IS NOT NULL "
+               "ON CONFLICT(tbl,row_id) DO UPDATE SET stamp=excluded.stamp") &&
+        q.exec("INSERT INTO sync_dirty(tbl,row_id,stamp) "
+               "SELECT 'color_tags', color, COALESCE(updated_at, 0) FROM color_tags WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO UPDATE SET stamp=excluded.stamp");
+    if (!ok || !q.exec("COMMIT")) {
+        q.exec("ROLLBACK");
+        return false;
+    }
+    emit statusChanged(); // the pending count just jumped — the settings line should show it
+    return true;
+}
+
+// Pairing into a populated relay (or one whose contents could not be checked): record
+// every row that already existed here. pushBatch skips them forever after — two separate
+// inventories must never overwrite each other per row_id and LWW (the collision trap).
+bool SyncEngine::markHeldBack()
+{
+    QSqlQuery q(db());
+    if (!q.exec("BEGIN IMMEDIATE"))
+        return false;
+    const bool ok =
+        q.exec("INSERT INTO sync_holdback(tbl,row_id) SELECT 'tasks', CAST(id AS TEXT) FROM tasks WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO NOTHING") &&
+        q.exec("INSERT INTO sync_holdback(tbl,row_id) SELECT 'goals', CAST(id AS TEXT) FROM goals WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO NOTHING") &&
+        q.exec("INSERT INTO sync_holdback(tbl,row_id) SELECT 'sessions', CAST(id AS TEXT) FROM sessions WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO NOTHING") &&
+        q.exec("INSERT INTO sync_holdback(tbl,row_id) SELECT 'color_tags', color FROM color_tags WHERE TRUE "
+               "ON CONFLICT(tbl,row_id) DO NOTHING");
+    if (!ok || !q.exec("COMMIT")) {
+        q.exec("ROLLBACK");
+        return false;
+    }
+    setConfigValue(db(), kHeldBackKey, QStringLiteral("1"));
+    heldBack = true;
+    emit statusChanged();
+    return true;
+}
+
+// Ask the relay whether anyone else is home. Empty registry AND head == 0 (a cleared
+// buffer from a removed device still counts as populated) → seed the inventory and let
+// it flow; anything else, including an unreachable /status, holds it back — partial
+// syncs must never happen quietly.
+void SyncEngine::assessLocalInventory(const QString &host)
+{
+    if (!hasLocalInventory()) {
+        emit pairFinished(true, tr("Paired with %1.").arg(host));
+        return;
+    }
+    auto *reply = http->get(buildRequest(QUrl(serverUrl), "/status", true));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, host]() {
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const auto json = parseJson(reply);
+        reply->deleteLater();
+        bool emptyRelay = status == 200 && jsonInt(json, "head") == 0;
+        if (emptyRelay) {
+            for (const auto &entry : json.value("devices").toArray())
+                if (entry.toObject().value("id").toString() != deviceId) {
+                    emptyRelay = false;
+                    break;
+                }
+        }
+        if (emptyRelay && seedLocalInventory()) {
+            startRound(); // no reason to wait for the periodic catch-up
+            emit pairFinished(true, tr("Paired with %1 — transferring your existing data.").arg(host));
+        } else {
+            markHeldBack();
+            emit pairFinished(true, tr("Paired with %1 — existing local data stays on this device.").arg(host));
+        }
     });
 }
 
@@ -381,12 +497,14 @@ void SyncEngine::unpair()
     q.exec("DROP TABLE IF EXISTS sync_dirty");
     q.exec("DROP TABLE IF EXISTS sync_seen");
     q.exec("DROP TABLE IF EXISTS sync_guard");
-    for (const auto *key : { kUrlKey, kDeviceKey, kTokenKey, kPinKey, kCursorKey })
+    q.exec("DROP TABLE IF EXISTS sync_holdback");
+    for (const auto *key : { kUrlKey, kDeviceKey, kTokenKey, kPinKey, kCursorKey, kHeldBackKey })
         clearConfigValue(db(), key);
     serverUrl.clear();
     deviceId.clear();
     token.clear();
     pin.clear();
+    heldBack = false;
     cursor = 0;
     reportedTask = -1;
     periodic->stop();
@@ -456,6 +574,7 @@ void SyncEngine::pushBatch(const std::function<void(bool)> &done)
         return;
     }
     QList<PendingOp> batch;
+    QList<QPair<QString, QString>> heldBackEntries; // issue #60: never travel, drop from ledger
     while (list.next()) {
         PendingOp op;
         op.table = list.value(0).toString();
@@ -464,6 +583,17 @@ void SyncEngine::pushBatch(const std::function<void(bool)> &done)
         const bool deleted = list.value(3).toInt() != 0;
         if (!kSyncTables.contains(op.table))
             continue; // unknown table in the ledger — nothing on the wire knows it
+
+        if (heldBack) {
+            QSqlQuery keep(db());
+            keep.prepare("SELECT 1 FROM sync_holdback WHERE tbl=? AND row_id=?");
+            keep.addBindValue(op.table);
+            keep.addBindValue(op.rowId);
+            if (keep.exec() && keep.next()) {
+                heldBackEntries.append(qMakePair(op.table, op.rowId));
+                continue; // pre-pairing row: its id predates our range — edits stay local
+            }
+        }
 
         if (deleted) {
             op.payload = { { "deleted", 1 }, { "deleted_hlc", static_cast<double>(op.stamp) } };
@@ -489,6 +619,18 @@ void SyncEngine::pushBatch(const std::function<void(bool)> &done)
         }
         op.opId = QStringLiteral("%1:%2:%3").arg(op.table, op.rowId, QString::number(op.stamp));
         batch.append(op);
+    }
+
+    // Pre-pairing rows leave the ledger without ever going on the wire — otherwise they
+    // would inflate the pending count and re-enter this batch every round.
+    if (!heldBackEntries.isEmpty()) {
+        QSqlQuery drop(db());
+        drop.prepare("DELETE FROM sync_dirty WHERE tbl=? AND row_id=?");
+        for (const auto &entry : heldBackEntries) {
+            drop.addBindValue(entry.first);
+            drop.addBindValue(entry.second);
+            drop.exec();
+        }
     }
 
     // Drop ledger entries for rows that must not travel (open sessions).

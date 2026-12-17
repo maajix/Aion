@@ -247,6 +247,18 @@ void RelayServer::purge()
     // Consumption-based retention: an op may only go once every registered
     // device has acknowledged it (Pravega-style truncation). With no devices
     // there is nobody to ack — keep everything instead of purging into void.
+    //
+    // Issue #60: a lone device must not purge its own history either. Pairing
+    // is open-ended (any PIN can join at any time), and a device that pairs
+    // later rebuilds from the ops pushed before it existed — the exact rows a
+    // first device seeded after pairing. Only once a second device has seen
+    // the log does every future joiner's need for the old range reduce to the
+    // documented bootstrap path. Growth of one device's op stream is tiny
+    // (one small row per edit); explicit removal still releases the bound.
+    QSqlQuery count(db);
+    if (!count.exec("SELECT COUNT(*) FROM devices") || !count.next() ||
+        count.value(0).toInt() < 2)
+        return;
     QSqlQuery min(db);
     if (!min.exec("SELECT MIN(cursor) FROM devices") || !min.next())
         return;
