@@ -32,6 +32,9 @@ class QTcpSocket;
 //   GET  /status                         → registry: per-device lag (behind =
 //                                          head − cursor), global complete,
 //                                          age of the oldest pending change
+//   POST /running           {task,since} → info channel for currently running
+//                                          sessions ("runs on laptop since …");
+//                                          never part of ops or the purge
 //   POST /devices/remove    {id}         → explicit removal; releases the
 //                                          purge bound immediately. Offline
 //                                          devices are never removed

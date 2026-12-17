@@ -188,6 +188,7 @@ private slots:
         QCOMPARE(call(relay.port(), "GET", "/pull?since=0").status, 401);
         QCOMPARE(call(relay.port(), "POST", "/ack", {{"cursor", 1}}).status, 401);
         QCOMPARE(call(relay.port(), "POST", "/push", {{"ops", QJsonArray{makeOp("a:1", "tasks", "1")}}}).status, 401);
+        QCOMPARE(call(relay.port(), "POST", "/running", {{"task", 7}}).status, 401);
         QCOMPARE(call(relay.port(), "POST", "/devices/remove", {{"id", "x"}}).status, 401);
 
         const auto dev = pairDevice(relay, "desktop");
@@ -306,6 +307,43 @@ private slots:
         QVERIFY(std::find(behind.begin(), behind.end(), 0) != behind.end());
         QVERIFY(std::find(behind.begin(), behind.end(), 1) != behind.end());
         QVERIFY(status.value("oldest_pending_age_ms").toDouble() >= 0.0);
+    }
+
+    void runningSessionsUseTheInfoChannel()
+    {
+        QTemporaryDir dir;
+        RelayServer relay;
+        QVERIFY(relay.start(dir.path(), "127.0.0.1", 0));
+        const auto a = pairDevice(relay, "desktop").json.value("token").toString();
+        const auto b = pairDevice(relay, "laptop").json.value("token").toString();
+
+        // Desktop reports a running session; the info must land in the registry.
+        QCOMPARE(call(relay.port(), "POST", "/running", {{"task", 7}, {"since", 1234}}, a).status, 200);
+        const auto status = relay.statusJson();
+        QJsonObject desktopRow, laptopRow;
+        for (const auto &entry : status.value("devices").toArray()) {
+            const auto row = entry.toObject();
+            if (row.value("name").toString() == "desktop")
+                desktopRow = row;
+            else
+                laptopRow = row;
+        }
+        QCOMPARE(desktopRow.value("running_task").toDouble(), 7.0);
+        QCOMPARE(desktopRow.value("running_since_ms").toDouble(), 1234.0);
+        QVERIFY(!laptopRow.contains("running_task"));
+
+        // The info channel never becomes an op: nothing to sync, nothing to purge.
+        QCOMPARE(storedOps(dir.path()), 0LL);
+        QCOMPARE(status.value("head").toDouble(), 0.0);
+        QCOMPARE(call(relay.port(), "GET", "/pull?since=0", {}, b).json.value("ops").toArray().size(), 0);
+
+        // Stopping the session clears it again.
+        QCOMPARE(call(relay.port(), "POST", "/running", {{"task", QJsonValue::Null}}, a).status, 200);
+        for (const auto &entry : relay.statusJson().value("devices").toArray()) {
+            const auto row = entry.toObject();
+            if (row.value("name").toString() == "desktop")
+                QVERIFY2(!row.contains("running_task"), "cleared running session must disappear");
+        }
     }
 
     void duplicatePushRecognisedAtOpId()

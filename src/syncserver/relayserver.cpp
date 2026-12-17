@@ -107,9 +107,24 @@ int RelayServer::protocolVersion()
 bool RelayServer::initSchema()
 {
     QSqlQuery q(db);
+    // Info channel for running sessions (issue #35 rule 5): reported state,
+    // never an op — it must not participate in the purge either. Added by
+    // column check so reopening a database that already has them stays valid.
+    bool hasRunningColumn = false;
+    if (q.exec("PRAGMA table_info(devices)")) {
+        while (q.next()) {
+            if (q.value(1).toString() == "running_task") {
+                hasRunningColumn = true;
+                break;
+            }
+        }
+    }
     if (!q.exec("CREATE TABLE IF NOT EXISTS devices ("
                 "id TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE, "
                 "created_ms INTEGER NOT NULL, last_seen_ms INTEGER NOT NULL, cursor INTEGER NOT NULL DEFAULT 0)") ||
+        (!hasRunningColumn &&
+         (!q.exec("ALTER TABLE devices ADD COLUMN running_task INTEGER") ||
+          !q.exec("ALTER TABLE devices ADD COLUMN running_since_ms INTEGER"))) ||
         !q.exec("CREATE TABLE IF NOT EXISTS ops ("
                 "seq INTEGER PRIMARY KEY AUTOINCREMENT, op_id TEXT UNIQUE NOT NULL, "
                 "device_from TEXT NOT NULL, tbl TEXT NOT NULL, row_id TEXT NOT NULL, "
@@ -254,7 +269,8 @@ void RelayServer::purge()
 QJsonObject RelayServer::deviceRow(const QString &id, qint64 headValue) const
 {
     QSqlQuery q(db);
-    q.prepare("SELECT name, created_ms, last_seen_ms, cursor FROM devices WHERE id=?");
+    q.prepare("SELECT name, created_ms, last_seen_ms, cursor, running_task, "
+              "running_since_ms FROM devices WHERE id=?");
     q.addBindValue(id);
     if (!q.exec() || !q.next())
         return {};
@@ -265,6 +281,11 @@ QJsonObject RelayServer::deviceRow(const QString &id, qint64 headValue) const
     row.insert("last_seen_ms", static_cast<double>(q.value(2).toLongLong()));
     row.insert("cursor", static_cast<double>(q.value(3).toLongLong()));
     row.insert("behind", static_cast<double>(headValue - q.value(3).toLongLong()));
+    // Running-session info channel: only reported while a task is running.
+    if (!q.value(4).isNull()) {
+        row.insert("running_task", static_cast<double>(q.value(4).toLongLong()));
+        row.insert("running_since_ms", static_cast<double>(q.value(5).toLongLong()));
+    }
     return row;
 }
 
@@ -520,6 +541,31 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
     if (method == "GET" && path == "/status") {
         *status = 200;
         return jsonResponse(*status, statusJson());
+    }
+
+    if (method == "POST" && path == "/running") {
+        // Info channel for the session currently running on this device
+        // (issue #35 rule 5) — deliberately not an op: reported state that
+        // must never block or participate in the purge. task null clears it.
+        const auto request = parseObject(body);
+        QSqlQuery update(db);
+        if (request.contains("task") && !request.value("task").isNull()) {
+            update.prepare("UPDATE devices SET running_task=?, running_since_ms=? WHERE id=?");
+            update.addBindValue(static_cast<qlonglong>(request.value("task").toDouble()));
+            const qint64 since = request.contains("since")
+                ? static_cast<qint64>(request.value("since").toDouble())
+                : QDateTime::currentMSecsSinceEpoch();
+            update.addBindValue(since);
+        } else {
+            update.prepare("UPDATE devices SET running_task=NULL, running_since_ms=NULL WHERE id=?");
+        }
+        update.addBindValue(deviceId);
+        if (!update.exec()) {
+            *status = 500;
+            return jsonResponse(*status, {{"error", "storage"}});
+        }
+        *status = 200;
+        return jsonResponse(*status, {{"ok", true}});
     }
 
     if (method == "POST" && path == "/devices/remove") {
