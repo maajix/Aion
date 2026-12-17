@@ -277,9 +277,18 @@ Planner::Planner(const QString &path)
          write(QStringLiteral("INSERT OR IGNORE INTO sync_meta(key,value) VALUES ('hlc','%1')").arg(migrationMs)) &&
          write("PRAGMA user_version = 7")));
     // Issue #35 phase 2 (M3): colour tags join the sync path. Without a stamp,
-    // a rename could never be told apart from an untouched tag by sync.
+    // a rename could never be told apart from an untouched tag by sync. The
+    // ALTER is guarded: a database that already carries the column (a rewind
+    // test, or an app downgrade followed by an upgrade) must not fail open.
+    bool tagStamped = false;
+    for (const QVariant &column : rows("PRAGMA table_info(color_tags)")) {
+        if (column.toMap().value("name").toString() == QLatin1String("updated_at")) {
+            tagStamped = true;
+            break;
+        }
+    }
     initialized = finish(hlcReady && (version >= kSchemaVersion ||
-        (write("ALTER TABLE color_tags ADD COLUMN updated_at INTEGER") &&
+        ((tagStamped || write("ALTER TABLE color_tags ADD COLUMN updated_at INTEGER")) &&
          write(QStringLiteral("UPDATE color_tags SET updated_at=%1 WHERE updated_at IS NULL").arg(migrationMs)) &&
          write(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)))));
     if (initialized)

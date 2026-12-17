@@ -455,7 +455,8 @@ void BackupTests::migrationOnlyRunsAfterItsPreBackupExists()
                 && drop.exec("ALTER TABLE tasks DROP COLUMN sort_key")
                 && drop.exec("ALTER TABLE tasks DROP COLUMN updated_at")
                 && drop.exec("ALTER TABLE goals DROP COLUMN updated_at")
-                && drop.exec("ALTER TABLE sessions DROP COLUMN updated_at");
+                && drop.exec("ALTER TABLE sessions DROP COLUMN updated_at")
+                && drop.exec("ALTER TABLE color_tags DROP COLUMN updated_at");
             QSqlQuery version(db);
             dropped = dropped && version.exec("PRAGMA user_version=5");
         });

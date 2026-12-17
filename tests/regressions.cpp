@@ -178,6 +178,8 @@ QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, De
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx1(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx1);
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return nullptr;
@@ -394,6 +396,8 @@ void Regressions::updateChannelSetting()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx2(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx2);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -479,6 +483,8 @@ void Regressions::restartAfterUpdate()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx3(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx3);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -606,6 +612,8 @@ void Regressions::recurringTiming()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx4(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx4);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -745,6 +753,8 @@ void Regressions::desktopFlows()
     engine.rootContext()->setContextProperty("localizer", localizer);
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx5(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx5);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -946,6 +956,8 @@ void Regressions::focusTimer()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx6(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx6);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1036,6 +1048,8 @@ void Regressions::backupSection()
     engine.rootContext()->setContextProperty("localizer", localizer);
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx7(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx7);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1153,6 +1167,8 @@ void Regressions::restartAfterRestore()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncCtx8(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx8);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
@@ -1188,6 +1204,8 @@ void Regressions::restoredNoticeAfterRestart()
     engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &restarted);
+    SyncEngine syncCtx9(&restarted); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncCtx9);
     engine.load(QUrl("qrc:/Main.qml"));
     QVERIFY(!engine.rootObjects().isEmpty());
     auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
