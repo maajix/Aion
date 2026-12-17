@@ -30,6 +30,9 @@ public:
     ~Planner() override;
     bool ready() const { return initialized; }
     QString error() const { return lastError; }
+    // Same connection for the sync engine (issue #35): one thread, one SQLite
+    // handle — no cross-connection lock games.
+    QSqlDatabase database() const { return db; }
     QVariantList tasks() const;
     QVariantList goals() const;
     QVariantMap active() const;

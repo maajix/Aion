@@ -3,7 +3,7 @@
 #
 #   tests/run.sh              # all suites
 #   tests/run.sh dates        # only one suite
-#                             # (regressions | dates | backup | folderopener | release | qml)
+#                             # (regressions | dates | backup | folderopener | syncserver | release | qml)
 #
 # Requirements: qmake6, a C++17 compiler and Qt Test; qmltestrunner for the QML
 # suite (both ship in qt6-base-dev / qt6-declarative-dev-tools on Debian/Ubuntu
@@ -64,6 +64,10 @@ fi
 
 if [[ "$FILTER" == all || "$FILTER" == folderopener ]]; then
     run_qtest_suite folderopener tests/folderopener.pro aion-folderopener
+fi
+
+if [[ "$FILTER" == all || "$FILTER" == syncserver ]]; then
+    run_qtest_suite syncserver tests/syncserver.pro aion-syncserver-tests
 fi
 
 if [[ "$FILTER" == all || "$FILTER" == release ]]; then

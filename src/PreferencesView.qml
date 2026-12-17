@@ -10,6 +10,7 @@ GridLayout {
     // The Planner context object, re-exposed so child bindings cannot shadow
     // it (`planner: planner` inside an instance would bind to itself).
     property var backend: planner
+    readonly property var backendSync: syncEngine
     readonly property var widths: [160, 210, 260, 310, 360]
     columns: width >= 1020 ? 2 : 1
     columnSpacing: 20
@@ -276,6 +277,17 @@ GridLayout {
             Layout.fillWidth: true
             planner: preferences.backend
             shell: preferences.shell
+        }
+    }
+
+    Section {
+        title: qsTr("Sync server")
+        icon: "repeat"
+
+        SyncServerSection {
+            objectName: "syncSection"
+            Layout.fillWidth: true
+            engine: preferences.backendSync
         }
     }
 

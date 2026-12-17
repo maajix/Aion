@@ -34,6 +34,13 @@ jobs:
           qmake ../aion.pro
           make -j"$(nproc)"
 
+      - name: Build the sync relay
+        run: |
+          mkdir -p build-syncserver
+          cd build-syncserver
+          qmake ../syncserver.pro
+          make -j"$(nproc)"
+
       - name: Run all test suites
         env:
           QT_QPA_PLATFORM: offscreen

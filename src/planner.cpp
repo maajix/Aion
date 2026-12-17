@@ -31,7 +31,7 @@
 
 namespace {
 // The schema this build migrates to; also stamped into every backup name.
-constexpr int kSchemaVersion = 7;
+constexpr int kSchemaVersion = 8;
 
 // planner-YYYY-MM-DD_HHMM-v<version>.sqlite3, with an optional collision suffix.
 const QRegularExpression &backupNameRegex()
@@ -251,7 +251,7 @@ Planner::Planner(const QString &path)
     // Issue #34 (sync phase 1): HLC stamps, an explicit per-table id counter and a
     // tombstone ledger, so the follow-up sync never touches this schema again.
     const auto migrationMs = QDateTime::currentMSecsSinceEpoch();
-    initialized = finish(scheduleReady && (version >= kSchemaVersion ||
+    const bool hlcReady = scheduleReady && (version >= 7 ||
         (write("ALTER TABLE tasks ADD COLUMN updated_at INTEGER") &&
          write("ALTER TABLE goals ADD COLUMN updated_at INTEGER") &&
          write("ALTER TABLE sessions ADD COLUMN updated_at INTEGER") &&
@@ -275,6 +275,21 @@ Planner::Planner(const QString &path)
          write("INSERT OR IGNORE INTO sync_meta(key,value) "
                "SELECT 'next_id:sessions', CAST(COALESCE(MAX(id),0)+1 AS TEXT) FROM sessions") &&
          write(QStringLiteral("INSERT OR IGNORE INTO sync_meta(key,value) VALUES ('hlc','%1')").arg(migrationMs)) &&
+         write("PRAGMA user_version = 7")));
+    // Issue #35 phase 2 (M3): colour tags join the sync path. Without a stamp,
+    // a rename could never be told apart from an untouched tag by sync. The
+    // ALTER is guarded: a database that already carries the column (a rewind
+    // test, or an app downgrade followed by an upgrade) must not fail open.
+    bool tagStamped = false;
+    for (const QVariant &column : rows("PRAGMA table_info(color_tags)")) {
+        if (column.toMap().value("name").toString() == QLatin1String("updated_at")) {
+            tagStamped = true;
+            break;
+        }
+    }
+    initialized = finish(hlcReady && (version >= kSchemaVersion ||
+        ((tagStamped || write("ALTER TABLE color_tags ADD COLUMN updated_at INTEGER")) &&
+         write(QStringLiteral("UPDATE color_tags SET updated_at=%1 WHERE updated_at IS NULL").arg(migrationMs)) &&
          write(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)))));
     if (initialized)
         lastHlc = rows("SELECT value AS v FROM sync_meta WHERE key='hlc'").value(0).toMap().value("v").toLongLong();
@@ -1380,7 +1395,12 @@ bool Planner::setColorTag(const QString &color, const QString &name)
     }
     if (clean.size() > 40 || clean.contains('\n'))
         return fail(tr("Use a name with 1–40 characters and no line breaks."));
-    return change("INSERT INTO color_tags (color,name) VALUES (?,?) ON CONFLICT(color) DO UPDATE SET name=excluded.name", {key, clean});
+    // Issue #35 phase 2 (M3): the rename must be visible to sync — bump the HLC
+    // and stamp the row, like every other synchronised write path.
+    const auto hlc = bumpHlc();
+    return change("INSERT INTO color_tags (color,name,updated_at) VALUES (?,?,?) "
+                  "ON CONFLICT(color) DO UPDATE SET name=excluded.name, updated_at=excluded.updated_at",
+                  {key, clean, hlc});
 }
 
 bool Planner::archiveGoal(int id, bool archived)

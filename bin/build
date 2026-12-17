@@ -5,3 +5,8 @@ mkdir -p build
 cd build
 qmake6 ../aion.pro
 make -j"$(getconf _NPROCESSORS_ONLN)" "$@"
+# The sync relay (issue #35) builds separately — no GUI dependencies.
+mkdir -p ../build-syncserver
+cd ../build-syncserver
+qmake6 ../syncserver.pro
+make -j"$(getconf _NPROCESSORS_ONLN)" "$@"
