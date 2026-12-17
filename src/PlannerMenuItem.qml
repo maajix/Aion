@@ -44,39 +44,34 @@ ItemDelegate {
     // Issue #55 class B: a focused menu paints its current row via `isCurrentItem &&
     // activeFocus` while ItemDelegate lights the hovered row — when the pointer rests on one
     // row and the keyboard highlights another, two rows look selected at once. A menu has one
-    // cursor, so hovering moves it (native-menu convention): both paint reasons then always
-    // land on the same row, and Enter activates the row under the pointer. Only while the
-    // view is focused — unfocused lists have no cursor paint to collide with. Rows whose
-    // owner drives the highlight itself (`delegateHoverEnabled: false`, quick capture and
-    // GoalSelect) keep their own rules; Loader-wrapped rows never see the attached view
-    // anyway (goalFilters), so both behave exactly as before. Suppression variants were
-    // measured out on Qt 6.8: cross-row bindings over `ListView.view.children` never get
-    // re-evaluated when a sibling's `hovered` flips, QQuickItem rejects added properties for
-    // a shared claim, and HoverHandlers reparented at runtime crash popup teardown
-    // (desktopFlows). Moving the cursor reacts through `currentIndex`, which notifies.
+    // cursor, so hovering moves it (native-menu convention) and the hover term below stops
+    // painting its own row while the view is focused: exactly one paint source per list, in
+    // both orders — hover first then arrow, and arrow first then hover. Only while the view is
+    // focused — unfocused lists have no cursor paint to collide with. Rows whose owner drives
+    // the highlight itself (`delegateHoverEnabled: false`, quick capture and GoalSelect) keep
+    // their own rules; Loader-wrapped rows never see the attached view anyway (goalFilters),
+    // so both behave exactly as before. Suppression variants were measured out on Qt 6.8:
+    // cross-row bindings over `ListView.view.children` never get re-evaluated when a sibling's
+    // `hovered` flips, QQuickItem rejects added properties for a shared claim, and HoverHandlers
+    // reparented at runtime crash popup teardown (desktopFlows). Moving the cursor reacts
+    // through `currentIndex`, which notifies.
     onHoveredChanged: {
         const view = ListView.view
         if (!hovered || !delegateHoverEnabled || !view || !view.activeFocus)
             return
-        // The delegate's `index` is only visible at the instantiation site, never inside a
-        // separate-file type (and attached `ListView.view` in JS gives the view while rows
-        // are children of its contentItem), so derive it by rank: sibling rows share one
-        // parent and are laid out top to bottom in model order — y is monotonic even after
-        // recycling or scrolling. PlannerMenuItem children of that host are exactly its rows.
-        const host = row.parent
-        if (!host)
-            return
-        const siblings = host.children.filter(s => s.delegateHoverEnabled !== undefined)
-        siblings.sort((a, b) => a.y - b.y)
-        for (let i = 0; i < siblings.length; ++i) {
-            if (siblings[i] === row) {
-                view.currentIndex = i
-                break
-            }
-        }
+        // The row's own model index, not its rank among realized siblings: a list taller than
+        // its viewport realizes only rows near the viewport (measured: opening at cursor 30 of
+        // 40 keeps just "Goal 25..39" as children), so ranking by y would move the cursor to a
+        // wrong row — and Enter with it. `indexAt` resolves through the view's own spatial map,
+        // which knows each realized delegate's model index even after recycling; contentItem
+        // coordinates are the delegate's own x/y, no scene mapping involved.
+        const index = view.indexAt(row.x + 1, row.y + 1)
+        if (index >= 0)
+            view.currentIndex = index
     }
 
-    highlighted: (row.delegateHoverEnabled && hovered) || active
+    highlighted: (row.delegateHoverEnabled && hovered && !(ListView.view && ListView.view.activeFocus))
+        || active
         || (ListView.view
             ? ListView.isCurrentItem && ListView.view.activeFocus
             : activeFocus)

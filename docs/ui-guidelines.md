@@ -138,17 +138,22 @@ it is a list of the ways this interface specifically fails.
   painted its current row (`isCurrentItem && view.activeFocus`) while `ItemDelegate` lit the hovered
   one: pointer on one row, arrows on another, two selected (issue #55 class B — appMenu, TimeEditor's
   goal menu; fixed centrally in `PlannerMenuItem`). A menu has one cursor, so hovering writes
-  `view.currentIndex` (gated on `delegateHoverEnabled` and `view.activeFocus`); both paint reasons
-  then land on the same row and Enter activates the row under the pointer. Measured dead ends on
-  Qt 6.8 first: a binding scanning siblings over `ListView.view.children` is never re-evaluated when
-  a sibling's `hovered` flips (dynamic member access registers no dependency); QQuickItem rejects
-  added properties, so no view or popup can hold a shared hover claim; a `HoverHandler` reparented
-  onto the view at runtime works but crashes `QQmlData::destroyed` during popup teardown (the
-  desktopFlows segfault), and one created via `createObject` never registers as an input handler.
-  Delegate properties (`index`, `modelData`) are visible only at the instantiation site — bare
-  `index` throws and `row.index` is `undefined` inside a separate-file type — so `PlannerMenuItem`
-  derives its own rank by sorting `row.parent.children` (Qt 6 puts delegates under the view's
-  contentItem, not the view) by `y`, monotonic in model order across recycling and scrolling.
+  `view.currentIndex` (gated on `delegateHoverEnabled` and `view.activeFocus`) **and the hover fill is
+  suppressed while the view is focused** — one paint source per list in both orders: hover-then-arrow
+  must not leave the row under a resting pointer painting next to the keyboard cursor (measured at the
+  first fix, which only equalized the two but kept the hover term alive), and arrow-then-hover likewise.
+  Measured dead ends on Qt 6.8 first: a binding scanning siblings over `ListView.view.children` is
+  never re-evaluated when a sibling's `hovered` flips (dynamic member access registers no dependency);
+  QQuickItem rejects added properties, so no view or popup can hold a shared hover claim; a
+  `HoverHandler` reparented onto the view at runtime works but crashes `QQmlData::destroyed` during
+  popup teardown (the desktopFlows segfault), and one created via `createObject` never registers as an
+  input handler. Delegate properties (`index`, `modelData`) are visible only at the instantiation
+  site — bare `index` throws and `row.index` is `undefined` inside a separate-file type. Do **not**
+  derive the index by rank among `row.parent.children` sorted by `y`: y order is correct among realized
+  rows, but a list taller than its viewport realizes only rows near the viewport (measured: opening at
+  cursor 30 of 40 keeps just "Goal 25..39" as children), so rank silently differs from the model index
+  and Enter activates the wrong item. `view.indexAt(row.x + 1, row.y + 1)` resolves through the view's
+  own spatial map — correct after recycling, in contentItem coordinates, no scene mapping involved.
 - **A Controls `TextField` does not expose the `TextInput` metrics.** Reading `contentX` or
   `availableHeight` off a `TextField` yields `undefined` — no load error, no warning — and every
   position computed from it collapses to `(0, 0)`. The capture field's date-word marks all piled up

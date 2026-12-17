@@ -26,15 +26,15 @@ TestCase {
         height: 520
         visible: true
         Rectangle {
-            id: anchor
+            id: menuAnchor
             objectName: "anchor"
             x: 40; y: 80; width: 160; height: 32
             color: Theme.surfaceRaised
         }
         PlannerPopup {
             id: menu
-            parent: anchor
-            trigger: anchor
+            parent: menuAnchor
+            trigger: menuAnchor
             width: 224
             onOpened: list.forceActiveFocus()
             contentItem: ListView {

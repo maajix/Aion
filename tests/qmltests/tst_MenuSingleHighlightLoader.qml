@@ -22,15 +22,15 @@ TestCase {
         height: 520
         visible: true
         Rectangle {
-            id: anchor
+            id: menuAnchor
             objectName: "anchor"
             x: 40; y: 80; width: 160; height: 32
             color: Theme.surfaceRaised
         }
         PlannerPopup {
             id: menu
-            parent: anchor
-            trigger: anchor
+            parent: menuAnchor
+            trigger: menuAnchor
             width: 224
             onOpened: list.forceActiveFocus()
             contentItem: ListView {
@@ -45,18 +45,20 @@ TestCase {
                     width: list.width
                     height: item ? item.implicitHeight : 0
                     sourceComponent: rowComp
+                    // Exactly the shipped goalFilters shape (Main.qml): the component lives inside
+                    // the delegate, so it can read the Loader's modelData — a file-level Component
+                    // cannot see ids declared in a delegate's inner component scope (the committed
+                    // version referenced rowDelegate from there and threw ReferenceError).
+                    Component {
+                        id: rowComp
+                        PlannerMenuItem {
+                            // Inside a Loader the attached ListView.view is unreliable; size to the delegate.
+                            width: rowDelegate.width
+                            label: rowDelegate.modelData
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    Component {
-        id: rowComp
-        PlannerMenuItem {
-            // Mirrors goalFilters: inside a Loader the row sizes to its Loader host, not to
-            // the attached view, exactly as shipped in Main.qml.
-            width: rowDelegate.width
-            label: rowDelegate.modelData
         }
     }
 

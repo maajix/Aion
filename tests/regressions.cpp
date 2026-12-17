@@ -277,6 +277,8 @@ private slots:
     void goalSelectPopupSingleHighlight();
     void focusedMenuHoverSingleHighlight();
     void captureHashGoalPickerSingleHighlight();
+    void menuHoverArrowSingleHighlight();
+    void hoverWritebackUsesModelIndex();
     void naturalDateCaptureFlow();
     void dateChipTabChain();
     void germanTranslationsCoverNewDateString();
@@ -3977,6 +3979,195 @@ void Regressions::captureHashGoalPickerSingleHighlight()
     QVERIFY(homeCapture);
     // Home's capture is the goal-work one: "#" alone must open the project picker.
     runBattery(homeField, homeCapture, "home capture");
+}
+
+// Issue #55 blocker B1 (independent review of PR #58): hover first, then arrow. The round-1
+// fix lets hover move the keyboard cursor so both paint reasons land on one row, but it never
+// silenced the `hovered` paint term once that cursor moved on: with the pointer resting on X,
+// pressing Down left X painted via ItemDelegate.hovered while Y started painting via the
+// cursor — measured painted=2 in appMenu and TimeEditor's goalOptions, de x dark/light. This
+// pins one paint source for the hover-then-arrow order at a real call site.
+void Regressions::menuHoverArrowSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("home"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *appMenu = window->findChild<QObject *>("appMenuPopup");
+    QVERIFY(appMenu);
+    QMetaObject::invokeMethod(appMenu, "open");
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() >= 4, 2000);
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::qWait(300);
+
+    // Hover row 2: the cursor moves onto it and exactly one row paints.
+    auto rows = menuRows(window->contentItem());
+    const QPoint rest = centerOf(rows.at(2));
+    QTest::mouseMove(window, rest);
+    QTest::mouseMove(window, rest + QPoint(1, 0)); // nudge: guarantees a delivered enter
+    QTRY_VERIFY(rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Arrow away while the pointer stays put. Red at PR #58 head: painted=2 — row 2 keeps its
+    // fill via `hovered`, row 3 lights up via the keyboard cursor.
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(menuRows(window->contentItem()).at(3)->property("highlighted").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Arrow back onto the row under the pointer: still exactly one fill.
+    QTest::keyClick(window, Qt::Key_Up);
+    QTRY_VERIFY(menuRows(window->contentItem()).at(2)->property("highlighted").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Leaving the menu hands the fill back without a residue.
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    QMetaObject::invokeMethod(appMenu, "close");
+    QTRY_VERIFY(!appMenu->property("visible").toBool());
+}
+
+// Issue #55 blocker B2 (independent review of PR #58): the hover writeback derived the model
+// index by rank among realized siblings. In a ListView taller than its viewport the rows above
+// it are not instantiated at all, so after scrolling TimeEditor's goalOptions (40 goals) to
+// "Goal 14" the row ranked 12: currentIndex landed on the wrong goal and Enter assigned the
+// wrong one — measured by the reviewer. This pins that hovering a row moves the cursor to that
+// row's model index, not its rank among realized delegates, through the shipped component in a
+// real scrolling popup.
+void Regressions::hoverWritebackUsesModelIndex()
+{
+    QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    QQmlComponent component(&engine);
+    component.setData(R"(import QtQuick
+import QtQuick.Controls
+import QtQuick.Window
+import "qrc:/"
+Window {
+    id: rootWindow
+    width: 420; height: 600; visible: true
+    property var clickedLabels: []
+    property var goalModel: Array.from({ length: 40 }, (_, i) => ({ title: "Goal " + i }))
+    Item { id: menuAnchor; x: 30; y: 60; width: 200; height: 32 }
+    PlannerPopup {
+        objectName: "goalMenu"
+        parent: menuAnchor
+        trigger: menuAnchor
+        width: 210
+        onOpened: goalList.forceActiveFocus()
+        contentItem: ListView {
+            objectName: "goalList"
+            id: goalList
+            currentIndex: 30
+            clip: true
+            spacing: 0
+            implicitHeight: Math.min(contentHeight, 6 * 32)
+            ScrollBar.vertical: ScrollBar {}
+            model: rootWindow.goalModel
+            Keys.onReturnPressed: currentItem?.clicked()
+            delegate: PlannerMenuItem {
+                required property var modelData
+                label: modelData.title
+                onClicked: rootWindow.clickedLabels.push(modelData.title)
+            }
+        }
+    }
+})", QUrl(QStringLiteral("qrc:/hover-writeback-index.qml")));
+    if (component.isError())
+        QFAIL(qPrintable(component.errorString()));
+    auto *window = qobject_cast<QQuickWindow *>(component.create());
+    QVERIFY(window);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *menu = window->findChild<QObject *>("goalMenu");
+    QVERIFY(menu);
+    QMetaObject::invokeMethod(menu, "open");
+    auto *list = window->findChild<QObject *>("goalList");
+    QVERIFY(list);
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() >= 6, 2000);
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::qWait(300);
+
+    // The view opens with its cursor deep in the model (currentIndex: 30 — like TimeEditor's
+    // goal menu opening on a remembered goal): the first layout realizes only rows around the
+    // cursor, so rows far above never exist among the view's children at all. That is the
+    // state where rank and model index diverge, reached without scroll timing games.
+    QTRY_VERIFY_WITH_TIMEOUT(list->property("contentY").toReal() > 200.0, 3000);
+    QTest::qWait(400);
+    const auto rows = menuRows(window->contentItem());
+    QVERIFY2(rows.size() < 40, qPrintable(QStringLiteral("realized rows: %1").arg(rows.size())));
+
+    // The hover target: a fully visible row, not the current one (its cursor paint would mask
+    // the defect), whose label index exceeds its rank among realized siblings (otherwise rank
+    // and index coincide and the writeback is not exercised).
+    QQuickItem *target = nullptr;
+    int modelIndex = -1;
+    {
+        const QPoint lc = centerOf(static_cast<QQuickItem *>(list));
+        const int current = list->property("currentIndex").toInt();
+        QList<QQuickItem *> sorted = rows;
+        std::sort(sorted.begin(), sorted.end(),
+                  [](QQuickItem *a, QQuickItem *b) { return a->y() < b->y(); });
+        for (int i = 0; i < sorted.size() && !target; ++i) {
+            const QString label = sorted.at(i)->property("label").toString();
+            static const QRegularExpression goalRx(QStringLiteral("^Goal (\\d+)$"));
+            const QRegularExpressionMatch match = goalRx.match(label);
+            if (!match.hasMatch())
+                continue;
+            const int index = match.captured(1).toInt();
+            const QPoint c = centerOf(sorted.at(i));
+            if (index > i && index != current
+                && qAbs(c.y() - lc.y()) < static_cast<QQuickItem *>(list)->height() / 2.0 - 8.0) {
+                target = sorted.at(i);
+                modelIndex = index;
+            }
+        }
+    }
+    QVERIFY2(target, "no realized row below the viewport top has model index above its rank");
+    // Newly realized delegates need hover armed too (same force as before the scroll), and the
+    // pointer must enter freshly: park it outside first. Then sweep the pointer down the row
+    // column until the target itself reports `hovered` — geometry-independent, since scene
+    // mappings through popups and scrolled content are exactly what this harness cannot trust.
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTest::qWait(150);
+    bool targetHovered = false;
+    for (int y = 24; y < window->height() - 8 && !targetHovered; y += 12) {
+        QTest::mouseMove(window, QPoint(135, y));
+        QTest::qWait(30);
+        targetHovered = target->property("hovered").toBool();
+    }
+    QVERIFY2(targetHovered, "sweeping the pointer down the popup never hovered the target row");
+    QTest::qWait(150);
+
+    // The cursor must land on the hovered row's model index — red at PR #58 head, where it
+    // landed on the rank among realized siblings instead.
+    QCOMPARE(list->property("currentIndex").toInt(), modelIndex);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Enter activates the row under the pointer, never its neighbour above in the realized set
+    // (the reviewer's wrong-goal assignment).
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!window->property("clickedLabels").toList().isEmpty());
+    QCOMPARE(window->property("clickedLabels").toList().last().toString(),
+             QStringLiteral("Goal %1").arg(modelIndex));
+
+    QMetaObject::invokeMethod(menu, "close");
 }
 
 QTEST_MAIN(Regressions)
