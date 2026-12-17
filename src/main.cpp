@@ -2,6 +2,7 @@
 #include "planner.h"
 #include "devicepreferences.h"
 #include "releaseupdates.h"
+#include "syncengine.h"
 
 #include <QApplication>
 #include <QDir>
@@ -89,11 +90,13 @@ int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &res
 
     DevicePreferences preferences(directory + "/preferences.ini");
     ReleaseUpdates releaseUpdates(app.applicationVersion());
+    SyncEngine syncEngine(&planner);
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/"));
     engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)}});
     auto *context = engine.rootContext();
     context->setContextProperty("planner", &planner);
+    context->setContextProperty("syncEngine", &syncEngine);
     auto *localizer = new Localizer(&engine);
     context->setContextProperty("localizer", localizer);
     context->setContextProperty("devicePreferences", &preferences);

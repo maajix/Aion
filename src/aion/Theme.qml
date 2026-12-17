@@ -101,6 +101,10 @@ QtObject {
     readonly property color alert: "#ef6a5a"
     readonly property color alertStrong: "#e5676a"
 
+    // Non-destructive caution (sync conflicts): amber, measured against both
+    // surfaces — #e0a458 on dark surface ≥ 8:1, #7c5310 on white ≥ 6:1.
+    readonly property color warnText: dark ? "#e0a458" : "#7c5310"
+
     // Text selection.
     readonly property color selection: "#755939"
     readonly property color selectionText: "#ffffff"

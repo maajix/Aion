@@ -14,6 +14,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QSysInfo>
 #include <QTimer>
 
 // Wire protocol this client speaks — must match the relay's RelayServer::protocolVersion().
@@ -224,6 +225,7 @@ QSqlDatabase SyncEngine::db() const
 
 QString SyncEngine::state() const { return stateValue; }
 bool SyncEngine::paired() const { return enabled(); }
+QString SyncEngine::suggestedDeviceName() const { return QSysInfo::machineHostName(); }
 QString SyncEngine::errorText() const { return errorTextValue; }
 qint64 SyncEngine::lastSyncMs() const { return lastSyncMsValue; }
 bool SyncEngine::conflictPossible() const { return conflict; }
@@ -410,6 +412,9 @@ void SyncEngine::startRound()
     if (!enabled() || roundRunning)
         return;
     roundRunning = true;
+    // The conflict flag reports the latest apply only — a resolved history
+    // must not keep the status line yellow forever.
+    conflict = false;
     setState(QStringLiteral("syncing"));
     pushBatch([this](bool ok) {
         if (ok)

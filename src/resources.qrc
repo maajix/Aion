@@ -34,6 +34,7 @@
     <file>RichNotes.qml</file>
     <file>PreferencesView.qml</file>
     <file>DataBackupSection.qml</file>
+    <file>SyncServerSection.qml</file>
     <file>AgendaTimeline.qml</file>
     <file>TimeEditor.qml</file>
     <file>WeeklyReview.qml</file>

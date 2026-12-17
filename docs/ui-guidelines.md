@@ -313,6 +313,13 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
 - **A shell that clamps its own height must remember what it clamped to** (`clampedHeight`) before
   restoring `implicitHeight`. Unconditionally assigning `height = implicitHeight` on re-placement
   collapses a popup whose size comes from a content binding (`Math.min(count, 8) * rowHeight`).
+- **A custom component must alias every property call sites assign.** A hand-rolled `Field` (a
+  `Rectangle` wrapping a `TextInput`) rejected `validator:` and `inputMethodHints:` at load —
+  `Cannot assign to non-existent property` — and took the whole window down with it, because one
+  broken type makes every screen that instantiates it fail. Same for properties that simply do not
+  exist (`Accessible.live` is not a thing in Qt 6.8). The failure surfaces only as `QWARN` lines, so
+  a suite grepped to `^FAIL|Totals` shows dozens of unexplained `rootObjects().isEmpty()` failures —
+  check the QWARN output first.
 
 ## Icons
 
@@ -392,6 +399,11 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   screen (`Add goal`, the undo label `Task deleted`) had been missing for releases — all three were
   only caught by screenshotting the `de` column of the matrix. Every `qsTr`/`tr` addition needs its
   map entry, and dead entries for strings that were renamed away get deleted in the same change.
+- **Count strings need number-independent wording.** `Offline · %1 changes waiting` shipped as
+  „Offline · 1 Änderungen warten" — wrong in German at exactly the count a screenshot is most likely
+  to show. The translation map has no plural forms, so either word around the number („Offline",
+  with the detail next to it) or phrase the placeholder so any count reads right; never `%n` unless
+  the map mechanism actually supports plurals.
 
 ## Verifying a UI change
 

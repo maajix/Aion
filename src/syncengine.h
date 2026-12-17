@@ -32,6 +32,7 @@ class SyncEngine : public QObject
     Q_OBJECT
     Q_PROPERTY(QString state READ state NOTIFY statusChanged)
     Q_PROPERTY(bool paired READ paired NOTIFY statusChanged)
+    Q_PROPERTY(QString serverAddress READ serverAddress NOTIFY statusChanged)
     Q_PROPERTY(QString errorText READ errorText NOTIFY statusChanged)
     Q_PROPERTY(qint64 lastSyncMs READ lastSyncMs NOTIFY statusChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY statusChanged)
@@ -44,6 +45,7 @@ public:
     // offline — server unreachable, changes stack up; error — attention needed.
     QString state() const;
     bool paired() const;
+    QString serverAddress() const { return serverUrl; }
     QString errorText() const;
     qint64 lastSyncMs() const;
     int pendingCount() const;         // local rows waiting to be pushed
@@ -53,6 +55,8 @@ public:
     // the one-time code shown by the server. The TLS certificate is pinned
     // trust-on-first-use during this call.
     Q_INVOKABLE void pair(const QString &url, const QString &code, const QString &deviceName);
+    // This machine's name, offered as the default device label when pairing.
+    Q_INVOKABLE QString suggestedDeviceName() const;
     Q_INVOKABLE void unpair();
     Q_INVOKABLE void syncNow();
 
