@@ -436,6 +436,7 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
     if (method == "POST" && path == "/push") {
         const auto request = parseObject(body);
         const auto array = request.value("ops").toArray();
+        const qint64 headBefore = head();
         QJsonArray applied, duplicates;
         qint64 ownLastSeq = 0;
         QSqlQuery exists(db);
@@ -454,7 +455,8 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
             if (exists.exec() && exists.next()) {
                 // Duplicate push of an already-buffered op — at-least-once
                 // clients may resend after a lost response; recognised, not
-                // re-inserted.
+                // re-inserted. The sender has seen its own op either way.
+                ownLastSeq = qMax(ownLastSeq, exists.value(0).toLongLong());
                 duplicates.append(opId);
                 continue;
             }
@@ -478,13 +480,23 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
                 ownLastSeq = qMax(ownLastSeq, seq.value(0).toLongLong());
             applied.append(opId);
         }
-        // Implicit ack: the sender has obviously seen its own ops.
+        // Implicit ack: the sender has obviously seen its own ops — but only
+        // when it had already pulled everything up to head before pushing.
+        // Otherwise another device's ops still sit undelivered below the new
+        // seq, and jumping past them would purge data never handed out
+        // (the multi-device trap of ack-on-send).
         if (ownLastSeq > 0) {
-            QSqlQuery cursor(db);
-            cursor.prepare("UPDATE devices SET cursor=MAX(cursor,?) WHERE id=?");
-            cursor.addBindValue(ownLastSeq);
-            cursor.addBindValue(deviceId);
-            cursor.exec();
+            QSqlQuery state(db);
+            state.prepare("SELECT cursor FROM devices WHERE id=?");
+            state.addBindValue(deviceId);
+            const bool caughtUp = state.exec() && state.next() && state.value(0).toLongLong() >= headBefore;
+            if (caughtUp) {
+                QSqlQuery cursor(db);
+                cursor.prepare("UPDATE devices SET cursor=MAX(cursor,?) WHERE id=?");
+                cursor.addBindValue(ownLastSeq);
+                cursor.addBindValue(deviceId);
+                cursor.exec();
+            }
             QSqlQuery headMeta(db);
             headMeta.prepare("UPDATE meta SET value=? WHERE key='head' AND CAST(value AS INTEGER) < ?");
             headMeta.addBindValue(QString::number(ownLastSeq));
@@ -495,6 +507,15 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
         *status = 200;
         QJsonObject result{{"ok", true}, {"applied", applied}, {"duplicates", duplicates}};
         result.insert("head", static_cast<double>(head()));
+        // The sender's authoritative cursor after the (possibly skipped) implicit
+        // ack — clients adopt it so push and pull stay on one number line.
+        {
+            QSqlQuery state(db);
+            state.prepare("SELECT cursor FROM devices WHERE id=?");
+            state.addBindValue(deviceId);
+            if (state.exec() && state.next())
+                result.insert("cursor", static_cast<double>(state.value(0).toLongLong()));
+        }
         return jsonResponse(*status, result);
     }
 

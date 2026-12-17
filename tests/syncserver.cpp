@@ -366,6 +366,26 @@ private slots:
         QCOMPARE(call(relay.port(), "GET", "/pull?since=0", {}, a).json.value("ops").toArray().size(), 1);
     }
 
+    void interleavedPushesNeverSkipUndeliveredOps()
+    {
+        QTemporaryDir dir;
+        RelayServer relay;
+        QVERIFY(relay.start(dir.path(), "127.0.0.1", 0));
+        const auto a = pairDevice(relay, "desktop").json.value("token").toString();
+        const auto b = pairDevice(relay, "laptop").json.value("token").toString();
+
+        // B pushes while caught up — its implicit ack may raise its cursor.
+        call(relay.port(), "POST", "/push", {{"ops", QJsonArray{makeOp("b:1", "tasks", "1")}}}, b);
+        // A never pulled, then pushes too: an unconditional implicit ack would
+        // jump A's cursor past seq 1 and let the purge drop B's op undelivered.
+        const auto pushA = call(relay.port(), "POST", "/push", {{"ops", QJsonArray{makeOp("a:1", "tasks", "2")}}}, a);
+        QCOMPARE(storedOps(dir.path()), 2LL);
+        // A's ack was skipped — both ops are still there for it to pull.
+        QVERIFY(pushA.json.value("cursor").toDouble() < pushA.json.value("head").toDouble());
+        const auto pulled = call(relay.port(), "GET", "/pull?since=0", {}, a).json.value("ops").toArray();
+        QCOMPARE(pulled.size(), 2);
+    }
+
     void cursorBelowFloorIsAnExplicitError()
     {
         QTemporaryDir dir;

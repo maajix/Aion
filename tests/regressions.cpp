@@ -2,10 +2,13 @@
 #include "localizer.h"
 #include "planner.h"
 #include "releaseupdates.h"
+#include "syncengine.h"
+#include "syncserver/relayserver.h"
 
 #include <QDesktopServices>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -16,6 +19,9 @@
 #include <QScopeGuard>
 #include <QSqlQuery>
 #include <QSqlRecord>
+#include <QSslSocket>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
@@ -241,6 +247,15 @@ private slots:
     void taskWithSessionsNeverHardDeleted();
     void sortKeyOrderStableAfterMove();
     void planListOrderInUi();
+    void syncDisabledLeavesEverythingAlone();
+    void syncEndToEndTaskAppearsOnTheOtherDevice();
+    void syncConsolidatesOfflineEditsWithoutDuplicates();
+    void syncPropagatesHardDeletes();
+    void syncSessionRulesCloseOnlyAndInfoChannel();
+    void syncFocusStateValidityAfterRemoteDelete();
+    void syncRefusesProtocolMismatch();
+    void syncTlsPinningRejectsDifferentCertificate();
+    void syncBelowPurgeFloorDemandsBootstrap();
 };
 
 void Regressions::signedReleaseAssets()
@@ -3004,6 +3019,250 @@ void Regressions::sortKeyOrderStableAfterMove()
     QCOMPARE(titles(), QStringList({"Delta", "Charlie", "Alpha", "Bravo"}));
 }
 
+// --- issue #35 phase 2 (M2): client sync engine -----------------------------------
+
+namespace {
+
+// Pair an engine with a local relay and wait for the result.
+bool pairEngine(SyncEngine &engine, RelayServer &relay)
+{
+    QSignalSpy spy(&engine, &SyncEngine::pairFinished);
+    engine.pair(QStringLiteral("http://127.0.0.1:%1").arg(relay.port()), relay.pairingCode(),
+                QStringLiteral("test-device"));
+    return spy.wait(5000) && spy.takeFirst().at(0).toBool();
+}
+
+// One full sync round (push, pull, apply, ack) — the timer loop's manual twin.
+bool syncOnce(SyncEngine &engine)
+{
+    QSignalSpy spy(&engine, &SyncEngine::syncFinished);
+    engine.syncNow();
+    const bool ok = spy.wait(8000) && spy.takeFirst().at(0).toBool();
+    if (!ok)
+        qWarning() << "sync round failed:" << engine.errorText();
+    return ok;
+}
+
+// Throwaway self-signed certificate (SAN IP:127.0.0.1), same recipe as the relay suite.
+bool makeThrowawayCert(const QString &dir, const QString &base)
+{
+    QProcess gen;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.remove("LD_LIBRARY_PATH");
+    env.remove("LIBRARY_PATH");
+    gen.setProcessEnvironment(env);
+    gen.start("openssl", {"req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                          "-addext", "subjectAltName=IP:127.0.0.1",
+                          "-nodes", "-days", "1", "-subj", "/CN=aion-test",
+                          "-keyout", dir + "/" + base + "-key.pem", "-out", dir + "/" + base + ".pem"});
+    return gen.waitForFinished(15000) && gen.exitStatus() == QProcess::NormalExit && gen.exitCode() == 0;
+}
+
+// Minimal HTTP stub answering every request with a protocol mismatch (426).
+struct MismatchStub
+{
+    QTcpServer server;
+    MismatchStub()
+    {
+        QObject::connect(&server, &QTcpServer::newConnection, [this] {
+            auto *sock = server.nextPendingConnection();
+            QObject::connect(sock, &QTcpSocket::readyRead, sock, [sock] {
+                const QByteArray body = "{\"error\":\"protocol_mismatch\",\"server_protocol\":99}";
+                sock->write("HTTP/1.1 426 Upgrade Required\r\nContent-Type: application/json\r\n"
+                            "X-Aion-Sync-Protocol: 99\r\nContent-Length: " +
+                            QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
+                sock->flush();
+                sock->disconnectFromHost();
+            }, Qt::SingleShotConnection);
+        });
+    }
+};
+
+// Count of synchronised rows, straight from the file — what a device really holds.
+qint64 tableCount(const QString &path, const QString &table)
+{
+    return rawScalar(path, QStringLiteral("SELECT COUNT(*) AS c FROM %1").arg(table), "c");
+}
+
+} // namespace
+
+void Regressions::syncDisabledLeavesEverythingAlone()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    SyncEngine engine(&planner);
+    QCOMPARE(engine.state(), QStringLiteral("off"));
+    QVERIFY(!engine.paired());
+
+    // Everyday work proceeds untouched …
+    QVERIFY(planner.saveTask(0, {{"title", "No server"}, {"day", planner.today()}}));
+    QVERIFY(planner.setColorTag("#ff8800", "Urgent"));
+    QCOMPARE(engine.state(), QStringLiteral("off"));
+
+    // … and nothing of the sync machinery ever touches the database (criterion 5:
+    // without a configured server Aion behaves exactly as before).
+    QStringList names;
+    for (const auto &entry : rawRows(path, "SELECT name FROM sqlite_master WHERE name LIKE 'sync\\_%' ESCAPE '\\'"))
+        names << entry.toMap().value("name").toString();
+    names.removeAll("sync_meta"); // the phase-1 config store — not a sync trace
+    QVERIFY2(names.isEmpty(), qPrintable(names.join(", ")));
+}
+
+void Regressions::syncEndToEndTaskAppearsOnTheOtherDevice()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    QVERIFY(a.saveTask(0, {{"title", "Shared plan"}, {"day", a.today()}}));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+
+    // Criterion 1: B shows A's task without any manual step.
+    QCOMPARE(findRow(b.tasks(), "title", "Shared plan").value("title").toString(),
+             QStringLiteral("Shared plan"));
+    // And the buffer is empty again — ephemeral by model.
+    QVERIFY(relay.statusJson().value("complete").toBool());
+}
+
+void Regressions::syncConsolidatesOfflineEditsWithoutDuplicates()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    // Shared starting point.
+    QVERIFY(a.saveTask(0, {{"title", "Meeting"}, {"day", a.today()}}));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+
+    // Both edit offline: B renames first and adds its own task …
+    const int sharedOnB = findRow(b.tasks(), "title", "Meeting").value("id").toInt();
+    QVERIFY(sharedOnB > 0);
+    QVERIFY(b.saveTask(sharedOnB, {{"title", "B rename"}, {"day", b.today()}}));
+    QVERIFY(b.saveTask(0, {{"title", "B own"}, {"day", b.today()}}));
+    QTest::qWait(5); // distinct wall-clock instant for the later edit
+    // … and A renames later, plus its own task.
+    const int sharedOnA = findRow(a.tasks(), "title", "Meeting").value("id").toInt();
+    QVERIFY(a.saveTask(sharedOnA, {{"title", "A rename"}, {"day", a.today()}}));
+    QVERIFY(a.saveTask(0, {{"title", "A own"}, {"day", a.today()}}));
+
+    // Consolidate: A pushes, B pulls and pushes back, A pulls B's creation.
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    QVERIFY(syncOnce(engineA));
+
+    // Criterion 2: one consolidated state — the later rename wins (LWW),
+    // both devices created their own rows without id collisions, no duplicates.
+    QCOMPARE(findRow(a.tasks(), "title", "A rename").value("id").toInt(), sharedOnB);
+    QCOMPARE(findRow(b.tasks(), "title", "A rename").value("id").toInt(), sharedOnB);
+    QVERIFY(!findRow(a.tasks(), "title", "B own").isEmpty());
+    QVERIFY(!findRow(b.tasks(), "title", "A own").isEmpty());
+    QCOMPARE(tableCount(dirA.filePath("planner.sqlite3"), "tasks"), 3LL);
+    QCOMPARE(tableCount(dirB.filePath("planner.sqlite3"), "tasks"), 3LL);
+}
+
+void Regressions::syncPropagatesHardDeletes()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    QVERIFY(a.saveGoal(0, "Retire", "", "#809950", ""));
+    QVERIFY(a.setColorTag("#ff0000", "Coral"));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    QCOMPARE(findRow(b.goals(), "title", "Retire").value("title").toString(), QStringLiteral("Retire"));
+
+    // Criterion 3: hard deletes travel as tombstones and remove the row everywhere.
+    const int goalOnA = findRow(a.goals(), "title", "Retire").value("id").toInt();
+    QVERIFY(goalOnA > 0);
+    QVERIFY(a.removeGoal(goalOnA));
+    QVERIFY(a.setColorTag("#ff0000", ""));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+
+    QVERIFY(findRow(b.goals(), "title", "Retire").isEmpty());
+    for (const auto &tag : b.colorTags())
+        QVERIFY(tag.toMap().value("color").toString() != QStringLiteral("#ff0000"));
+}
+
+void Regressions::syncSessionRulesCloseOnlyAndInfoChannel()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    QVERIFY(a.saveTask(0, {{"title", "Deep"}, {"day", a.today()}}));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    const int task = findRow(b.tasks(), "title", "Deep").value("id").toInt();
+    QVERIFY(task > 0);
+
+    // A closed session travels and counts into B's bookings (criterion 4).
+    QVERIFY(a.startFocus(task));
+    const int session = a.active().value("sessionId").toInt();
+    QTest::qWait(5);
+    QVERIFY(a.stopCurrentFocus(session));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    QCOMPARE(b.loggedSessions(task).size(), 1);
+
+    // Re-opening on the sender must never travel (unique one_focus trap): wipe
+    // ended away with a raw write and bump past B's stamp.
+    const auto pathA = dirA.filePath("planner.sqlite3");
+    QVERIFY(execute(pathA, QStringLiteral(
+        "UPDATE sessions SET ended=NULL, updated_at=(SELECT CAST(value AS INTEGER) FROM sync_meta WHERE key='hlc')+1000000 WHERE id=%1").arg(session)));
+    QVERIFY(syncOnce(engineA)); // the open session must not be pushed …
+    QVERIFY(syncOnce(engineB)); // … so B keeps it closed
+
+    QCOMPARE(tableCount(dirB.filePath("planner.sqlite3"), "sessions"), 1LL);
+    QVERIFY2(rawScalar(pathA, QStringLiteral("SELECT ended IS NULL AS v FROM sessions WHERE id=%1").arg(session), "v") == 1,
+             "sender kept its reopen locally");
+
+    // Rule 5: the open session is visible to others as reported info — never as a sync op.
+    bool seenRunning = false;
+    for (const auto &entry : relay.statusJson().value("devices").toArray()) {
+        const auto row = entry.toObject();
+        if (row.contains("running_task")) {
+            QCOMPARE(row.value("running_task").toDouble(), static_cast<double>(task));
+            seenRunning = true;
+        }
+    }
+    QVERIFY2(seenRunning, "running session must appear on the info channel");
+}
+
 void Regressions::planListOrderInUi()
 {
     QTemporaryDir directory;
@@ -3265,6 +3524,120 @@ void Regressions::commandPaletteSingleHighlight()
     QTRY_VERIFY(!cursorRow->property("hovered").toBool());
     QTest::qWait(250);
     QCOMPARE(painted(collectRows()), 1);
+}
+
+void Regressions::syncFocusStateValidityAfterRemoteDelete()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    QVERIFY(a.saveTask(0, {{"title", "Doomed"}, {"day", a.today()}}));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    const int doomed = findRow(a.tasks(), "title", "Doomed").value("id").toInt();
+
+    // A focuses the task; B deletes it meanwhile.
+    QVERIFY(a.startFocus(doomed));
+    const int doomedOnB = findRow(b.tasks(), "title", "Doomed").value("id").toInt();
+    QVERIFY(b.removeTask(doomedOnB));
+    QVERIFY(syncOnce(engineB));
+
+    // Rule 6: after applying, A's focus_state must not keep the invalid id.
+    QVERIFY(syncOnce(engineA));
+    QVERIFY2(a.active().isEmpty() || a.active().value("task").toInt() != doomed,
+             "focus_state must drop a task id that sync invalidated");
+}
+
+void Regressions::syncRefusesProtocolMismatch()
+{
+    MismatchStub stub;
+    QVERIFY(stub.server.listen(QHostAddress(QHostAddress::SpecialAddress::LocalHost), 0));
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    SyncEngine engine(&planner);
+
+    // Criterion 6: a mismatching protocol version blocks pairing with a clear message.
+    QSignalSpy spy(&engine, &SyncEngine::pairFinished);
+    engine.pair(QStringLiteral("http://127.0.0.1:%1").arg(stub.server.serverPort()), "123456", "x");
+    QVERIFY(spy.wait(5000));
+    const auto args = spy.takeFirst();
+    QVERIFY(!args.at(0).toBool());
+    QVERIFY2(args.at(1).toString().contains("protocol", Qt::CaseInsensitive), qPrintable(args.at(1).toString()));
+    QCOMPARE(engine.state(), QStringLiteral("error"));
+    QVERIFY(!engine.paired());
+}
+
+void Regressions::syncTlsPinningRejectsDifferentCertificate()
+{
+    if (!QSslSocket::supportsSsl())
+        QSKIP("no TLS backend on this machine");
+    QTemporaryDir relayDir, directory, certDir;
+    QVERIFY(makeThrowawayCert(certDir.path(), "one"));
+    QVERIFY(makeThrowawayCert(certDir.path(), "two"));
+
+    RelayServer *first = new RelayServer;
+    QVERIFY(first->start(relayDir.path(), "127.0.0.1", 0,
+                         certDir.filePath("one.pem"), certDir.filePath("one-key.pem")));
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    SyncEngine engine(&planner);
+
+    // Pairing over TLS pins the certificate (trust-on-first-use) …
+    QSignalSpy spy(&engine, &SyncEngine::pairFinished);
+    engine.pair(QStringLiteral("https://127.0.0.1:%1").arg(first->port()), first->pairingCode(), "x");
+    QVERIFY(spy.wait(8000));
+    QVERIFY2(spy.takeFirst().at(0).toBool(), "pairing over TLS with the shown code must succeed");
+    QVERIFY(syncOnce(engine)); // … and later rounds work against the pinned certificate.
+
+    // Criterion 6: a different certificate (impostor) is rejected, loudly.
+    // The original relay must truly die — QNAM would otherwise reuse its live
+    // keep-alive connection and never see the impostor's handshake.
+    const quint16 port = first->port();
+    delete first;
+    QTest::qWait(50);
+    RelayServer second;
+    QVERIFY(second.start(relayDir.path(), "127.0.0.1", port,
+                         certDir.filePath("two.pem"), certDir.filePath("two-key.pem")));
+    QVERIFY(!syncOnce(engine));
+    QVERIFY2(engine.errorText().contains("certificate", Qt::CaseInsensitive), qPrintable(engine.errorText()));
+}
+
+void Regressions::syncBelowPurgeFloorDemandsBootstrap()
+{
+    QTemporaryDir relayDir, dirA, dirB, dirC;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    // One change, fully synced — the ephemeral server purges it (floor moves up).
+    QVERIFY(a.saveTask(0, {{"title", "Gone from buffer"}, {"day", a.today()}}));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+    QVERIFY(relay.statusJson().value("complete").toBool());
+
+    // A freshly paired third device starts at cursor 0 behind the purge floor:
+    // never silently skip deltas — demand an explicit bootstrap instead.
+    Planner c(dirC.filePath("planner.sqlite3"));
+    QVERIFY(c.ready());
+    SyncEngine engineC(&c);
+    QVERIFY(pairEngine(engineC, relay));
+    QVERIFY(!syncOnce(engineC));
+    QVERIFY2(engineC.errorText().contains("bootstrap", Qt::CaseInsensitive), qPrintable(engineC.errorText()));
 }
 
 QTEST_MAIN(Regressions)

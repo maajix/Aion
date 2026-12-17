@@ -21,8 +21,9 @@ class QTcpSocket;
 // client pins during pairing):
 //   POST /pair              {name, code} → {device_id, token, id_base}
 //   POST /push              {ops:[…]}    → writes ops, raises the sender's
-//                                          cursor to its own seq (implicit
-//                                          ack), then purges
+//                                          cursor to its own seq only when it
+//                                          was caught up before the push (safe
+//                                          implicit ack), then purges
 //   GET  /pull?since=<seq>               → repeatable at-least-once feed of
 //                                          ops with seq > since; below the
 //                                          purge floor: 409 cursor_below_floor
