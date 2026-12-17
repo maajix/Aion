@@ -389,6 +389,8 @@ ApplicationWindow {
 
     PlannerPopup {
         id: goalFilters
+        // Test hooks (#55): a focused menu's painting is guarded against the real call site.
+        objectName: "goalFiltersPopup"
         alignRight: true
         gap: 6
         width: 224
@@ -777,6 +779,8 @@ ApplicationWindow {
 
     PlannerPopup {
         id: appMenu
+        // Test hook (#55): second focused-menu call site with a plain (non-Loader) delegate.
+        objectName: "appMenuPopup"
         parent: appMenuButton
         trigger: appMenuButton
         alignRight: true
@@ -908,6 +912,7 @@ ApplicationWindow {
 
                         PlannerButton {
                             id: filterButton
+                            objectName: "planFilterButton" // test hook (#55)
                             visible: window.page === "plan"
                             iconName: "filter"
                             padding: 7
@@ -1205,6 +1210,8 @@ ApplicationWindow {
                                             }
                                             PlannerButton {
                                                 id: sectionAction
+                                                // Test hook (#55): open the real goalFilters popup by clicking.
+                                                objectName: "goalFilterButton"
                                                 iconName: modelData === "goal" ? "filter" : window.showOther ? "eye-off" : "eye"
                                                 padding: 7
                                                 implicitHeight: 32

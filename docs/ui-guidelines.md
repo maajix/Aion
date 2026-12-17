@@ -134,6 +134,26 @@ it is a list of the ways this interface specifically fails.
   no environment luck), then move the pointer; that is how `captureSuggestionSingleHighlight` stays
   red without the fix. CI additionally runs the whole regression suite with
   `QT_QUICK_CONTROLS_HOVER_ENABLED=1` so desktop hover cannot hide a regression.
+- **In focused menus, hover moves the cursor — it never paints beside it.** A focused menu popup
+  painted its current row (`isCurrentItem && view.activeFocus`) while `ItemDelegate` lit the hovered
+  one: pointer on one row, arrows on another, two selected (issue #55 class B — appMenu, TimeEditor's
+  goal menu; fixed centrally in `PlannerMenuItem`). A menu has one cursor, so hovering writes
+  `view.currentIndex` (gated on `delegateHoverEnabled` and `view.activeFocus`) **and the hover fill is
+  suppressed while the view is focused** — one paint source per list in both orders: hover-then-arrow
+  must not leave the row under a resting pointer painting next to the keyboard cursor (measured at the
+  first fix, which only equalized the two but kept the hover term alive), and arrow-then-hover likewise.
+  Measured dead ends on Qt 6.8 first: a binding scanning siblings over `ListView.view.children` is
+  never re-evaluated when a sibling's `hovered` flips (dynamic member access registers no dependency);
+  QQuickItem rejects added properties, so no view or popup can hold a shared hover claim; a
+  `HoverHandler` reparented onto the view at runtime works but crashes `QQmlData::destroyed` during
+  popup teardown (the desktopFlows segfault), and one created via `createObject` never registers as an
+  input handler. Delegate properties (`index`, `modelData`) are visible only at the instantiation
+  site — bare `index` throws and `row.index` is `undefined` inside a separate-file type. Do **not**
+  derive the index by rank among `row.parent.children` sorted by `y`: y order is correct among realized
+  rows, but a list taller than its viewport realizes only rows near the viewport (measured: opening at
+  cursor 30 of 40 keeps just "Goal 25..39" as children), so rank silently differs from the model index
+  and Enter activates the wrong item. `view.indexAt(row.x + 1, row.y + 1)` resolves through the view's
+  own spatial map — correct after recycling, in contentItem coordinates, no scene mapping involved.
 - **A Controls `TextField` does not expose the `TextInput` metrics.** Reading `contentX` or
   `availableHeight` off a `TextField` yields `undefined` — no load error, no warning — and every
   position computed from it collapses to `(0, 0)`. The capture field's date-word marks all piled up
@@ -283,6 +303,7 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   motion *move* the shared state (command palette's `commands.trackPointer`, gated on the scene position actually
   changing so a scroll under a resting cursor steals nothing), or suppress the selection fill while any row is
   hovered (`hoverCount` per Repeater in `TaskEditor.qml`). A row's own hover never paints next to the current index.
+  Menu popups with `PlannerMenuItem` adopt the write-back shape inside the row itself (hover sets `view.currentIndex`).
 - **Hover-dependent acceptance needs hover switched on in the test.** Offscreen harnesses start without
   `QT_QUICK_CONTROLS_HOVER_ENABLED`, so a delegate that only lights on hover never lights — #30's first repair was
   reviewed against exactly this blind spot. Tests for selection rows set `hoverEnabled` on every delegate themselves

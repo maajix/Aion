@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Menus and dropdowns no longer show two selected rows at once: moving through the app menu, the goal filters or a goal dropdown with the arrow keys while the mouse pointer rested on another row used to light both — one under the pointer, one at the keyboard cursor. Hovering now *moves* the selection instead of painting beside it, the way native menus do, so there is always exactly one highlighted row and Enter acts on what you point at — in either order: hover first and arrow away afterwards leaves only the keyboard cursor lit. Manual check: open the ☰ menu (top right), press ↓ twice, then hover a different entry — only the hovered one lights up, and Enter runs it; the same holds for a goal dropdown in the editor.
 - Aion now backs up your plans automatically: once a day on first start after 24 hours without a backup, and before every app update that changes the database. Snapshots live in `~/.local/share/aion/backups/` and are readable only by your user.
 - The settings page has a new **Data backup** section: create a backup by hand, browse the stored snapshots, restore any of them (with a confirmation that explains what would be lost), or open the backup folder to copy snapshots off the machine.
 - Restoring keeps the state it replaces as a "Before restore" snapshot, so a restore can itself be undone; backups from newer app versions are refused instead of downgraded.

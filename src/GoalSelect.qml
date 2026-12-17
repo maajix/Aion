@@ -51,6 +51,12 @@ ComboBox {
         label: select.textAt(index)
         selected: select.currentIndex === index
         active: select.highlightedIndex === index
+        // One paint source (issue #55, same rule as the quick-capture picker): with desktop
+        // hover effects on, ItemDelegate.hovered would light the row under a resting pointer
+        // next to the keyboard's highlighted row — two rows look selected at once. Hover does
+        // not need its own fill anyway: Qt already moves `highlightedIndex` onto the hovered
+        // row, so the pointer keeps steering while `active` alone paints.
+        delegateHoverEnabled: false
     }
 
     popup: PlannerPopup {
