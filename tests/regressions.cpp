@@ -11,6 +11,7 @@
 #include <QHostAddress>
 #include <QJsonDocument>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
@@ -171,6 +172,53 @@ QPoint centerOf(QQuickItem *item)
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
 }
 
+// ---- #55 helpers: single-paint measurements over PlannerMenuItem lists -----------------
+
+// Every visible PlannerMenuItem row under `root`, top to bottom — the same walk the
+// capture-suggestion guards use, shared by the new suites.
+QVector<QQuickItem *> menuRows(QQuickItem *root)
+{
+    QVector<QQuickItem *> rows;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *it) {
+        if (QString(it->metaObject()->className()).contains(QStringLiteral("PlannerMenuItem"))
+            && it->isVisible())
+            rows.append(it);
+        for (auto *c : it->childItems())
+            walk(c);
+    };
+    walk(root);
+    std::sort(rows.begin(), rows.end(), [](QQuickItem *a, QQuickItem *b) {
+        return a->mapToScene(QPointF(0, 0)).y() < b->mapToScene(QPointF(0, 0)).y(); });
+    return rows;
+}
+
+// Rows painting a selection background: the fill is a Rectangle whose color animates
+// between transparent and Theme.fillHover, so any non-zero alpha counts — crossfade
+// included. Callers settle with qWait() first. This is what the eye sees; the delegate's
+// own `highlighted` flag can stay false while ItemDelegate paints an uncounted fill.
+int paintedMenuRows(const QVector<QQuickItem *> &rows)
+{
+    int n = 0;
+    for (auto *row : rows) {
+        auto *bg = qvariant_cast<QQuickItem *>(row->property("background"));
+        if (bg && bg->property("color").value<QColor>().alpha() > 0)
+            ++n;
+    }
+    return n;
+}
+
+// Turn on each row's own hover painting — the desktop situation with hover effects enabled
+// (QT_QUICK_CONTROLS_HOVER_ENABLED=1). Offscreen runs default ItemDelegate to hover-off,
+// so without this step a suite never sees the second paint source and passes while the
+// defect stands on the desktop. Set per delegate, not via environment: the red must not
+// depend on how the process happens to be launched.
+void armMenuHover(const QVector<QQuickItem *> &rows)
+{
+    for (auto *row : rows)
+        row->setProperty("hoverEnabled", true);
+}
+
+
 // Load Main.qml the way main.cpp wires it, so a slot can drive the real window.
 QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, DevicePreferences &preferences)
 {
@@ -226,6 +274,9 @@ private slots:
     void captureSuggestionScrollUnderRestingCursor();
     void editorGoalRowsSingleHighlight();
     void commandPaletteSingleHighlight();
+    void goalSelectPopupSingleHighlight();
+    void focusedMenuHoverSingleHighlight();
+    void captureHashGoalPickerSingleHighlight();
     void naturalDateCaptureFlow();
     void dateChipTabChain();
     void germanTranslationsCoverNewDateString();
@@ -3656,6 +3707,276 @@ void Regressions::syncBelowPurgeFloorDemandsBootstrap()
     QVERIFY(pairEngine(engineC, relay));
     QVERIFY(!syncOnce(engineC));
     QVERIFY2(engineC.errorText().contains("bootstrap", Qt::CaseInsensitive), qPrintable(engineC.errorText()));
+}
+
+// Issue #55 class A: the GoalSelect popup (PreferencesView ×4, GoalEditor, TaskEditor's
+// anchored goal picker) painted two rows at once — hovering row X lit it via
+// ItemDelegate.hovered while an arrow key moved the ComboBox's highlightedIndex to Y, which
+// then painted via `active` with the pointer still resting on X. This guard loads the real
+// component and demands exactly one painted row after every hover/key mix; the TaskEditor
+// goal ROWS (compact + modal repeaters) have their own guard from PR #56 (untouched).
+// Red at rc4 (v0.1.6-rc4, 1518c11): hover row 1 + Down → painted=2, rowAlpha=[0,100,100,0,0].
+void Regressions::goalSelectPopupSingleHighlight()
+{
+    // The component stands alone here: GoalSelect is a plain ComboBox needing no planner
+    // context, exactly as PreferencesView and GoalEditor instantiate it. Loaded through the
+    // resource import path so it is the shipped qrc:/GoalSelect.qml under test.
+    QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    QQmlComponent component(&engine);
+    component.setData(R"(import QtQuick
+import QtQuick.Window
+import "qrc:/"
+Window { width: 420; height: 600; visible: true
+  Column { anchors.fill: parent
+    Item { width: 1; height: 150 }
+    GoalSelect { objectName: "goalSelect"; width: 300; currentIndex: 0
+      model: ["alpha","beta","gamma","delta","epsilon"] }
+    Item { width: 1; height: 150 } } })", QUrl("qrc:/goalselect-single-highlight.qml"));
+    if (component.isError())
+        QFAIL(qPrintable(component.errorString()));
+    auto *window = qobject_cast<QQuickWindow *>(component.create());
+    QVERIFY(window);
+    window->show();
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    window->requestActivate();
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *goalSelect = window->findChild<QQuickItem *>("goalSelect");
+    QVERIFY(goalSelect);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(goalSelect));
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() == 5, 2000);
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::qWait(300);
+
+    // Opened with the remembered selection: exactly one row paints.
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Hover takes the ComboBox's highlightedIndex over (measured on Qt 6.8): still one.
+    auto rows = menuRows(window->contentItem());
+    QTest::mouseMove(window, centerOf(rows.at(2)));
+    QTest::mouseMove(window, centerOf(rows.at(2)) + QPoint(1, 0)); // nudge: guarantees a delivered enter
+    QTRY_VERIFY(rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Arrow onto the next row while the pointer rests on the row it entered — GS-c2. Before
+    // the fix: X keeps painting via `hovered` and Y starts painting via `active`.
+    QTest::keyClick(window, Qt::Key_Down);
+    QTRY_VERIFY(goalSelect->property("highlightedIndex").toInt() >= 3);
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Leaving the popup hands the single fill back to the selection.
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!menuRows(window->contentItem()).at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+}
+
+// Issue #55 class B: menu popups that grab active focus on open painted two rows at once —
+// the row at currentIndex paints via `isCurrentItem && view.activeFocus`, and a pointer
+// resting on another row lights it via ItemDelegate.hovered. Guards both real call sites:
+// appMenu (plain PlannerMenuItem delegates, strict one-paint) and goalFilters on Home
+// (Loader-wrapped rows never see the attached view, so there is no keyboard-cursor fill at
+// all — asserted as never more than one, with exactly one under hover).
+// Red at rc4: focused list, hover another row → painted=2, rowAlpha=[100,0,100,0].
+void Regressions::focusedMenuHoverSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Alpha", "", "#a855f7", ""));
+    QVERIFY(planner.saveGoal(0, "Beta", "", "#3b82f6", ""));
+    QVERIFY(planner.saveGoal(0, "Gamma", "", "#22c55e", ""));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("home"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // --- appMenu (top bar): plain delegates, list takes focus on open.
+    auto *appMenu = window->findChild<QObject *>("appMenuPopup");
+    QVERIFY(appMenu);
+    QMetaObject::invokeMethod(appMenu, "open");
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() >= 4, 2000);
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::qWait(300);
+
+    // Opened and focused: the current row paints once.
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Pointer over another row while the list keeps focus and currentIndex — the defect.
+    auto rows = menuRows(window->contentItem());
+    QTest::mouseMove(window, centerOf(rows.at(2)));
+    QTest::mouseMove(window, centerOf(rows.at(2)) + QPoint(1, 0)); // nudge: guarantees a delivered enter
+    QTRY_VERIFY(rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    // Leaving hands the single fill back to the focused current row.
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    QMetaObject::invokeMethod(appMenu, "close");
+    QTRY_VERIFY(!appMenu->property("visible").toBool());
+    QTest::qWait(250);
+
+    // --- goalFilters on Home: Loader-wrapped delegates (the attached ListView.view caveat),
+    // opened through the real filter button. Qt 6 keeps Repeater delegates out of the QObject
+    // tree (they hang off the visual parent only), so window->findChild cannot see into a
+    // delegate; reach the section through the goal-work capture field the delegate registers
+    // on the window at completion, and search from that ancestor instead.
+    auto *goalField = window->property("goalCaptureField").value<QQuickItem *>();
+    QVERIFY(goalField);
+    QObject *goalCapture = goalField;
+    while (goalCapture && !QString::fromUtf8(goalCapture->metaObject()->className()).contains(QLatin1String("QuickCapture")))
+        goalCapture = goalCapture->parent();
+    QVERIFY(goalCapture);
+    // The capture and the filter button are siblings in the same "goal" section delegate.
+    auto *filterButton = goalCapture->parent()
+        ? goalCapture->parent()->findChild<QQuickItem *>("goalFilterButton") : nullptr;
+    QVERIFY(filterButton);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(filterButton));
+    auto *filters = window->findChild<QObject *>("goalFiltersPopup");
+    QVERIFY(filters);
+    QTRY_VERIFY(filters->property("visible").toBool());
+    // "All goals" plus the three goals; the separator is not a PlannerMenuItem.
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() == 4, 2000);
+    armMenuHover(menuRows(window->contentItem()));
+    QTest::qWait(300);
+
+    // Loader-wrapped rows never see the view's focus state (ListView.view is null inside a
+    // sourceComponent — measured), so goalFilters shows no keyboard-cursor fill at all; that
+    // predates #55. What must hold: exactly the hovered row paints, and nothing doubles.
+    QVERIFY(paintedMenuRows(menuRows(window->contentItem())) <= 1);
+    rows = menuRows(window->contentItem());
+    QTest::mouseMove(window, centerOf(rows.at(2)));
+    QTest::mouseMove(window, centerOf(rows.at(2)) + QPoint(1, 0)); // nudge: guarantees a delivered enter
+    QTRY_VERIFY(rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QCOMPARE(paintedMenuRows(menuRows(window->contentItem())), 1);
+
+    QTest::mouseMove(window, QPoint(4, 4));
+    QTRY_VERIFY(!rows.at(2)->property("hovered").toBool());
+    QTest::qWait(300);
+    QVERIFY(paintedMenuRows(menuRows(window->contentItem())) <= 1);
+}
+
+// Issue #55 primary reproduction (owner report of 16.12.): typing "#" in the quick capture
+// on Home or Inbox opens the project picker; selecting with hover + arrow keys mixed showed
+// two projects selected at once. The rc4 guards measure this path through the delegate's
+// `highlighted` flag only — this suite counts PAINTED rows (background alpha > 0) instead,
+// across every mixed path: keys only, hover row X then an arrow away, an arrow back onto the
+// hovered row, and the mouse resting while the list scrolls underneath it. Home's goal-work
+// capture is the owner's exact scenario; Inbox shares the component but not its settings.
+void Regressions::captureHashGoalPickerSingleHighlight()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    // More goals than the suggestion list shows, so navigation and the wheel really scroll
+    // rows under a resting cursor (the #30 trap).
+    const QStringList names = {"Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta",
+                               "Eta", "Theta", "Iota", "Kappa", "Lambda", "Mu"};
+    for (const auto &name : names)
+        QVERIFY(planner.saveGoal(0, name, "", "#606067", ""));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+
+    const auto paintedNow = [window] { return paintedMenuRows(menuRows(window->contentItem())); };
+
+    // One capture → one suggestion popup → the full mixed-path battery. The field comes from
+    // outside; focus is forced so the picker opens regardless of what navigation focused.
+    const auto runBattery = [&](QQuickItem *field, QObject *capture, const char *where) {
+        QVERIFY2(field, where);
+        field->forceActiveFocus();
+        QTRY_VERIFY(window->activeFocusItem() == field);
+        field->setProperty("text", QStringLiteral("#"));
+        QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() >= 8, 2000);
+        armMenuHover(menuRows(window->contentItem()));
+        QTest::qWait(400);
+
+        // Opened, nothing hovered: row 0 paints once.
+        QCOMPARE(paintedNow(), 1);
+
+        // Keys only — one painted row at every step.
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(capture->property("highlighted").toInt(), 1);
+        QTest::qWait(300);
+        QCOMPARE(paintedNow(), 1);
+
+        // Hover row 4 (pointer takes the highlight), then an arrow away while it rests:
+        // the resting hover must not keep its fill next to the keyboard row.
+        auto rows = menuRows(window->contentItem());
+        const QPoint rest = centerOf(rows.at(4));
+        QTest::mouseMove(window, rest);
+        QTest::mouseMove(window, rest + QPoint(1, 0)); // nudge: guarantees a delivered enter
+        QTRY_COMPARE(capture->property("highlighted").toInt(), 4);
+        QTest::qWait(250);
+        QCOMPARE(paintedNow(), 1);
+        QTest::keyClick(window, Qt::Key_Down);
+        QTRY_COMPARE(capture->property("highlighted").toInt(), 5);
+        QTest::qWait(300);
+        QCOMPARE(paintedNow(), 1);
+
+        // An arrow back onto the hovered row: the fill lands on it, nowhere else.
+        QTest::keyClick(window, Qt::Key_Up);
+        QTRY_COMPARE(capture->property("highlighted").toInt(), 4);
+        QTest::qWait(300);
+        QCOMPARE(paintedNow(), 1);
+
+        // The mouse rests while the wheel scrolls new rows underneath it (flag semantics are
+        // guarded by captureSuggestionScrollUnderRestingCursor — here: never two fills).
+        auto *list = menuRows(window->contentItem()).first()->parentItem();
+        while (list && !QString::fromLatin1(list->metaObject()->className())
+                            .contains(QStringLiteral("ListView")))
+            list = list->parentItem();
+        QVERIFY(list);
+        for (int notch = 0; notch < 3; ++notch) {
+            QTest::wheelEvent(window, QPointF(rest), QPoint(0, -120), QPoint(0, 0));
+            QTest::qWait(150); // frames must flush — that is where hover gets re-delivered
+        }
+        QTest::qWait(500); // let the flick decelerate and every crossfade finish
+        QCOMPARE(paintedNow(), 1);
+
+        // The pointer leaves: the single fill stays on the keyboard row.
+        QTest::mouseMove(window, QPoint(5, 5));
+        QTest::qWait(300);
+        QCOMPARE(paintedNow(), 1);
+
+        field->setProperty("text", QStringLiteral(""));
+        QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).isEmpty(), 2000);
+    };
+
+    // --- Inbox.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *inboxCapture = qmlContext(window)->objectForName("inboxCapture");
+    QVERIFY(inboxCapture);
+    runBattery(inboxCapture->property("field").value<QQuickItem *>(), inboxCapture, "inbox capture");
+
+    // --- Home goal-work capture: the owner's exact scenario.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("home"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    auto *homeField = qobject_cast<QQuickItem *>(window->property("goalCaptureField").value<QObject *>());
+    QVERIFY(homeField);
+    QTRY_VERIFY(homeField->isVisible());
+    // The QuickCapture root owns `highlighted`; walk up from the field to it.
+    QObject *homeCapture = homeField;
+    while (homeCapture && !QString(homeCapture->metaObject()->className()).contains(QStringLiteral("QuickCapture")))
+        homeCapture = homeCapture->parent();
+    QVERIFY(homeCapture);
+    // Home's capture is the goal-work one: "#" alone must open the project picker.
+    runBattery(homeField, homeCapture, "home capture");
 }
 
 QTEST_MAIN(Regressions)
