@@ -190,6 +190,7 @@ GridLayout {
     }
 
     Section {
+        objectName: "updatesSection"
         title: qsTr("Updates")
         icon: "arrow-down-to-line"
         visible: !!preferences.shell.releaseUpdates
