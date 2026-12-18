@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# bin/package-syncserver — pack aion-syncserver as a relocatable, self-contained bundle.
+#
+#   bin/package-syncserver [build-dir] [out-dir]      (defaults: build-syncserver dist)
+#
+# Produces <out>/aion-syncserver-linux-<arch>.tar.zst containing the relay binary, every
+# library it resolves outside the C runtime (Qt wherever qmake found it, ICU, …), the
+# SQLite driver plugin and the TLS backends, plus a launcher that points LD_LIBRARY_PATH
+# and QT_PLUGIN_PATH at the bundle. The result runs on machines without Qt or Aion
+# installed — only glibc is expected from the system.
+#
+# Chosen over an AppImage deliberately (issue #61): the CI runner (ubuntu-24.04) ships
+# no libfuse2, so a classic AppImage could not run in its own smoke test there, and
+# linuxdeploy/appimagetool would have to be fetched from third-party GitHub releases on
+# every run. An ldd-closure bundle needs nothing but coreutils, ldd and tar, and the
+# closure check below verifies self-containment at packaging time.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+BUILD_DIR=${1:-build-syncserver}
+OUT_DIR=${2:-dist}
+BIN=$BUILD_DIR/aion-syncserver
+ARCH=$(uname -m)
+NAME=aion-syncserver-linux-$ARCH
+
+if [ ! -x "$BIN" ]; then
+    echo "error: $BIN is not built — run bin/build or 'qmake6 syncserver.pro && make' first" >&2
+    exit 1
+fi
+
+QMAKE=${QMAKE:-}
+if [ -z "$QMAKE" ]; then
+    for candidate in qmake6 qmake; do
+        if command -v "$candidate" >/dev/null 2>&1; then QMAKE=$candidate; break; fi
+    done
+fi
+if [ -z "$QMAKE" ]; then
+    echo "error: qmake6 not found; install Qt 6 development tools (qt6-base-dev)" >&2
+    exit 1
+fi
+
+QT_LIBS=$("$QMAKE" -query QT_INSTALL_LIBS)
+QT_PLUGINS=$("$QMAKE" -query QT_INSTALL_PLUGINS)
+# ldd during packaging must resolve the Qt the binary was linked against, whether or
+# not it carries a RUNPATH.
+export LD_LIBRARY_PATH="$QT_LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
+DEST=$STAGE/$NAME
+mkdir -p "$DEST/usr/bin" "$DEST/usr/lib" "$DEST/usr/plugins/sqldrivers" "$DEST/usr/plugins/tls"
+
+# The loader and the C runtime are the one thing every Linux ships — copying them into
+# a bundle breaks the dynamic linker instead of helping it. Everything else travels.
+is_core() { # <soname>
+    case $1 in
+        linux-vdso.so.*|ld-linux-*|ld-musl-*|libc.so*|libm.so*|libdl.so*|libpthread.so*|\
+        librt.so*|libresolv.so*|libutil.so*|libanl.so*|libnsl.so*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+declare -A SEEN=() # soname -> bundled
+
+walk() { # <file> — ldd it and bundle every non-core dependency, recursively
+    local file=$1 line name path
+    while IFS= read -r line; do
+        case $line in *" => "*) ;; *) continue ;; esac # vdso/loader lines carry no "=>"
+        name=${line%% => *}
+        name=${name#"${name%%[![:space:]]*}"} # trim leading whitespace
+        path=${line#* => }
+        path=${path%% (0x*}
+        if [ -z "$path" ] || [ "$path" = "not found" ]; then
+            echo "error: $name could not be resolved for $file" >&2
+            exit 1
+        fi
+        is_core "$name" && continue
+        [ "${SEEN[$name]:-}" ] && continue
+        SEEN[$name]=1
+        cp -L "$path" "$DEST/usr/lib/$name"
+        chmod u+w "$DEST/usr/lib/$name"
+        walk "$DEST/usr/lib/$name"
+    done < <(ldd "$file")
+}
+
+cp "$BIN" "$DEST/usr/bin/aion-syncserver"
+walk "$DEST/usr/bin/aion-syncserver"
+
+shopt -s nullglob
+# The SQLite driver is what the relay loads via QSqlDatabase("QSQLITE") — without it
+# start aborts. Debian names it libqsqlite.so, official Qt builds name it qsqlite.so.
+DRIVERS=("$QT_PLUGINS"/sqldrivers/*qsqlite*.so*)
+if [ ${#DRIVERS[@]} -eq 0 ]; then
+    echo "error: no SQLite driver plugin found in $QT_PLUGINS/sqldrivers — the relay would abort at start" >&2
+    exit 1
+fi
+for p in "${DRIVERS[@]}"; do
+    cp -L "$p" "$DEST/usr/plugins/sqldrivers/"
+    chmod u+w "$DEST/usr/plugins/sqldrivers/$(basename "$p")"
+    walk "$DEST/usr/plugins/sqldrivers/$(basename "$p")"
+done
+
+# TLS backends carry the LAN transport (self-signed certificates pinned by clients).
+TLS=("$QT_PLUGINS"/tls/*.so*)
+if [ ${#TLS[@]} -eq 0 ]; then
+    echo "warning: no TLS backend in $QT_PLUGINS/tls — the bundle will serve plain HTTP only" >&2
+fi
+for p in "${TLS[@]}"; do
+    cp -L "$p" "$DEST/usr/plugins/tls/"
+    chmod u+w "$DEST/usr/plugins/tls/$(basename "$p")"
+    walk "$DEST/usr/plugins/tls/$(basename "$p")"
+done
+
+# Self-containment gate: with only the bundle on the library path, every non-core
+# dependency must resolve inside it — nothing may leak to the build machine's Qt or
+# system libraries.
+check_closure() { # <file>
+    local file=$1 line name path
+    while IFS= read -r line; do
+        case $line in *" => "*) ;; *) continue ;; esac
+        name=${line%% => *}
+        name=${name#"${name%%[![:space:]]*}"}
+        path=${line#* => }
+        path=${path%% (0x*}
+        if [ -z "$path" ] || [ "$path" = "not found" ]; then
+            echo "error: $name is missing from the bundle (needed by $file)" >&2
+            exit 1
+        fi
+        is_core "$name" && continue
+        case $path in
+            "$DEST"/usr/lib/*) ;;
+            *) echo "error: $name resolves outside the bundle ($path) — not self-contained" >&2; exit 1 ;;
+        esac
+    done < <(LD_LIBRARY_PATH="$DEST/usr/lib" ldd "$file")
+}
+check_closure "$DEST/usr/bin/aion-syncserver"
+for p in "$DEST"/usr/plugins/sqldrivers/*.so* "$DEST"/usr/plugins/tls/*.so*; do
+    check_closure "$p"
+done
+
+cat > "$DEST/aion-syncserver" <<'EOF'
+#!/bin/sh
+# Relocatable launcher: points the loader and Qt at the bundle sitting next to it.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export LD_LIBRARY_PATH="$here/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QT_PLUGIN_PATH="$here/usr/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+exec "$here/usr/bin/aion-syncserver" "$@"
+EOF
+chmod +x "$DEST/aion-syncserver"
+
+cat > "$DEST/USAGE.txt" <<'EOF'
+aion-syncserver — the small LAN sync relay for Aion. Only a hand-off buffer: every
+change lives on the server until all paired devices have confirmed it, then it is
+deleted; your devices stay the permanent storage.
+
+Start with a data directory:   ./aion-syncserver <data-dir>      (see --help)
+The log prints a six-digit one-time pairing code — enter it in Aion under
+Settings → Sync server. This bundle is self-contained: no Qt and no Aion
+installation is needed on this machine.
+
+Docs: https://github.com/maajix/Aion/blob/experimental/docs/sync-relay.md
+EOF
+
+mkdir -p "$OUT_DIR"
+tar --zstd -cf "$OUT_DIR/$NAME.tar.zst" -C "$STAGE" "$NAME"
+echo "packed $OUT_DIR/$NAME.tar.zst ($(du -h "$OUT_DIR/$NAME.tar.zst" | cut -f1), ${#SEEN[@]} libraries)"

@@ -41,6 +41,42 @@ jobs:
           qmake ../syncserver.pro
           make -j"$(nproc)"
 
+      # The relay ships as a small standalone download (issue #61). bin/package-syncserver
+      # bundles the binary, its full library closure and the SQLite/TLS plugins next to a
+      # relocatable launcher — self-contained without an AppImage runtime (see the script's
+      # header for why), and it fails the build if anything would resolve outside the bundle.
+      - name: Package the sync relay as a portable bundle
+        run: bin/package-syncserver build-syncserver dist
+
+      # The whole point of the bundle: start it where no Qt exists at all. env -i strips
+      # every path except /usr/bin; if a plugin or library were missing, the relay would
+      # abort before printing its pairing code and this step would fail.
+      - name: Smoke-test the bundle without any Qt environment
+        run: |
+          set -euo pipefail
+          T=$(mktemp -d)
+          tar --zstd -xf dist/aion-syncserver-linux-x86_64.tar.zst -C "$T"
+          cd "$T/aion-syncserver-linux-x86_64"
+          env -i PATH=/usr/bin HOME="$T" ./aion-syncserver "$T/data" >"$T/log.txt" 2>&1 &
+          relay=$!
+          for _ in $(seq 1 50); do
+            if grep -qE 'pairing code \(one-time\): [0-9]{6}' "$T/log.txt"; then break; fi
+            kill -0 "$relay" 2>/dev/null || break
+            sleep 0.2
+          done
+          kill "$relay" 2>/dev/null || true
+          cat "$T/log.txt"
+          grep -qE 'pairing code \(one-time\): [0-9]{6}' "$T/log.txt"
+
+      # Only the smoke-tested artifact gets uploaded, so a broken bundle never reaches
+      # anyone waiting on it. Retention stays at the default.
+      - name: Upload portable sync relay bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: aion-syncserver-linux-x86_64
+          path: dist/aion-syncserver-linux-x86_64.tar.zst
+          if-no-files-found: error
+
       - name: Run all test suites
         env:
           QT_QPA_PLATFORM: offscreen
