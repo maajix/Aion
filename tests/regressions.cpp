@@ -2656,6 +2656,11 @@ void Regressions::scheduledBlocksRender()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QVERIFY(preferences.save("reduceMotion", true));
+    // Issue #57: Main.qml re-applies the persisted zone on load, and an unset value falls back
+    // to the system zone — under TZ=Europe/Berlin between local and UTC midnight that silently
+    // moved `planner.today()` a day past the fixture above. Pin the zone through the same path
+    // the app uses, so the display zone stays UTC whatever zone the suite runs in.
+    QVERIFY(preferences.save("displayZone", "UTC"));
     QQmlApplicationEngine engine;
     auto *window = loadMainWindow(engine, planner, preferences);
     QVERIFY(window);
