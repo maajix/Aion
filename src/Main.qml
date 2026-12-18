@@ -1103,6 +1103,8 @@ ApplicationWindow {
                     onEditEntry: entry => timeEditor.edit(entry, calendarDay)
                     onAddEntry: (day, time, minutes) => timeEditor.edit({}, day, time, minutes)
                     onChangeEntry: (entry, start, minutes) => timeEditor.reschedule(entry, start, minutes)
+                    onChangeClock: (taskId, clock) => planner.setTaskClock(taskId, clock)
+                    onChangeEstimate: (taskId, minutes) => planner.setTaskEstimate(taskId, minutes)
                 }
 
                 ScrollView {
@@ -1290,6 +1292,8 @@ ApplicationWindow {
                                 onEditEntry: entry => timeEditor.edit(entry, planner.today)
                                 onAddEntry: (day, time, minutes) => timeEditor.edit({}, day, time, minutes)
                     onChangeEntry: (entry, start, minutes) => timeEditor.reschedule(entry, start, minutes)
+                    onChangeClock: (taskId, clock) => planner.setTaskClock(taskId, clock)
+                    onChangeEstimate: (taskId, minutes) => planner.setTaskEstimate(taskId, minutes)
                             }
                         }
 

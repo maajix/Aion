@@ -72,6 +72,20 @@ bool validClock(const QString &clock)
     return QTime::fromString(clock, "HH:mm").toString("HH:mm") == clock;
 }
 
+// The first wall-clock minute at or after `minute` that actually exists on `date` in `zone`.
+// Outside a DST gap this is the identity; inside a spring-forward gap it walks forward onto
+// the gap's edge, so a snapped drag target can never name a time that never existed (#68).
+int existingMinuteOnDay(const QDate &date, int minute, const QTimeZone &zone)
+{
+    for (int candidate = qBound(0, minute, 1439); candidate < 1440; ++candidate) {
+        const QTime time(candidate / 60, candidate % 60);
+        const auto when = QDateTime(date, time, zone);
+        if (when.isValid() && when.time() == time)
+            return candidate;
+    }
+    return qBound(0, minute, 1439); // unreachable: every real zone's gap ends before midnight
+}
+
 bool validRepeatSchedule(const QJsonObject &schedule, const QString &unit)
 {
     if (!schedule.value("0").isObject() || schedule.value("0").toObject().size() != 2)
@@ -611,7 +625,7 @@ QVariantList Planner::scheduledBlocks(const QString &firstDay, int days) const
     const auto end = first.addDays(days);
     if (days < 1 || !first.isValid() || !end.isValid())
         return {};
-    const auto tasks = rows("SELECT t.id AS taskId, t.title, t.day, t.clock, t.estimate, t.done,"
+    const auto tasks = rows("SELECT t.id AS taskId, t.title, t.day, t.clock, t.estimate, t.done, t.repeat,"
                             "g.title AS goalTitle, g.color AS goalColor FROM tasks t LEFT JOIN goals g ON g.id=t.goal "
                             "WHERE t.deleted=0 AND t.clock IS NOT NULL AND t.day>=? AND t.day<? "
                             "ORDER BY t.day, t.clock, t.id",
@@ -632,13 +646,18 @@ QVariantList Planner::scheduledBlocks(const QString &firstDay, int days) const
         // real time — 01:30 plus 90 minutes on a spring-forward day ends at 04:00. A block
         // running past midnight stops at the bottom of its column.
         const double startMinute = clock.msecsSinceStartOfDay() / 60000.0;
-        double endMinute = to.date() > date ? 1440.0 : to.time().msecsSinceStartOfDay() / 60000.0;
+        const bool endsNextDay = to.date() > date;
+        double endMinute = endsNextDay ? 1440.0 : to.time().msecsSinceStartOfDay() / 60000.0;
         // A block must never run backwards in a single-day column: at the fall-back hour the
         // repeated hour cannot be drawn twice, so it keeps its planned length instead.
         if (endMinute < startMinute)
             endMinute = qMin(1440.0, startMinute + minutes);
         block.insert("startMinute", startMinute);
         block.insert("endMinute", endMinute);
+        // Issue #68: the calendar's drag guards — a recurring occurrence must not be moved in
+        // v1 (dragging one materialised row would silently split its series), and neither may
+        // a block running past midnight, mirroring the session rule `movable && !endsNextDay`.
+        block.insert("endsNextDay", endsNextDay);
         blocks.append(block);
     }
     return blocks;
@@ -904,6 +923,90 @@ bool Planner::saveTask(int id, const QVariantMap &task)
     if (saved && repeat)
         scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
     return saved;
+}
+
+// Issue #68: dragging a planned block in the calendar writes the plan's start time and
+// nothing else — one transaction, exactly one undo step. A target inside the display zone's
+// spring-forward gap is pushed forward onto the gap's edge, so the calendar can never store
+// a wall-clock time that does not exist; the clamped value lands in the model right away and
+// the block visibly snaps there instead of being refused silently. Checked-off plans live on
+// the session they booked (#27) and recurring occurrences would drag one row of a running
+// series — both are rejected here, and the calendar keeps them static to begin with.
+bool Planner::setTaskClock(int id, const QString &clock)
+{
+    if (!validClock(clock))
+        return fail(tr("Enter a date and a start time in HH:MM format."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto original = rows("SELECT day,clock,done,repeat FROM tasks WHERE id=? AND deleted=0",
+                               {id}).value(0).toMap();
+    if (original.isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    if (original.value("done").toBool())
+        return finish(fail(tr("Only open plans can be changed here.")));
+    if (original.value("repeat").toInt() > 0)
+        return finish(fail(tr("Change recurring times in the task")));
+    if (original.value("day").isNull())
+        return finish(fail(tr("Enter a date and a start time in HH:MM format.")));   // clock only with day, as in saveTask
+    const auto date = QDate::fromString(original.value("day").toString(), Qt::ISODate);
+    const int minute = existingMinuteOnDay(date, clock.left(2).toInt() * 60 + clock.right(2).toInt(), displayZone);
+    const QString resolved = QStringLiteral("%1:%2")
+        .arg(minute / 60, 2, 10, QLatin1Char('0')).arg(minute % 60, 2, 10, QLatin1Char('0'));
+    if (resolved == original.value("clock").toString())   // a drag back onto the start is no edit at all
+        return finish(true);
+    if (!write("UPDATE tasks SET clock=?,updated_at=? WHERE id=?", {resolved, bumpHlc(), id}))
+        return finish(false);
+    if (!finish(true))
+        return false;
+    pushUndo(tr("Start time moved"), [this, id, previous = original.value("clock")] {
+        if (!write("BEGIN IMMEDIATE"))
+            return false;
+        return finish(write("UPDATE tasks SET clock=?,updated_at=? WHERE id=?", {previous, bumpHlc(), id}));
+    });
+    return true;
+}
+
+// Issue #68: the bottom handle of a planned block writes its estimate — one transaction,
+// one undo step, and the clock stays put. Checking off afterwards books the resized window
+// through the untouched clock→clock+estimate path (#27). Guards as in setTaskClock.
+bool Planner::setTaskEstimate(int id, int estimate)
+{
+    if (estimate < 0 || estimate > 1440)
+        return fail(tr("An estimate must be between 0 and 1440 minutes."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto original = rows("SELECT estimate,done,repeat FROM tasks WHERE id=? AND deleted=0",
+                               {id}).value(0).toMap();
+    if (original.isEmpty())
+        return finish(fail(tr("This task is unavailable.")));
+    if (original.value("done").toBool())
+        return finish(fail(tr("Only open plans can be changed here.")));
+    if (original.value("repeat").toInt() > 0)
+        return finish(fail(tr("Change recurring times in the task")));
+    if (original.value("estimate").toInt() == estimate)   // a handle pushed back to its own length is no edit
+        return finish(true);
+    if (!write("UPDATE tasks SET estimate=?,updated_at=? WHERE id=?", {estimate, bumpHlc(), id}))
+        return finish(false);
+    if (!finish(true))
+        return false;
+    pushUndo(tr("Estimate changed"), [this, id, previous = original.value("estimate")] {
+        if (!write("BEGIN IMMEDIATE"))
+            return false;
+        return finish(write("UPDATE tasks SET estimate=?,updated_at=? WHERE id=?", {previous, bumpHlc(), id}));
+    });
+    return true;
+}
+
+// Issue #68: maps a snapped drag minute on the day column's wall-clock axis onto the first
+// existing wall-clock minute at or after it — inside a spring-forward gap the preview lands
+// on the gap's edge (and snaps there visibly), everywhere else it is the identity. Pure and
+// side-effect-free so the QML preview can call it on every move.
+int Planner::snapClockMinute(const QString &day, int minute) const
+{
+    const auto date = QDate::fromString(day, Qt::ISODate);
+    if (!date.isValid())
+        return qBound(0, minute, 1439);
+    return existingMinuteOnDay(date, minute, displayZone);
 }
 
 bool Planner::setDone(int id, bool done)

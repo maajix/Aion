@@ -172,6 +172,27 @@ QPoint centerOf(QQuickItem *item)
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
 }
 
+// Bring an item into view by scrolling every scrollable ancestor. The home timeline sits inside
+// the page's ScrollView and scrolls to working hours on its own, but a block one hour ahead of
+// "now" can still land below the fold — events only reach what shows, and per-ancestor alignment
+// alone parks an item exactly on the clipped edge. Clamping here matters: QQuickFlickable folds
+// out-of-range values back on the next polish, which would desynchronise the maths above.
+void scrollIntoView(QQuickWindow *window, QQuickItem *item)
+{
+    QVERIFY2(item, "scrollIntoView needs an item");
+    for (auto *ancestor = item->parentItem(); ancestor; ancestor = ancestor->parentItem()) {
+        if (!ancestor->property("contentY").isValid() || !ancestor->property("contentHeight").isValid())
+            continue;
+        const qreal centre = item->mapToScene(QPointF(0, item->height() / 2)).y();
+        if (centre < 40 || centre > window->height() - 40) {
+            const qreal maxScroll = qMax(0.0, ancestor->property("contentHeight").toReal() - ancestor->height());
+            const qreal wanted = ancestor->property("contentY").toReal() + centre - window->height() / 2;
+            ancestor->setProperty("contentY", qBound(0.0, wanted, maxScroll));
+        }
+    }
+    QTest::qWait(120);
+}
+
 // ---- #55 helpers: single-paint measurements over PlannerMenuItem lists -----------------
 
 // Every visible PlannerMenuItem row under `root`, top to bottom — the same walk the
@@ -294,6 +315,12 @@ private slots:
     void scheduledBookingMoveToPastUndoes();
     void scheduledBookingUndoRemovesOccurrence();
     void scheduledBlocksRender();
+    void setTaskClockMovesAndUndoes();
+    void setTaskEstimateResizesAndBooks();
+    void scheduledBlockDragGuards();
+    void scheduledBlockDstSpringDrag();
+    void scheduledBlockDstAutumnDrag();
+    void scheduledBlockDragUi();
     void syncMigrationFromFiveAndSix();
     void explicitIdsAvoidForeignCollision();
     void hlcBumpedOnEveryWritePath();
@@ -2768,6 +2795,381 @@ void Regressions::scheduledBlocksRender()
     QCOMPARE(counted("scheduledBlock"), expectedOpen);
 }
 
+// --- issue #68: drag planned blocks to move and resize them ------------------
+
+// Acceptance 1 (API layer): the drag write-back is one transaction that touches only
+// tasks.clock, reactive in the model, with exactly one undo step restoring the exact
+// original value. Estimate stays put on a pure move (#27's "one data path").
+void Regressions::setTaskClockMovesAndUndoes()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveGoal(0, "Work", "", "#809950", ""));
+    const auto goal = planner.goals().first().toMap().value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Standup"}, {"day", today}, {"clock", "09:30"},
+                                 {"estimate", 15}, {"goal", goal}}));
+    const auto standup = findRow(planner.tasks(), "title", "Standup").value("id").toInt();
+
+    QVERIFY(planner.setTaskClock(standup, "10:05"));
+    auto task = findRow(planner.tasks(), "title", "Standup");
+    QCOMPARE(task.value("clock").toString(), QString("10:05"));
+    QCOMPARE(task.value("estimate").toInt(), 15);   // a pure move never touches the estimate
+
+    // The model is reactive: the calendar's own source for blocks shows the new position.
+    const auto block = findRow(planner.scheduledBlocks(today, 1), "title", "Standup");
+    QCOMPARE(block.value("startMinute").toDouble(), 605.0);
+    QCOMPARE(block.value("endMinute").toDouble(), 620.0);
+
+    // Exactly one undo restores the exact original value — no residue in the calendar.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    task = findRow(planner.tasks(), "title", "Standup");
+    QCOMPARE(task.value("clock").toString(), QString("09:30"));
+    QCOMPARE(task.value("estimate").toInt(), 15);
+
+    // The same rule as saveTask's: a clock needs a day. An undated task keeps nothing.
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+    const auto undated = findRow(planner.tasks(), "title", "Undated").value("id").toInt();
+    QVERIFY(!planner.setTaskClock(undated, "10:00"));
+    QVERIFY(findRow(planner.tasks(), "title", "Undated").value("clock").isNull());
+
+    // Malformed clocks and unknown tasks are refused without touching anything.
+    QVERIFY(!planner.setTaskClock(standup, "25:00"));
+    QVERIFY(!planner.setTaskClock(standup, "9:30"));
+    QVERIFY(!planner.setTaskClock(4242, "10:00"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Standup").value("clock").toString(), QString("09:30"));
+
+    // A checked-off plan lives on the session it booked (#27): the calendar route refuses
+    // to move it instead of desynchronising plan and booking behind saveTask's back.
+    QVERIFY(planner.setDone(standup, true));
+    QCOMPARE(planner.timeEntries(today).size(), 1);
+    QVERIFY(!planner.setTaskClock(standup, "12:00"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Standup").value("clock").toString(), QString("09:30"));
+    QCOMPARE(planner.timeEntries(today).first().toMap().value("entryClock").toString(), QString("09:30"));
+}
+
+// Acceptance 2 (API layer): the bottom handle writes tasks.estimate in one transaction
+// with one undo step, and checking off afterwards books the new duration through the
+// untouched clock→clock+estimate path.
+void Regressions::setTaskEstimateResizesAndBooks()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveTask(0, {{"title", "Deep work"}, {"day", today}, {"clock", "13:00"},
+                                 {"estimate", 30}}));
+    const auto deep = findRow(planner.tasks(), "title", "Deep work").value("id").toInt();
+
+    QVERIFY(planner.setTaskEstimate(deep, 50));
+    auto task = findRow(planner.tasks(), "title", "Deep work");
+    QCOMPARE(task.value("estimate").toInt(), 50);
+    QCOMPARE(task.value("clock").toString(), QString("13:00"));   // the clock stays put
+    const auto block = findRow(planner.scheduledBlocks(today, 1), "title", "Deep work");
+    QCOMPARE(block.value("startMinute").toDouble(), 780.0);
+    QCOMPARE(block.value("endMinute").toDouble(), 830.0);         // the block grows live
+
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    task = findRow(planner.tasks(), "title", "Deep work");
+    QCOMPARE(task.value("estimate").toInt(), 30);
+    QCOMPARE(task.value("clock").toString(), QString("13:00"));
+
+    // The resized plan books the new duration on check-off — acceptance 2's second half.
+    QVERIFY(planner.setTaskEstimate(deep, 50));
+    QVERIFY(planner.setDone(deep, true));
+    const auto entries = planner.timeEntries(today);
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().toMap().value("seconds").toLongLong(), 50 * 60LL);
+    QCOMPARE(entries.first().toMap().value("entryClock").toString(), QString("13:00"));
+    QCOMPARE(entries.first().toMap().value("entryEnd").toString(), QString("13:50"));
+
+    // Range validation mirrors saveTask; the checked-off plan is refused like in setTaskClock.
+    QVERIFY(!planner.setTaskEstimate(deep, -5));
+    QVERIFY(!planner.setTaskEstimate(deep, 1441));
+    QVERIFY(!planner.setTaskEstimate(deep, 60));
+    QCOMPARE(findRow(planner.tasks(), "title", "Deep work").value("estimate").toInt(), 50);
+}
+
+// Acceptance 3: series occurrences and midnight-overflow blocks are flagged for the
+// calendar (so it keeps them static), and the drag APIs refuse recurring plans outright.
+void Regressions::scheduledBlockDragGuards()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+    QVERIFY(planner.saveTask(0, {{"title", "Series"}, {"day", today}, {"clock", "13:30"},
+                                 {"estimate", 45}, {"repeat", 1}}));
+    const auto series = findRow(planner.tasks(), "title", "Series").value("id").toInt();
+
+    const auto occurrence = findRow(planner.scheduledBlocks(today, 1), "title", "Series");
+    QVERIFY(!occurrence.isEmpty());
+    QCOMPARE(occurrence.value("repeat").toInt(), 1);              // the calendar's drag guard flag
+    QVERIFY(!occurrence.value("endsNextDay").toBool());
+
+    // Dragging a materialised occurrence would silently move one row of a series while the
+    // template keeps running — both write APIs refuse recurring plans.
+    QVERIFY(!planner.setTaskClock(series, "14:00"));
+    QVERIFY(!planner.setTaskEstimate(series, 60));
+    const auto untouched = findRow(planner.tasks(), "id", series);
+    QCOMPARE(untouched.value("clock").toString(), QString("13:30"));
+    QCOMPARE(untouched.value("estimate").toInt(), 45);
+
+    // A block running past midnight is flagged so the calendar keeps it static, mirroring
+    // the session rule `movable && !endsNextDay` — while the editor route stays open.
+    QVERIFY(planner.saveTask(0, {{"title", "Late plan"}, {"day", today}, {"clock", "23:30"},
+                                 {"estimate", 90}}));
+    const auto late = findRow(planner.tasks(), "title", "Late plan").value("id").toInt();
+    const auto overrun = findRow(planner.scheduledBlocks(today, 1), "title", "Late plan");
+    QVERIFY(overrun.value("endsNextDay").toBool());
+    QCOMPARE(overrun.value("endMinute").toDouble(), 1440.0);      // clamped at the column floor (#27)
+    QVERIFY(planner.setTaskClock(late, "23:35"));                 // not-movable is a drag rule, not a data rule
+    QCOMPARE(findRow(planner.tasks(), "id", late).value("clock").toString(), QString("23:35"));
+}
+
+// Acceptance 4 (spring): with the display zone in Europe/Berlin, every snapped drag target
+// on the transition day names an existing wall-clock time; a target inside the gap lands
+// visibly on the gap edge (03:00) instead of being discarded. Fixed dates pin both DST
+// transitions deterministically, whatever zone the suite itself runs in (the #57 lesson).
+void Regressions::scheduledBlockDstSpringDrag()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("dst-spring.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    // Berlin springs forward 2026-03-29: 02:00 jumps to 03:00, so 02:00–02:59 never existed.
+    const QString day = "2026-03-29";
+
+    // The drag preview maps grid minutes onto existing wall-clock minutes: identity below
+    // and above the gap, forward onto its edge inside it.
+    QCOMPARE(planner.snapClockMinute(day, 115), 115);   // 01:55 stays put
+    QCOMPARE(planner.snapClockMinute(day, 120), 180);   // 02:00 → the gap edge
+    QCOMPARE(planner.snapClockMinute(day, 135), 180);   // 02:15 …
+    QCOMPARE(planner.snapClockMinute(day, 179), 180);   // … through 02:59
+    QCOMPARE(planner.snapClockMinute(day, 180), 180);   // 03:00 exists again
+    QCOMPARE(planner.snapClockMinute(day, 600), 600);
+
+    QVERIFY(planner.saveTask(0, {{"title", "Spring plan"}, {"day", day}, {"clock", "01:45"},
+                                 {"estimate", 30}}));
+    const auto id = findRow(planner.tasks(), "title", "Spring plan").value("id").toInt();
+
+    // The write path applies the same rule defensively — a nonexistent target is pushed to
+    // the gap edge, stored there, and renders: never a phantom time, never silence.
+    QVERIFY(planner.setTaskClock(id, "02:30"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Spring plan").value("clock").toString(), QString("03:00"));
+    const auto block = findRow(planner.scheduledBlocks(day, 1), "title", "Spring plan");
+    QVERIFY(!block.isEmpty());
+    QCOMPARE(block.value("startMinute").toDouble(), 180.0);
+
+    // One undo restores the pre-drag value exactly.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "Spring plan").value("clock").toString(), QString("01:45"));
+
+    // The gap's boundary minutes go to the edge; existing times are stored verbatim.
+    QVERIFY(planner.setTaskClock(id, "02:00"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Spring plan").value("clock").toString(), QString("03:00"));
+    QVERIFY(planner.setTaskClock(id, "01:59"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Spring plan").value("clock").toString(), QString("01:59"));
+
+    // The invariant behind acceptance 4, checked over the whole grid of the transition day.
+    const QDate date(2026, 3, 29);
+    for (int minute = 0; minute < 1440; ++minute) {
+        const auto snapped = planner.snapClockMinute(day, minute);
+        QVERIFY2(snapped >= minute && snapped < 1440,
+                 qPrintable(QStringLiteral("snap(%1)=%2 not forward-bounded").arg(minute).arg(snapped)));
+        const QTime time(snapped / 60, snapped % 60);
+        const auto when = QDateTime(date, time, QTimeZone("Europe/Berlin"));
+        QVERIFY2(when.isValid() && when.time() == time,
+                 qPrintable(QStringLiteral("snap(%1)=%2 names a nonexistent wall clock").arg(minute).arg(snapped)));
+    }
+}
+
+// Acceptance 4 (autumn): on the fall-back day every wall-clock minute exists — the repeated
+// hour is accepted as-is (Qt resolves it to its first pass, exactly like #27's bookings),
+// and a block started there keeps its planned length instead of running backwards.
+void Regressions::scheduledBlockDstAutumnDrag()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("dst-autumn.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    // Berlin falls back 2026-10-25: 03:00 turns back to 02:00, so 02:00–02:59 occur twice.
+    const QString day = "2026-10-25";
+
+    // Nothing to clamp — the mapping is identity, including through the repeated hour.
+    QCOMPARE(planner.snapClockMinute(day, 90), 90);
+    QCOMPARE(planner.snapClockMinute(day, 120), 120);   // first minute of the repeated hour
+    QCOMPARE(planner.snapClockMinute(day, 150), 150);   // 02:30 — exists twice, still valid
+    QCOMPARE(planner.snapClockMinute(day, 179), 179);
+    QCOMPARE(planner.snapClockMinute(day, 180), 180);
+
+    QVERIFY(planner.saveTask(0, {{"title", "Autumn plan"}, {"day", day}, {"clock", "01:45"},
+                                 {"estimate", 45}}));
+    const auto id = findRow(planner.tasks(), "title", "Autumn plan").value("id").toInt();
+
+    // Dragging into the repeated hour stores the time and renders — it is never refused.
+    QVERIFY(planner.setTaskClock(id, "02:30"));
+    QCOMPARE(findRow(planner.tasks(), "title", "Autumn plan").value("clock").toString(), QString("02:30"));
+    const auto block = findRow(planner.scheduledBlocks(day, 1), "title", "Autumn plan");
+    QVERIFY(!block.isEmpty());
+    QCOMPARE(block.value("startMinute").toDouble(), 150.0);
+    // A single-day column cannot show the repeated hour twice: the planned length wins
+    // over the wall-clock end (#27's rule), so the block never runs backwards.
+    QCOMPARE(block.value("endMinute").toDouble(), 195.0);
+
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "Autumn plan").value("clock").toString(), QString("01:45"));
+
+    // Every minute a drag can target on this day names an existing wall-clock time.
+    const QDate date(2026, 10, 25);
+    for (int minute = 0; minute < 1440; ++minute) {
+        const auto snapped = planner.snapClockMinute(day, minute);
+        QCOMPARE(snapped, minute);
+        const QTime time(minute / 60, minute % 60);
+        const auto when = QDateTime(date, time, QTimeZone("Europe/Berlin"));
+        QVERIFY2(when.isValid() && when.time() == time,
+                 qPrintable(QStringLiteral("minute %1 on the fall-back day is not a wall clock").arg(minute)));
+    }
+}
+
+// Acceptance 1 and 3 (whole chain): a real mouse drag inside the timeline's Flickable
+// moves an open plan in the day view and the week view, updates Accessible.name, and
+// exactly one undo restores the start. A series occurrence ignores clicks; its block is
+// flagged static so no drag can even begin on it.
+void Regressions::scheduledBlockDragUi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("drag-ui.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+
+    // A block one hour ahead of "now" always sits inside the home timeline's viewport —
+    // initialScroll centres the working hours around the current time. Late in the day the
+    // fixture flips to an earlier block and drags it up instead.
+    const int now = planner.localMinute(QDateTime::currentSecsSinceEpoch());
+    bool upward = false;
+    int startMinute = (now / 60 + 1) * 60;
+    if (startMinute > 1320) {
+        startMinute = qMax(60, (now / 60 - 1) * 60);
+        upward = true;
+    }
+    const auto clockOf = [](int minute) {
+        return QStringLiteral("%1:%2").arg(minute / 60, 2, 10, QLatin1Char('0'))
+                                      .arg(minute % 60, 2, 10, QLatin1Char('0'));
+    };
+    QVERIFY(planner.saveTask(0, {{"title", "Gym"}, {"day", today}, {"clock", clockOf(startMinute)},
+                                 {"estimate", 45}}));
+    const auto gym = findRow(planner.tasks(), "title", "Gym").value("id").toInt();
+    // A series occurrence nearby: it renders, but the mouse must not move it.
+    QVERIFY(planner.saveTask(0, {{"title", "Series"}, {"day", today},
+                                 {"clock", clockOf(qMin(1435, startMinute + 90))},
+                                 {"estimate", 30}, {"repeat", 1}}));
+    const auto series = findRow(planner.tasks(), "title", "Series").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    // #57's pinning: the persisted zone survives whatever TZ the suite itself runs under.
+    QVERIFY(preferences.save("displayZone", "UTC"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTest::qWait(800);   // past the timeline's initialScroll (100 ms) and settle (700 ms)
+
+    const auto plannedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            if (item->property("objectName").toString() != "scheduledBlock")
+                return false;
+            const auto row = item->property("scheduledEntry").toMap();   // a QML "var" arrives converted
+            return row.value("title").toString() == title;
+        });
+    };
+
+    QTRY_VERIFY(plannedBlock("Gym"));
+    QTRY_VERIFY(plannedBlock("Series"));
+
+    auto *gymBlock = plannedBlock("Gym");
+    QVERIFY(gymBlock);
+    QCOMPARE(gymBlock->property("movable").toBool(), true);
+    // Acceptance 3: the series occurrence is flagged static in both views' shared delegate.
+    QCOMPARE(plannedBlock("Series")->property("movable").toBool(), false);
+
+    scrollIntoView(window, gymBlock);
+    // Press near the top edge: a short block's bottom half belongs to the resize handle, whose
+    // hover would disable the move handler before the drag threshold passes. From the top, the
+    // grab wins while the pointer is still clear of the handle and then stays won (`active ||`).
+    const QPoint press = gymBlock->mapToScene(QPointF(gymBlock->width() / 2, 6)).toPoint();
+    QVERIFY(press.y() > 0 && press.y() < window->height());   // inside the viewport: real events reach it
+    const qreal yBefore = gymBlock->mapToScene(QPointF(0, 0)).y();
+
+    // hourHeight is 44 → a 22 px drag snaps to exactly ±30 minutes on the 5-minute grid.
+    const int dragPx = upward ? -22 : 22;
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, press);
+    // Moves must carry the held button: without it Quick delivers hover-only and no DragHandler grabs.
+    QTest::mouseMove(window, press + QPoint(0, dragPx / 2), Qt::LeftButton);   // past the 3 px threshold …
+    QTest::mouseMove(window, press + QPoint(0, dragPx), Qt::LeftButton);       // … then to the full offset
+    QTRY_VERIFY(qAbs(gymBlock->mapToScene(QPointF(0, 0)).y() - (yBefore + dragPx)) < 1.0);   // live preview follows
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, press + QPoint(0, dragPx));
+
+    const int target = startMinute + (upward ? -30 : 30);
+    QTRY_COMPARE(findRow(planner.tasks(), "title", "Gym").value("clock").toString(), clockOf(target));
+
+    // Acceptance 1: exactly one undo step restores the exact original value, and the
+    // calendar shows the block back at the start without residue.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "Gym").value("clock").toString(), clockOf(startMinute));
+    QTRY_COMPARE(plannedBlock("Gym")->property("scheduledEntry").toMap().value("startMinute").toDouble(),
+                 double(startMinute));
+
+    // Acceptance 6: Accessible.name keeps "Title at time" and follows the new position.
+    QVERIFY(planner.setTaskClock(gym, clockOf(target)));
+    QTRY_VERIFY(plannedBlock("Gym"));
+    QObject *attached = nullptr;   // the delegate's Accessible.name lives on its attached object
+    for (auto *child : plannedBlock("Gym")->children())
+        if (QString::fromLatin1(child->metaObject()->className()) == "QQuickAccessibleAttached") {
+            attached = child;
+            break;
+        }
+    QVERIFY(attached);
+    QCOMPARE(attached->property("name").toString(), QStringLiteral("Gym at %1").arg(clockOf(target)));
+    QVERIFY(planner.undo());
+
+    // Acceptance 3: a plain click on the static occurrence changes no data.
+    const auto clockBefore = findRow(planner.tasks(), "id", series).value("clock").toString();
+    auto *seriesBlock = plannedBlock("Series");
+    QVERIFY(seriesBlock);
+    const QPoint seriesPress = centerOf(seriesBlock);
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, seriesPress);
+    QTest::mouseMove(window, seriesPress + QPoint(0, 1));      // below the drag threshold
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, seriesPress + QPoint(0, 1));
+    QTest::qWait(120);
+    QCOMPARE(findRow(planner.tasks(), "id", series).value("clock").toString(), clockBefore);
+
+    // Acceptance 1 (week view): the calendar page's timeline moves plans the same way.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+    QTRY_VERIFY(plannedBlock("Gym"));
+    auto *weekBlock = plannedBlock("Gym");
+    scrollIntoView(window, weekBlock);
+    const QPoint weekPress = weekBlock->mapToScene(QPointF(weekBlock->width() / 2, 6)).toPoint();
+    QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, weekPress);
+    QTest::mouseMove(window, weekPress + QPoint(0, dragPx / 2), Qt::LeftButton);
+    QTest::mouseMove(window, weekPress + QPoint(0, dragPx), Qt::LeftButton);
+    QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, weekPress + QPoint(0, dragPx));
+    QTRY_COMPARE(findRow(planner.tasks(), "title", "Gym").value("clock").toString(), clockOf(target));
+}
+
 // --- issue #35 phase 2 (M3): colour tag edits must reach the sync path -----
 
 void Regressions::colorTagRenameCarriesHlcStamp()
@@ -2963,6 +3365,18 @@ void Regressions::hlcBumpedOnEveryWritePath()
     QVERIFY(planner.moveTask(editId, planner.shiftDay(planner.today(), 1)));
     QVERIFY2(taskStamp(editId) > seen, "moveTask must raise updated_at");
     seen = taskStamp(editId);
+
+    // Issue #68: the calendar drag write-backs are sync-visible writes too.
+    QVERIFY(planner.saveTask(0, {{"title", "Drag me"}, {"day", planner.today()}, {"clock", "10:00"},
+                                 {"estimate", 30}}));
+    const int dragged = findRow(planner.tasks(), "title", "Drag me").value("id").toInt();
+    seen = taskStamp(dragged);
+    QVERIFY(planner.setTaskClock(dragged, "10:30"));
+    QVERIFY2(taskStamp(dragged) > seen, "setTaskClock must raise updated_at");
+    seen = taskStamp(dragged);
+    QVERIFY(planner.setTaskEstimate(dragged, 45));
+    QVERIFY2(taskStamp(dragged) > seen, "setTaskEstimate must raise updated_at");
+    seen = taskStamp(dragged);
 
     // Check-off raises the HLC and stamps completed_at.
     QVERIFY(planner.setDone(editId, true));

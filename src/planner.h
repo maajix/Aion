@@ -62,6 +62,9 @@ public:
     Q_INVOKABLE QVariantList scheduledBlocks(const QString &firstDay, int days) const;
     Q_INVOKABLE QVariantList loggedSessions(int taskId) const;
     Q_INVOKABLE bool saveTask(int id, const QVariantMap &task);
+    Q_INVOKABLE bool setTaskClock(int id, const QString &clock);
+    Q_INVOKABLE bool setTaskEstimate(int id, int estimate);
+    Q_INVOKABLE int snapClockMinute(const QString &day, int minute) const;
     Q_INVOKABLE bool setDone(int id, bool done);
     Q_INVOKABLE bool removeTask(int id, int scope = 0);
     Q_INVOKABLE bool scheduleRepeats(const QString &through);
