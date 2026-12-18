@@ -148,6 +148,15 @@ ColumnLayout {
         }
 
         Label {
+            Layout.fillWidth: true
+            Layout.topMargin: 8
+            text: qsTr("No build on hand? The relay is also a standalone download on the Aion releases page — it runs without Aion or Qt installed on that machine.")
+            color: Theme.textTertiary
+            wrapMode: Text.WordWrap
+            font.pixelSize: 12
+        }
+
+        Label {
             visible: syncSection.pairMessage.length > 0
             Layout.fillWidth: true
             Layout.topMargin: 10

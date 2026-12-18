@@ -157,6 +157,7 @@
  "Paired with %1 — transferring your existing data.": "Mit %1 gekoppelt — deine vorhandenen Daten werden übertragen.",
  "Pairing failed (HTTP %1).": "Koppeln fehlgeschlagen (HTTP %1).",
  "Start `aion-syncserver` and type the six-digit code it prints.": "Starte `aion-syncserver` und gib den sechsstelligen Code ein, der dabei angezeigt wird.",
+ "No build on hand? The relay is also a standalone download on the Aion releases page — it runs without Aion or Qt installed on that machine.": "Kein Build zur Hand? Das Relay gibt es auch als eigenständigen Download auf der Aion-Releases-Seite — es läuft ganz ohne Aion und ohne Qt auf diesem Rechner.",
  "Synced · %1 ago": "Synchron · vor %1",
  "Syncing…": "Synchronisiere…",
  "Sync now": "Jetzt synchronisieren",

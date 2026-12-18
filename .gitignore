@@ -1,6 +1,7 @@
 /build/
 /build-syncserver/
 /build-tests/
+/dist/
 /pkgbuild/src/
 /pkgbuild/pkg/
 /pkgbuild/*.pkg.tar.*
