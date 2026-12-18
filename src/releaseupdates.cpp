@@ -7,6 +7,7 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVersionNumber>
@@ -126,33 +127,42 @@ bool ReleaseUpdates::isSecurityRelease(const QJsonArray &releases, const QString
     return false;
 }
 
-// Transitional shape for the failing windowsUpdateAssets tests: the operating system is
-// accepted but not yet honoured — selection still returns only the pacman package. The fix
-// commit adds per-platform asset candidates on top of this signature.
+// Asset selection per platform (issue #33): Linux keeps the pacman package, Windows prefers
+// the Inno setup and falls back to the portable zip. Every candidate must be present next to
+// its detached GPG signature (.sig), uploaded and non-empty — otherwise it is not offered.
+// Unknown platforms or architectures never receive a foreign asset: an empty URL is the
+// clear "nothing for this system" answer, which the UI reports as download-on-GitHub.
 QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag,
-                                      const QString &, const QString &architecture)
+                                      const QString &operatingSystem, const QString &architecture)
 {
-    const bool arm64 = architecture == "arm64" || architecture == "aarch64";
-    if (!tag.startsWith('v') || !parseVersion(tag) || (architecture != "x86_64" && !arm64))
+    if (!tag.startsWith('v') || !parseVersion(tag))
         return {};
-    const QString package = arm64 ? "aion-aarch64.pkg.tar.zst" : "aion-x86_64.pkg.tar.zst";
+    QStringList candidates;
+    if (operatingSystem == QLatin1String("linux")) {
+        const bool arm64 = architecture == "arm64" || architecture == "aarch64";
+        if (architecture != "x86_64" && !arm64)
+            return {};
+        candidates << (arm64 ? "aion-aarch64.pkg.tar.zst" : "aion-x86_64.pkg.tar.zst");
+    } else if (operatingSystem == QLatin1String("windows")) {
+        if (architecture != "x86_64")  // v1 ships x86_64 only; ARM64 stays out of scope.
+            return {};
+        candidates << "Aion-Setup-windows-x86_64.exe" << "aion-windows-x86_64.zip";
+    } else {
+        return {};
+    }
     for (const auto &entry : releases) {
         const auto release = entry.toObject();
         if (release.value("tag_name").toString() != tag)
             continue;
-        const auto assets = release.value("assets").toArray();
-        bool hasPackage = false;
-        bool hasSignature = false;
-        for (const auto &item : assets) {
+        QSet<QString> uploaded;
+        for (const auto &item : release.value("assets").toArray()) {
             const auto asset = item.toObject();
-            if (asset.value("state").toString() != "uploaded" || asset.value("size").toDouble() <= 0)
-                continue;
-            const auto name = asset.value("name").toString();
-            hasPackage |= name == package;
-            hasSignature |= name == package + ".sig";
+            if (asset.value("state").toString() == "uploaded" && asset.value("size").toDouble() > 0)
+                uploaded.insert(asset.value("name").toString());
         }
-        if (hasPackage && hasSignature)
-            return QUrl(releaseBase + "download/" + tag + "/" + package);
+        for (const auto &candidate : candidates)
+            if (uploaded.contains(candidate) && uploaded.contains(candidate + ".sig"))
+                return QUrl(releaseBase + "download/" + tag + "/" + candidate);
     }
     return {};
 }
@@ -268,8 +278,11 @@ void ReleaseUpdates::check(bool experimental)
             const auto releases = experimental ? document.array() : QJsonArray{document.object()};
             tag = selectUpdate(releases, installedVersion, experimental);
             security = isSecurityRelease(releases, tag);
+            // QSysInfo names Windows "winnt"; the asset table uses plain platform names.
+            const QString operatingSystem = QSysInfo::kernelType() == QLatin1String("winnt")
+                ? QStringLiteral("windows") : QSysInfo::kernelType();
             if (archInstallerAvailable)
-                packageUrl = signedPackageUrl(releases, tag, QSysInfo::kernelType(),
+                packageUrl = signedPackageUrl(releases, tag, operatingSystem,
                     QSysInfo::buildCpuArchitecture());
         }
         const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
