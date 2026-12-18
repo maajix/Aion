@@ -314,6 +314,8 @@ private slots:
     void syncSeedsExistingInventoryIntoEmptyRelay();
     void syncWarnsWhenOwnDataMeetsPopulatedRelay();
     void syncTwoPopulatedDevicesNeverOverwriteSilently();
+    void syncHeldBackFlagIsDerivedFromTableAfterCrash();
+    void syncReportsWhenHoldbackCannotBeMarked();
 };
 
 void Regressions::signedReleaseAssets()
@@ -3833,6 +3835,87 @@ void Regressions::syncTwoPopulatedDevicesNeverOverwriteSilently()
     // The collision case is only survivable because the notice tells the user about it.
     QVERIFY2(engineB.property("existingDataHeldBack").toBool(),
              "the collision case must carry the visible notice");
+}
+
+// Issue #60 review finding 4: a crash between writing sync_holdback and committing its config
+// flag leaves the table filled while the flag reads false — pushBatch only consults the table
+// when heldBack is set, so pre-pairing edits would travel with no warning. A rebuilt engine
+// must derive hold-back from the table contents, not trust the flag alone.
+void Regressions::syncHeldBackFlagIsDerivedFromTableAfterCrash()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Server-Kopie"}, {"day", a.today()}}));
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(syncOnce(engineA));
+
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Lokale Altlast"}, {"day", b.today()}}));
+    SyncEngine engineB(&b);
+    QVERIFY(pairEngine(engineB, relay));
+    QVERIFY(engineB.property("existingDataHeldBack").toBool());
+
+    // Simulate the crash window: only the config commit is lost — the table keeps its rows.
+    const auto pathB = dirB.filePath("planner.sqlite3");
+    QVERIFY(execute(pathB, "UPDATE sync_meta SET value='0' WHERE key='sync.held_back'"));
+    QVERIFY(tableCount(pathB, "sync_holdback") > 0);
+
+    // A fresh engine over the same database must see through the lost flag.
+    SyncEngine rebuilt(&b);
+    QVERIFY2(rebuilt.property("existingDataHeldBack").toBool(),
+             "table filled but flag lost — edits of legacy rows would go on the wire unheld");
+}
+
+// Issue #60 review finding 3: if markHeldBack() fails (BEGIN IMMEDIATE/COMMIT error), pairing
+// must not claim "existing local data stays on this device" while nothing is actually held.
+// The injection pre-installs sync_holdback with a row-rejecting CHECK, so the marking fails
+// deterministically (a RAISE(ABORT) trigger body would be the cleaner cut, but Qt's QSQLITE
+// driver rejects multi-statement trigger bodies through QSqlQuery::exec).
+void Regressions::syncReportsWhenHoldbackCannotBeMarked()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Server-Kopie"}, {"day", a.today()}}));
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(syncOnce(engineA));
+
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Lokale Altlast"}, {"day", b.today()}}));
+    SyncEngine engineB(&b);
+
+    // Pre-create the hold-back table with a constraint that rejects every row: pair()'s
+    // installLedger keeps an existing table (CREATE IF NOT EXISTS), so markHeldBack's
+    // INSERT fails deterministically once the /status answer arrives.
+    const auto pathB = dirB.filePath("planner.sqlite3");
+    QVERIFY(execute(pathB,
+        "CREATE TABLE sync_holdback(tbl TEXT CHECK(0), row_id TEXT, PRIMARY KEY(tbl,row_id))"));
+
+    QSignalSpy spy(&engineB, &SyncEngine::pairFinished);
+    engineB.pair(QStringLiteral("http://127.0.0.1:%1").arg(relay.port()), relay.pairingCode(),
+                 QStringLiteral("test-device"));
+    QVERIFY(spy.wait(5000));
+    const QString message = spy.takeFirst().at(1).toString();
+
+    // Nothing was held — so the pairing message must not promise protection, and a visible
+    // error (the red text in the paired section) must say so. Red before the fix: the calm
+    // "stays on this device" wording arrives with an empty errorText.
+    QVERIFY2(!engineB.errorText().isEmpty(),
+             "hold-back marking failed silently — no visible error at all");
+    QVERIFY2(!message.contains(QStringLiteral("stays on this device")),
+             qPrintable(QStringLiteral("claims protection that was never installed: %1").arg(message)));
+    QVERIFY(!engineB.property("existingDataHeldBack").toBool()); // honestly unheld
 }
 
 // Issue #55 class A: the GoalSelect popup (PreferencesView ×4, GoalEditor, TaskEditor's

@@ -71,14 +71,14 @@ QString configValue(QSqlDatabase database, const char *key)
     return {};
 }
 
-void setConfigValue(QSqlDatabase database, const char *key, const QString &value)
+bool setConfigValue(QSqlDatabase database, const char *key, const QString &value)
 {
     QSqlQuery q(database);
     q.prepare("INSERT INTO sync_meta(key,value) VALUES (?,?) "
               "ON CONFLICT(key) DO UPDATE SET value=excluded.value");
     q.addBindValue(QLatin1String(key));
     q.addBindValue(value);
-    q.exec();
+    return q.exec();
 }
 
 void clearConfigValue(QSqlDatabase database, const char *key)
@@ -151,6 +151,15 @@ SyncEngine::SyncEngine(Planner *planner, QObject *parent)
     pin = configValue(db(), kPinKey);
     cursor = configValue(db(), kCursorKey).toLongLong();
     heldBack = configValue(db(), kHeldBackKey) == QLatin1String("1");
+    if (!heldBack) {
+        // Issue #60 review finding 4: a crash between writing sync_holdback and committing the
+        // flag used to leave exactly that split — the table filled, the flag false, so pushBatch
+        // ignored the table and legacy edits travelled unheld. Derive hold-back from the table's
+        // contents too; a paired database always has the table, an unpaired one just says no.
+        QSqlQuery guard(db());
+        if (guard.exec("SELECT 1 FROM sync_holdback LIMIT 1") && guard.next())
+            heldBack = true;
+    }
 
     debounce = new QTimer(this);
     debounce->setSingleShot(true);
@@ -439,11 +448,13 @@ bool SyncEngine::markHeldBack()
                "ON CONFLICT(tbl,row_id) DO NOTHING") &&
         q.exec("INSERT INTO sync_holdback(tbl,row_id) SELECT 'color_tags', color FROM color_tags WHERE TRUE "
                "ON CONFLICT(tbl,row_id) DO NOTHING");
-    if (!ok || !q.exec("COMMIT")) {
+    // The flag commits with the rows (issue #60 review finding 4): a crash can no longer leave
+    // the table filled while the persisted flag still says false.
+    const bool flagSet = setConfigValue(db(), kHeldBackKey, QStringLiteral("1"));
+    if (!ok || !flagSet || !q.exec("COMMIT")) {
         q.exec("ROLLBACK");
         return false;
     }
-    setConfigValue(db(), kHeldBackKey, QStringLiteral("1"));
     heldBack = true;
     emit statusChanged();
     return true;
@@ -475,8 +486,12 @@ void SyncEngine::assessLocalInventory(const QString &host)
         if (emptyRelay && seedLocalInventory()) {
             startRound(); // no reason to wait for the periodic catch-up
             emit pairFinished(true, tr("Paired with %1 — transferring your existing data.").arg(host));
+        } else if (!markHeldBack()) {
+            // Issue #60 review finding 3: nothing was actually held back — the pairing message
+            // must not promise protection, and the paired section must show why in red.
+            setError(tr("Existing local data could not be protected — unpair and try again."));
+            emit pairFinished(true, tr("Paired with %1 — existing local data could not be protected. Unpair and try again.").arg(host));
         } else {
-            markHeldBack();
             emit pairFinished(true, tr("Paired with %1 — existing local data stays on this device.").arg(host));
         }
     });

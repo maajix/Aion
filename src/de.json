@@ -152,6 +152,8 @@
  "Paired with %1": "Gekoppelt mit %1",
  "Paired with %1.": "Mit %1 gekoppelt.",
  "Paired with %1 — existing local data stays on this device.": "Mit %1 gekoppelt — vorhandene lokale Daten bleiben auf diesem Gerät.",
+ "Paired with %1 — existing local data could not be protected. Unpair and try again.": "Mit %1 gekoppelt — der Schutz deiner vorhandenen lokalen Daten konnte nicht eingerichtet werden. Entkoppel und versuche es erneut.",
+ "Existing local data could not be protected — unpair and try again.": "Der Schutz deiner vorhandenen lokalen Daten konnte nicht eingerichtet werden — entkoppel und versuche es erneut.",
  "Paired with %1 — transferring your existing data.": "Mit %1 gekoppelt — deine vorhandenen Daten werden übertragen.",
  "Pairing failed (HTTP %1).": "Koppeln fehlgeschlagen (HTTP %1).",
  "Start `aion-syncserver` and type the six-digit code it prints.": "Starte `aion-syncserver` und gib den sechsstelligen Code ein, der dabei angezeigt wird.",

@@ -615,9 +615,11 @@ QByteArray RelayServer::handle(const QString &method, const QString &path, const
             *status = 404;
             return jsonResponse(*status, {{"error", "unknown device"}});
         }
-        // Explicit removal releases the purge bound immediately — without it a
-        // device that never returns would hold the buffer forever. Offline
-        // devices are never removed automatically, only reported.
+        // Explicit removal releases the purge bound whenever two or more devices
+        // remain — without it a device that never returns would hold the buffer
+        // forever. With exactly one device left, single-device retention (issue #60)
+        // keeps the log for whichever device joins next. Offline devices are never
+        // removed automatically, only reported.
         purge();
         *status = 200;
         return jsonResponse(*status, {{"ok", true}, {"removed", target}});
