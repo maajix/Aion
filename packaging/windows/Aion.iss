@@ -11,7 +11,9 @@
 
 #define AppName "Aion"
 ; VERSION lives at the repository root; bin/release bumps it together with the tag.
-#define AppVersion FileRead(AddBackslash(SourcePath) + "..\..\VERSION")
+; ISPP re-evaluates {#AppVersion} as an expression at each use, so FileRead must open
+; the file itself (FileOpen(path) → handle) — a bare path argument is a type error.
+#define AppVersion FileRead(FileOpen(AddBackslash(SourcePath) + "..\..\VERSION"))
 
 [Setup]
 ; Fixed forever — changing it orphans old entries in "Apps & features".
@@ -31,7 +33,6 @@ PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-DirExistsPage=no
 OutputDir=..\..\dist
 OutputBaseFilename=Aion-Setup-windows-x86_64
 Compression=lzma2/max
@@ -44,8 +45,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 
 [Files]
+; recurse-subdirs alone is the Inno 6 form — CreateAllSubDirs was removed; windeployqt
+; leaves no empty directories, so nothing is lost.
 Source: "..\..\dist\aion-windows-x86_64\*"; DestDir: "{app}"; \
-  Flags: ignoreversion recursesubdirs createallsubdirs
+  Flags: ignoreversion recursesubdirs
 
 [Icons]
 Name: "{autoprograms}\Aion"; Filename: "{app}\aion.exe"
