@@ -182,6 +182,17 @@ ColumnLayout {
         }
 
         Label {
+            objectName: "syncHeldBackNotice"
+            visible: syncSection.engine.existingDataHeldBack
+            Layout.topMargin: 8
+            Layout.fillWidth: true
+            text: qsTr("This device's existing entries predate the pairing and stay on this device — they are not uploaded, because the server already holds data from other devices. New and changed entries sync normally.")
+            color: Theme.warnText
+            wrapMode: Text.WordWrap
+            font.pixelSize: 12
+        }
+
+        Label {
             visible: syncSection.engine.pendingCount > 0 && syncSection.engine.state === "offline"
             Layout.topMargin: 4
             Layout.fillWidth: true

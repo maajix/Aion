@@ -37,6 +37,10 @@ class SyncEngine : public QObject
     Q_PROPERTY(qint64 lastSyncMs READ lastSyncMs NOTIFY statusChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY statusChanged)
     Q_PROPERTY(bool conflictPossible READ conflictPossible NOTIFY statusChanged)
+    // Issue #60: this device had entries before pairing and the relay already held data
+    // (or its contents could not be checked) — those entries stay local; the settings
+    // section shows a persistent notice instead of letting half a sync happen silently.
+    Q_PROPERTY(bool existingDataHeldBack READ existingDataHeldBack NOTIFY statusChanged)
 
 public:
     explicit SyncEngine(Planner *planner, QObject *parent = nullptr);
@@ -50,6 +54,7 @@ public:
     qint64 lastSyncMs() const;
     int pendingCount() const;         // local rows waiting to be pushed
     bool conflictPossible() const;    // a concurrent edit was resolved by LWW
+    bool existingDataHeldBack() const; // pre-pairing entries kept off the wire (issue #60)
 
     // Pair with the relay at url (http only on loopback, https elsewhere) using
     // the one-time code shown by the server. The TLS certificate is pinned
@@ -72,6 +77,10 @@ private:
     void setError(const QString &message);
     void failRound(const QString &message, bool hard);
     void installLedger();
+    bool hasLocalInventory() const;
+    bool seedLocalInventory();      // pair into an empty relay: enqueue everything once
+    bool markHeldBack();            // pair into a populated one: keep pre-pairing rows local
+    void assessLocalInventory(const QString &host); // the /status roundtrip deciding both
     void startRound();
     void finishRound(bool ok);
     QNetworkRequest buildRequest(const QUrl &url, const QString &path, bool withAuth) const;
@@ -89,6 +98,7 @@ private:
     QString stateValue { QStringLiteral("off") };
     QString errorTextValue;
     QString serverUrl, deviceId, token, pin;
+    bool heldBack = false;          // issue #60: pre-pairing rows must never go on the wire
     qint64 cursor = 0;
     qint64 lastSyncMsValue = 0;
     bool conflict = false;
