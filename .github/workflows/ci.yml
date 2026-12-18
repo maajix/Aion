@@ -166,7 +166,8 @@ jobs:
         shell: bash
         run: |
           export PATH="$QT_DIR/bin:$MINGW_DIR/bin:$PATH"
-          mkdir -p dist/aion-windows-x86_64
+          cd build-windows
+          mkdir -p ../dist/aion-windows-x86_64
           windeployqt --release --compiler-runtime \
             --qmldir ../src \
             --dir ../dist/aion-windows-x86_64 \
