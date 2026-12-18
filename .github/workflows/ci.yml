@@ -130,16 +130,18 @@ jobs:
           echo "Resolved Qt $qt_version"
 
       # Both installs land under %RUNNER_WORKSPACE%\Qt (forward-slash paths work in git-bash).
-      # tools_mingw is the MinGW-w64 build matching the official mingw Qt builds — the exact
-      # tool directory name carries the compiler version, so it is globbed back below.
+      # tools_mingw1310 is the exact MinGW-w64 13.1 build the official Qt 6.8 mingw binaries
+      # were compiled with; aqt lays it out as <output>/Tools/mingw1310_64 (verified against
+      # download.qt.io). The plain "tools_mingw" name must not be used — it drags in every
+      # legacy 32-bit variant and no matching compiler.
       - name: Install Qt for MinGW and the MinGW toolchain
         shell: bash
         run: |
           python -m aqt install-qt windows desktop "$QT_VERSION" win64_mingw -O "$RUNNER_WORKSPACE/Qt"
-          python -m aqt install-tool windows desktop tools_mingw -O "$RUNNER_WORKSPACE/Qt"
+          python -m aqt install-tool windows desktop tools_mingw1310 -O "$RUNNER_WORKSPACE/Qt"
           qt_dir="$RUNNER_WORKSPACE/Qt/$QT_VERSION/mingw_64"
           test -x "$qt_dir/bin/qmake.exe" || { echo "qmake missing under $qt_dir" >&2; exit 1; }
-          mingw_dir=$(find "$RUNNER_WORKSPACE/Qt" -maxdepth 1 -type d -name 'mingw*' | sort | tail -n1)
+          mingw_dir="$RUNNER_WORKSPACE/Qt/Tools/mingw1310_64"
           test -x "$mingw_dir/bin/gcc.exe" || { echo "gcc missing under $mingw_dir" >&2; exit 1; }
           echo "QT_DIR=$qt_dir" >> "$GITHUB_ENV"
           echo "MINGW_DIR=$mingw_dir" >> "$GITHUB_ENV"
