@@ -18,6 +18,7 @@ class ReleaseUpdates : public QObject
     Q_PROPERTY(QUrl releaseUrl READ releaseUrl NOTIFY changed)
     Q_PROPERTY(bool canInstall READ canInstall NOTIFY changed)
     Q_PROPERTY(bool securityUpdate READ securityUpdate NOTIFY changed)
+    Q_PROPERTY(bool windowsPlatform READ isWindowsPlatform CONSTANT)
 
 public:
     explicit ReleaseUpdates(const QString &version);
@@ -28,6 +29,7 @@ public:
     bool securityUpdate() const { return security; }
     Q_INVOKABLE void check(bool experimental);
     Q_INVOKABLE bool installUpdate();
+    bool isWindowsPlatform() const { return windowsPlatform; }
 
     static QString selectUpdate(const QJsonArray &releases, const QString &installedVersion, bool experimental);
     static bool isSecurityRelease(const QJsonArray &releases, const QString &tag);
@@ -39,11 +41,16 @@ signals:
     void changed();
 
 private:
+    bool beginWindowsInstall();
+
     const QString installedVersion;
     const bool archInstallerAvailable;
+    const bool windowsPlatform;
     QNetworkAccessManager network;
     QPointer<QNetworkReply> pending;
+    QPointer<QNetworkReply> windowsDownload;
     std::unique_ptr<QTemporaryDir> installResult;
+    std::unique_ptr<QTemporaryDir> windowsTemp;
     QFileSystemWatcher installWatcher;
     QString state;
     QString tag;
