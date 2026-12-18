@@ -15,6 +15,10 @@ Rectangle {
     signal editEntry(var entry)
     signal addEntry(string day, string time, int minutes)
     signal changeEntry(var entry, int startMinute, int minutes)
+    // Issue #68: drag write-backs for planned blocks — a vertical drag sets the plan's
+    // clock, the bottom handle its estimate. Both land in one transaction on the task.
+    signal changeClock(int taskId, string clock)
+    signal changeEstimate(int taskId, int estimate)
     color: shell.panel
     border.color: shell.edge
     radius: 12
@@ -407,21 +411,73 @@ Rectangle {
                         }
                     }
                     // Issue #27: plans that have not been carried out yet. Outlined and dashed so
-                    // they read apart from the filled blocks of measured time, and deliberately
-                    // without tap or drag handlers — a plan is edited on the task, not here.
+                    // they read apart from the filled blocks of measured time. Issue #68 added the
+                    // session gestures to open plans: a vertical drag moves the plan's start, the
+                    // bottom handle its estimate — recurring occurrences and blocks running past
+                    // midnight stay put, like sessions with `movable && !endsNextDay`.
+                    ListModel {
+                        id: plannedModel
+                        dynamicRoles: true
+                        property var entries: dayColumn.plannedEntries
+                        // #68: reuse blocks by task ID, as the session model does, so a release that
+                        // writes can refresh the column without destroying the delegate it fires from.
+                        onEntriesChanged: {
+                            for (let index = 0; index < entries.length; ++index) {
+                                const entry = entries[index]
+                                let existing = index
+                                while (existing < count && get(existing).entry.taskId !== entry.taskId)
+                                    ++existing
+                                if (existing === count) {
+                                    insert(index, {entry})
+                                } else {
+                                    if (existing !== index) move(existing, index, 1)
+                                    setProperty(index, "entry", entry)
+                                }
+                            }
+                            if (count > entries.length) remove(entries.length, count - entries.length)
+                        }
+                    }
                     Repeater {
-                        model: dayColumn.plannedEntries
+                        model: plannedModel
                         delegate: Rectangle {
                             id: planned
-                            required property var modelData
+                            required property var entry
                             objectName: "scheduledBlock"
-                            property var scheduledEntry: modelData
-                            readonly property real duration: Math.max(1, modelData.endMinute - modelData.startMinute)
-                            readonly property color tint: modelData.goalColor || timeline.shell.muted
+                            property var scheduledEntry: entry
+                            readonly property real duration: Math.max(1, entry.endMinute - entry.startMinute)
+                            readonly property color tint: entry.goalColor || timeline.shell.muted
+                            readonly property bool recurring: (entry.repeat || 0) > 0
+                            readonly property bool movable: timeline.editable && !recurring && !entry.endsNextDay
+                            readonly property bool moving: plannedMove.active
+                            readonly property bool resizing: plannedSize.active
+                            readonly property bool adjusting: moving || resizing
+                            readonly property bool hovered: plannedHover.hovered || plannedHandleHover.hovered
+                            property int moveDelta: 0
+                            property int resizeDelta: 0
+
+                            function snap(dy) {
+                                return Math.round(dy / timeline.hourHeight * 12) * 5
+                            }
+                            function clockOf(minute) {
+                                return String(Math.floor(minute / 60)).padStart(2, "0") + ":"
+                                    + String(Math.round(minute) % 60).padStart(2, "0")
+                            }
+                            // The column is the display zone's wall-clock axis: a snapped target that
+                            // lands inside a spring-forward gap moves forward onto its edge, so both
+                            // the preview and the write only ever name times that exist (#68 DST rule).
+                            readonly property int movedStart: planner.snapClockMinute(dayColumn.day,
+                                Math.max(0, Math.min(1440 - Math.ceil(duration),
+                                    Math.floor(entry.startMinute) + moveDelta)))
+                            readonly property int resizedDuration: Math.max(5,
+                                Math.min(1440 - Math.floor(entry.startMinute),
+                                         Math.round((duration + resizeDelta) / 5) * 5))
+                            readonly property real previewStart: moving && moveDelta ? movedStart : entry.startMinute
+                            readonly property real previewDuration: resizing && resizeDelta ? resizedDuration : duration
                             x: 3
-                            y: modelData.startMinute / 60 * timeline.hourHeight
+                            y: previewStart / 60 * timeline.hourHeight
+                            z: adjusting ? 5 : hovered ? 2 : 0
                             width: dayColumn.width - 6
-                            height: Math.max(11, duration / 60 * timeline.hourHeight)
+                            height: Math.max(adjusting ? 1 : 11, previewDuration / 60 * timeline.hourHeight)
                             radius: 3
                             color: Qt.alpha(planned.tint, Theme.dark ? 0.16 : 0.12)
                             // Dashed with a Canvas rather than a Shape: a Shape delegate inside the
@@ -464,28 +520,120 @@ Rectangle {
                                     width: parent.width
                                     font.pixelSize: 11
                                     color: timeline.shell.ink
-                                    text: planned.modelData.title
+                                    text: planned.entry.title
                                     textFormat: Text.PlainText
                                     elide: Text.ElideRight
                                 }
                                 Label {
-                                    visible: planned.height >= 28
+                                    visible: planned.height >= 28 && !planned.adjusting
                                     width: parent.width
                                     font.pixelSize: 10
                                     color: timeline.shell.muted
-                                    text: timeline.timeRange(planned.modelData.startMinute, planned.duration)
+                                    text: timeline.timeRange(planned.entry.startMinute, planned.duration)
                                     elide: Text.ElideRight
                                 }
                             }
                             HoverHandler { id: plannedHover }
                             TimelineTip {
-                                visible: plannedHover.hovered
+                                visible: plannedHover.hovered && !planned.adjusting && !plannedHandleHover.hovered
                                 delay: 400
-                                text: [planned.modelData.title, planned.modelData.goalTitle,
-                                    timeline.timeRange(planned.modelData.startMinute, planned.duration, true)].filter(value => !!value).join("\n")
+                                text: [planned.entry.title, planned.entry.goalTitle,
+                                    timeline.timeRange(planned.entry.startMinute, planned.duration, true),
+                                    planned.recurring ? qsTr("Change recurring times in the task")
+                                        : planned.entry.endsNextDay ? qsTr("Ends after midnight") : ""]
+                                    .filter(value => !!value).join("\n")
+                            }
+                            DragHandler {
+                                id: plannedMove
+                                enabled: planned.movable && (active || !plannedHandleHover.hovered)
+                                target: null
+                                grabPermissions: PointerHandler.CanTakeOverFromAnything
+                                dragThreshold: 3
+                                xAxis.enabled: false
+                                onActiveChanged: timeline.draggingEntry = active
+                                onActiveTranslationChanged: if (active) planned.moveDelta = planned.snap(activeTranslation.y)
+                                onGrabChanged: transition => {
+                                    if (transition !== PointerDevice.UngrabExclusive
+                                        && transition !== PointerDevice.CancelGrabExclusive)
+                                        return
+                                    const write = transition === PointerDevice.UngrabExclusive && planned.moveDelta
+                                        && planned.movedStart !== Math.floor(planned.entry.startMinute)
+                                    const taskId = planned.entry.taskId
+                                    const clock = planned.clockOf(planned.movedStart)
+                                    planned.moveDelta = 0
+                                    timeline.draggingEntry = false
+                                    // Last statement: the write rebuilds this column from the updated
+                                    // model, so nothing here may touch `planned` after it.
+                                    if (write)
+                                        timeline.changeClock(taskId, clock)
+                                }
+                            }
+                            Item {
+                                visible: planned.movable && !planned.moving
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: Math.min(48, parent.width)
+                                height: 18
+                                y: parent.height - height / 2
+                                HoverHandler { id: plannedHandleHover; cursorShape: Qt.SizeVerCursor }
+                                Rectangle {
+                                    visible: planned.hovered || planned.resizing
+                                    anchors.centerIn: parent
+                                    width: 26
+                                    height: 13
+                                    radius: height / 2
+                                    color: timeline.shell.palette.button
+                                    border.color: timeline.shell.edge
+                                    LineIcon {
+                                        anchors.centerIn: parent
+                                        name: "more-horizontal"
+                                        ink: timeline.shell.muted
+                                        width: 16
+                                        height: 16
+                                        strokeWidth: 2.6
+                                    }
+                                }
+                                DragHandler {
+                                    id: plannedSize
+                                    target: null
+                                    xAxis.enabled: false
+                                    dragThreshold: 3
+                                    grabPermissions: PointerHandler.CanTakeOverFromAnything
+                                    onActiveChanged: timeline.draggingEntry = active
+                                    onActiveTranslationChanged: if (active) planned.resizeDelta = planned.snap(activeTranslation.y)
+                                    onGrabChanged: transition => {
+                                        if (transition !== PointerDevice.UngrabExclusive
+                                            && transition !== PointerDevice.CancelGrabExclusive)
+                                            return
+                                        const write = transition === PointerDevice.UngrabExclusive && planned.resizeDelta
+                                            && planned.resizedDuration !== Math.ceil(planned.duration)
+                                        const taskId = planned.entry.taskId
+                                        const minutes = planned.resizedDuration
+                                        planned.resizeDelta = 0
+                                        timeline.draggingEntry = false
+                                        if (write)
+                                            timeline.changeEstimate(taskId, minutes)
+                                    }
+                                }
+                            }
+                            Label {
+                                visible: planned.adjusting
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                // No elision: the label only paints during a drag, and in a narrow
+                                // week column the clamped version hid the start time behind "…".
+                                // It may overflow left into the gutter; z=5 keeps it on top.
+                                width: implicitWidth
+                                leftPadding: 4
+                                rightPadding: 4
+                                font.pixelSize: 10
+                                elide: Text.ElideLeft
+                                text: timeline.timeRange(planned.previewStart, planned.previewDuration, true)
+                                textFormat: Text.PlainText
+                                color: timeline.shell.palette.highlightedText
+                                background: Rectangle { color: timeline.shell.accent; radius: 3 }
                             }
                             Accessible.role: Accessible.StaticText
-                            Accessible.name: qsTr("%1 at %2").arg(modelData.title).arg(modelData.clock)
+                            Accessible.name: qsTr("%1 at %2").arg(entry.title).arg(entry.clock)
                         }
                     }
                     ListModel {

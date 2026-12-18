@@ -245,6 +245,12 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   `Accessible.description` carries the full title always — plus `Accessible.name` in the dot-only
   state, where nothing of the name is on screen. A tooltip that only answers the mouse is not a
   fallback for keyboard users.
+- **A transient overlay label must not clamp to the width of the thing it annotates.** The drag
+  preview on planned blocks (issue #68) sized itself `Math.min(implicitWidth, block.width)`, so in a
+  narrow week column "8:00 – 9:15 · 1.3h" elided to "…:15 – 1.3h" — the one number being dragged was
+  hidden behind an ellipsis. Labels that only paint during an interaction (`visible: adjusting`) can
+  overflow into the gutter at elevated `z` instead; clamping is only for text that shares space with
+  other permanent content. Caught by the 560-wide week cell of the matrix, invisible at default size.
 - **Tooltips over a scrolling area are parented to `Overlay.overlay`.** An attached tooltip is
   clipped by the week board's flickable, and `ToolTip.background` / `.contentItem` cannot be
   assigned on an attached property — use a standalone `ToolTip { parent: Overlay.overlay }` with a
