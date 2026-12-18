@@ -438,6 +438,7 @@
  "%1 is a security update. Installing it is recommended.": "%1 ist ein Sicherheitsupdate. Die Installation wird empfohlen.",
  "%1 is available and skipped.": "%1 ist verfügbar und wurde übersprungen.",
  "Confirm the update in the terminal. Aion will reopen after installation.": "Bestätige das Update im Terminal. Aion öffnet sich nach der Installation erneut.",
+ "Downloading the update. The setup starts as soon as it is ready and Aion closes.": "Der Download des Updates läuft. Sobald er fertig ist, startet die Einrichtung und Aion beendet sich.",
  "The update wasn’t installed. You can try again.": "Das Update wurde nicht installiert. Du kannst es erneut versuchen.",
  "Press Enter to close this terminal.": "Drücke die Eingabetaste, um dieses Terminal zu schließen.",
  "Update installed. Aion will reopen when you finish your focus session or editing.": "Update installiert. Aion öffnet sich erneut, sobald du die Fokussitzung oder die Bearbeitung beendet hast.",

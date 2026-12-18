@@ -256,6 +256,7 @@ private slots:
     void updateChannels();
     void releaseCandidateUpdates();
     void signedReleaseAssets();
+    void windowsUpdateAssets();
     void updateChannelSetting();
     void restartAfterUpdate();
     void desktopFlows();
@@ -337,16 +338,74 @@ void Regressions::signedReleaseAssets()
     const auto release = [&tag](const QJsonArray &assets) {
         return QJsonArray{QJsonObject{{"tag_name", tag}, {"assets", assets}}};
     };
-    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package)}), tag, "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package)}), tag, "linux", "x86_64").isEmpty());
     QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "starter")}),
-        tag, "x86_64").isEmpty());
+        tag, "linux", "x86_64").isEmpty());
     QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(package), asset(package + ".sig", "uploaded", 0)}),
-        tag, "x86_64").isEmpty());
+        tag, "linux", "x86_64").isEmpty());
     const auto signedRelease = release({asset(package), asset(package + ".sig")});
-    QCOMPARE(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "x86_64"),
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "linux", "x86_64"),
         QUrl("https://github.com/maajix/Aion/releases/download/" + tag + "/" + package));
-    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "arm64").isEmpty());
-    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, "../other", "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, tag, "linux", "arm64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(signedRelease, "../other", "linux", "x86_64").isEmpty());
+}
+
+// Issue #33: the updater must pick the asset that matches its platform — the pacman package
+// on Linux, the Windows setup (falling back to the portable zip) on Windows — and never
+// offer a file from another platform. A signed asset for this platform is required in both
+// cases; without one the answer is an empty URL (the UI then degrades to "open release
+// page"), never a crash and never a silent success with a foreign or unsigned file.
+void Regressions::windowsUpdateAssets()
+{
+    const QString tag = "v0.1.6";
+    const QString linuxPackage = "aion-x86_64.pkg.tar.zst";
+    const QString setup = "Aion-Setup-windows-x86_64.exe";
+    const QString portableZip = "aion-windows-x86_64.zip";
+    const auto asset = [](const QString &name, const QString &state = "uploaded", int size = 100) {
+        return QJsonObject{{"name", name}, {"state", state}, {"size", size}};
+    };
+    const auto release = [&tag](const QJsonArray &assets) {
+        return QJsonArray{QJsonObject{{"tag_name", tag}, {"assets", assets}}};
+    };
+    const auto url = [&tag](const QString &name) {
+        return QUrl("https://github.com/maajix/Aion/releases/download/" + tag + "/" + name);
+    };
+
+    const auto everything = release({asset(linuxPackage), asset(linuxPackage + ".sig"),
+        asset(setup), asset(setup + ".sig"), asset(portableZip), asset(portableZip + ".sig")});
+
+    // Each platform gets its own asset; on Windows the setup outranks the portable zip.
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(everything, tag, "linux", "x86_64"), url(linuxPackage));
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(everything, tag, "windows", "x86_64"), url(setup));
+
+    // No setup in this release: the signed portable zip is used instead.
+    const auto zipOnly = release({asset(linuxPackage), asset(linuxPackage + ".sig"),
+        asset(portableZip), asset(portableZip + ".sig")});
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(zipOnly, tag, "windows", "x86_64"), url(portableZip));
+
+    // The signature must exist for the Windows assets too — same rules as for the package.
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(setup)}), tag, "windows", "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(release({asset(portableZip), asset(portableZip + ".sig", "uploaded", 0)}),
+        tag, "windows", "x86_64").isEmpty());
+
+    // A release without any Windows asset is a clear miss for Windows; Linux is unaffected.
+    const auto linuxOnly = release({asset(linuxPackage), asset(linuxPackage + ".sig")});
+    QVERIFY(ReleaseUpdates::signedPackageUrl(linuxOnly, tag, "windows", "x86_64").isEmpty());
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(linuxOnly, tag, "linux", "x86_64"), url(linuxPackage));
+
+    // …and the reverse: Windows-only assets are never offered to Linux.
+    const auto windowsOnly = release({asset(setup), asset(setup + ".sig")});
+    QVERIFY(ReleaseUpdates::signedPackageUrl(windowsOnly, tag, "linux", "x86_64").isEmpty());
+
+    // v1 ships x86_64 only; unknown platforms or architectures never guess across the border.
+    QVERIFY(ReleaseUpdates::signedPackageUrl(everything, tag, "windows", "arm64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(everything, tag, "darwin", "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(everything, tag, "", "x86_64").isEmpty());
+    QVERIFY(ReleaseUpdates::signedPackageUrl(everything, "../other", "windows", "x86_64").isEmpty());
+
+    // aarch64 on Linux keeps choosing the ARM package.
+    const auto armRelease = release({asset("aion-aarch64.pkg.tar.zst"), asset("aion-aarch64.pkg.tar.zst.sig")});
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(armRelease, tag, "linux", "arm64"), url("aion-aarch64.pkg.tar.zst"));
 }
 
 void Regressions::updateChannels()
@@ -432,9 +491,9 @@ void Regressions::releaseCandidateUpdates()
     const QString rcTag = "v0.1.6-rc1";
     const QJsonArray rcRelease{QJsonObject{{"tag_name", rcTag}, {"prerelease", true},
         {"assets", QJsonArray{asset(package), asset(package + ".sig")}}}};
-    QCOMPARE(ReleaseUpdates::signedPackageUrl(rcRelease, rcTag, "x86_64"),
+    QCOMPARE(ReleaseUpdates::signedPackageUrl(rcRelease, rcTag, "linux", "x86_64"),
         QUrl("https://github.com/maajix/Aion/releases/download/" + rcTag + "/" + package));
-    QVERIFY(ReleaseUpdates::signedPackageUrl(rcRelease, "v0.1.6-rc0", "x86_64").isEmpty());  // malformed tag never resolves
+    QVERIFY(ReleaseUpdates::signedPackageUrl(rcRelease, "v0.1.6-rc0", "linux", "x86_64").isEmpty());  // malformed tag never resolves
 }
 
 void Regressions::updateChannelSetting()

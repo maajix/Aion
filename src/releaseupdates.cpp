@@ -1,12 +1,15 @@
 #include "releaseupdates.h"
 
 #include <QCoreApplication>
+#include <QDesktopServices>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSet>
 #include <QSysInfo>
 #include <QTimer>
 #include <QVersionNumber>
@@ -68,7 +71,8 @@ ReleaseUpdates::ReleaseUpdates(const QString &version)
     : installedVersion(version),
       archInstallerAvailable(QFileInfo("/usr/bin/xdg-terminal-exec").isExecutable()
           && QFileInfo("/usr/bin/sudo").isExecutable()
-          && requiresTrustedRemotePackages())
+          && requiresTrustedRemotePackages()),
+      windowsPlatform(QSysInfo::kernelType() == QLatin1String("winnt"))
 {
     connect(&installWatcher, &QFileSystemWatcher::directoryChanged, this, [this](const QString &directory) {
         const bool installed = QFileInfo::exists(directory + "/installed");
@@ -126,29 +130,42 @@ bool ReleaseUpdates::isSecurityRelease(const QJsonArray &releases, const QString
     return false;
 }
 
-QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag, const QString &architecture)
+// Asset selection per platform (issue #33): Linux keeps the pacman package, Windows prefers
+// the Inno setup and falls back to the portable zip. Every candidate must be present next to
+// its detached GPG signature (.sig), uploaded and non-empty — otherwise it is not offered.
+// Unknown platforms or architectures never receive a foreign asset: an empty URL is the
+// clear "nothing for this system" answer, which the UI reports as download-on-GitHub.
+QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag,
+                                      const QString &operatingSystem, const QString &architecture)
 {
-    const bool arm64 = architecture == "arm64" || architecture == "aarch64";
-    if (!tag.startsWith('v') || !parseVersion(tag) || (architecture != "x86_64" && !arm64))
+    if (!tag.startsWith('v') || !parseVersion(tag))
         return {};
-    const QString package = arm64 ? "aion-aarch64.pkg.tar.zst" : "aion-x86_64.pkg.tar.zst";
+    QStringList candidates;
+    if (operatingSystem == QLatin1String("linux")) {
+        const bool arm64 = architecture == "arm64" || architecture == "aarch64";
+        if (architecture != "x86_64" && !arm64)
+            return {};
+        candidates << (arm64 ? "aion-aarch64.pkg.tar.zst" : "aion-x86_64.pkg.tar.zst");
+    } else if (operatingSystem == QLatin1String("windows")) {
+        if (architecture != "x86_64")  // v1 ships x86_64 only; ARM64 stays out of scope.
+            return {};
+        candidates << "Aion-Setup-windows-x86_64.exe" << "aion-windows-x86_64.zip";
+    } else {
+        return {};
+    }
     for (const auto &entry : releases) {
         const auto release = entry.toObject();
         if (release.value("tag_name").toString() != tag)
             continue;
-        const auto assets = release.value("assets").toArray();
-        bool hasPackage = false;
-        bool hasSignature = false;
-        for (const auto &item : assets) {
+        QSet<QString> uploaded;
+        for (const auto &item : release.value("assets").toArray()) {
             const auto asset = item.toObject();
-            if (asset.value("state").toString() != "uploaded" || asset.value("size").toDouble() <= 0)
-                continue;
-            const auto name = asset.value("name").toString();
-            hasPackage |= name == package;
-            hasSignature |= name == package + ".sig";
+            if (asset.value("state").toString() == "uploaded" && asset.value("size").toDouble() > 0)
+                uploaded.insert(asset.value("name").toString());
         }
-        if (hasPackage && hasSignature)
-            return QUrl(releaseBase + "download/" + tag + "/" + package);
+        for (const auto &candidate : candidates)
+            if (uploaded.contains(candidate) && uploaded.contains(candidate + ".sig"))
+                return QUrl(releaseBase + "download/" + tag + "/" + candidate);
     }
     return {};
 }
@@ -166,6 +183,9 @@ bool ReleaseUpdates::installUpdate()
         return true;
     if (!canInstall())
         return false;
+    // Windows has no pacman path (issue #33): download the signed setup and open it, then quit.
+    if (windowsPlatform)
+        return beginWindowsInstall();
     const auto failToLaunch = [this] {
         state = "install-incomplete";
         emit changed();
@@ -220,6 +240,63 @@ bool ReleaseUpdates::installUpdate()
     return true;
 }
 
+// Windows flow v1 (issue #33): download the signed setup (or portable zip as fallback) into a
+// temporary directory, then open it — QDesktopServices uses ShellExecute, so an installer that
+// demands elevation gets its UAC prompt. Aion quits right after: the running files must be free
+// for the installer to replace them, and v1 does no silent self-reinvention — the user finishes
+// in the setup wizard and starts the new version themselves. The .sig requirement was enforced
+// during asset selection, exactly the gate Linux relies on before pacman verifies.
+bool ReleaseUpdates::beginWindowsInstall()
+{
+    const auto failToLaunch = [this] {
+        windowsTemp.reset();
+        state = "install-incomplete";
+        emit changed();
+        return false;
+    };
+    windowsTemp = std::make_unique<QTemporaryDir>();
+    if (!windowsTemp->isValid())
+        return failToLaunch();
+    const QString target = windowsTemp->path() + '/' + packageUrl.fileName();
+    auto file = std::make_shared<QFile>(target);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return failToLaunch();
+
+    QNetworkRequest request(packageUrl);
+    // GitHub hands release files off to its CDN with a cross-origin redirect; follow those,
+    // but never allow an https→http downgrade on the way.
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    // Generous ceiling for a tens-of-megabytes download on a home line; the idle timer alone
+    // would already cut connections that stall.
+    request.setTransferTimeout(600000);
+    auto *reply = network.get(request);
+    windowsDownload = reply;
+    connect(reply, &QNetworkReply::readyRead, this, [file, reply] {
+        file->write(reply->readAll());
+        if (file->size() > 512LL * 1024 * 1024)  // sanity bound: never fill the disk with junk
+            reply->abort();
+    });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, file] {
+        reply->deleteLater();
+        if (windowsDownload != reply)
+            return;
+        windowsDownload.clear();
+        const bool complete = reply->error() == QNetworkReply::NoError && file->size() > 0;
+        file->close();
+        if (!complete || !QDesktopServices::openUrl(QUrl::fromLocalFile(file->fileName()))) {
+            windowsTemp.reset();
+            state = "install-incomplete";
+            emit changed();
+            return;
+        }
+        // Setup launched (or the zip opened): release this instance so its files can be replaced.
+        QCoreApplication::quit();
+    });
+    state = "installing";
+    emit changed();
+    return true;
+}
+
 void ReleaseUpdates::check(bool experimental)
 {
     if (state == "installed" || state == "installing")
@@ -264,8 +341,14 @@ void ReleaseUpdates::check(bool experimental)
             const auto releases = experimental ? document.array() : QJsonArray{document.object()};
             tag = selectUpdate(releases, installedVersion, experimental);
             security = isSecurityRelease(releases, tag);
-            if (archInstallerAvailable)
-                packageUrl = signedPackageUrl(releases, tag, QSysInfo::buildCpuArchitecture());
+            // QSysInfo names Windows "winnt"; the asset table uses plain platform names.
+            const QString operatingSystem = QSysInfo::kernelType() == QLatin1String("winnt")
+                ? QStringLiteral("windows") : QSysInfo::kernelType();
+            // On Windows a signed asset alone is enough to offer the installer; on Arch-style
+            // installs the pacman terminal must exist and demand trusted packages first.
+            if (archInstallerAvailable || windowsPlatform)
+                packageUrl = signedPackageUrl(releases, tag, operatingSystem,
+                    QSysInfo::buildCpuArchitecture());
         }
         const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         state = valid ? "ready" : statusCode == 404 ? "unavailable" : "error";

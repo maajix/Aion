@@ -190,6 +190,7 @@ GridLayout {
     }
 
     Section {
+        objectName: "updatesSection"
         title: qsTr("Updates")
         icon: "arrow-down-to-line"
         visible: !!preferences.shell.releaseUpdates
@@ -220,7 +221,9 @@ GridLayout {
             description: {
                 const updates = preferences.shell.releaseUpdates
                 if (!updates) return ""
-                if (updates.status === "installing") return qsTr("Confirm the update in the terminal. Aion will reopen after installation.")
+                if (updates.status === "installing") return updates.windowsPlatform
+                    ? qsTr("Downloading the update. The setup starts as soon as it is ready and Aion closes.")
+                    : qsTr("Confirm the update in the terminal. Aion will reopen after installation.")
                 if (updates.status === "install-incomplete") return qsTr("The update wasn’t installed. You can try again.")
                 if (updates.status === "installed") return qsTr("Update installed. Aion will reopen when you finish your focus session or editing.")
                 if (updates.availableTag && updates.securityUpdate) return qsTr("%1 is a security update. Installing it is recommended.").arg(updates.availableTag)

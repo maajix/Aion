@@ -5,6 +5,11 @@ on:
     branches: [experimental, main]
   pull_request:
     branches: [experimental, main]
+  # Manual builds — notably for the Aion Release Engineer on omarchy: dispatch this
+  # workflow with a release tag selected, download the two files from the
+  # "windows-release-assets" artifact, sign each one and upload all four to the release.
+  # See docs/windows-release.md (issue #33).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -98,3 +103,114 @@ jobs:
           name: test-reports
           path: build-tests/**/*.log
           if-no-files-found: ignore
+
+  # Windows build for issue #33: Qt 6.8.x + MinGW-w64 via aqtinstall, windeployqt collects the
+  # runtime (QML modules, the windows platform plugin and the SQLite driver), and two release
+  # assets are produced — a portable ZIP and an Inno Setup installer. Signing stays on omarchy:
+  # the Aion Release Engineer downloads "windows-release-assets" for a tag, adds a GPG .sig to
+  # each file and uploads all four (docs/windows-release.md). The updater picks these exact
+  # file names out of a release — keep them in sync with ReleaseUpdates::signedPackageUrl.
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Assumption: the runner image ships Python 3 + pip on PATH (it does for windows-latest).
+      - name: Install aqtinstall
+        run: python -m pip install --upgrade aqtinstall
+
+      # aqt's install-qt wants an exact version, so resolve the newest published 6.8.x first.
+      # Assumption: `list-qt --spec` prints matching versions space-separated in ascending order.
+      - name: Resolve Qt version
+        shell: bash
+        run: |
+          qt_version=$(python -m aqt list-qt windows desktop --spec 6.8 | tr ' ' '\n' | grep -E '^6\.8\.[0-9]+$' | tail -n1)
+          test -n "$qt_version" || { echo "no Qt 6.8.x found" >&2; exit 1; }
+          echo "QT_VERSION=$qt_version" >> "$GITHUB_ENV"
+          echo "Resolved Qt $qt_version"
+
+      # Both installs land under %RUNNER_WORKSPACE%\Qt (forward-slash paths work in git-bash).
+      # tools_mingw1310 is the exact MinGW-w64 13.1 build the official Qt 6.8 mingw binaries
+      # were compiled with; aqt lays it out as <output>/Tools/mingw1310_64 (verified against
+      # download.qt.io). The plain "tools_mingw" name must not be used — it drags in every
+      # legacy 32-bit variant and no matching compiler.
+      - name: Install Qt for MinGW and the MinGW toolchain
+        shell: bash
+        run: |
+          python -m aqt install-qt windows desktop "$QT_VERSION" win64_mingw -O "$RUNNER_WORKSPACE/Qt"
+          python -m aqt install-tool windows desktop tools_mingw1310 -O "$RUNNER_WORKSPACE/Qt"
+          qt_dir="$RUNNER_WORKSPACE/Qt/$QT_VERSION/mingw_64"
+          test -x "$qt_dir/bin/qmake.exe" || { echo "qmake missing under $qt_dir" >&2; exit 1; }
+          mingw_dir="$RUNNER_WORKSPACE/Qt/Tools/mingw1310_64"
+          test -x "$mingw_dir/bin/gcc.exe" || { echo "gcc missing under $mingw_dir" >&2; exit 1; }
+          echo "QT_DIR=$qt_dir" >> "$GITHUB_ENV"
+          echo "MINGW_DIR=$mingw_dir" >> "$GITHUB_ENV"
+
+      # qmake's MinGW generator defaults to debug+release; CONFIG+=release keeps it single and
+      # puts the binary in build-windows/release/ — the file windeployqt and the packaging below read.
+      - name: Build Aion
+        shell: bash
+        run: |
+          export PATH="$QT_DIR/bin:$MINGW_DIR/bin:$PATH"
+          mkdir build-windows
+          cd build-windows
+          qmake ../aion.pro CONFIG+=release
+          mingw32-make -j4
+          test -f release/aion.exe || { echo "aion.exe was not built" >&2; exit 1; }
+
+      # windeployqt scans --qmldir for the QML imports used by the sources (all of them ship in
+      # the app's qrc, so the directory is given explicitly) and copies DLLs, plugins and QML
+      # modules next to the binary — including the MinGW runtime. The exe itself is copied in
+      # the staging step; windeployqt never moves it.
+      - name: Collect the runtime with windeployqt
+        shell: bash
+        run: |
+          export PATH="$QT_DIR/bin:$MINGW_DIR/bin:$PATH"
+          cd build-windows
+          mkdir -p ../dist/aion-windows-x86_64
+          windeployqt --release --compiler-runtime \
+            --qmldir ../src \
+            --dir ../dist/aion-windows-x86_64 \
+            release/aion.exe | tee windeployqt.log
+
+      # The three acceptance groups from issue #33: QML modules, the windows platform plugin and
+      # the SQLite driver must all be inside the staged directory — fail loudly if any is absent.
+      - name: Verify deployment completeness
+        shell: bash
+        run: |
+          cd dist/aion-windows-x86_64
+          find platforms -iname 'qwindows*.dll' | grep . || { echo "platform plugin missing" >&2; exit 1; }
+          find sqldrivers -iname 'qsqlite*.dll' | grep . || { echo "SQLite driver missing" >&2; exit 1; }
+          test -d qml/QtQuick && test -d qml/QtQuick/Controls || { echo "QML modules missing" >&2; exit 1; }
+
+      # Keep the tree shallow (issue #33 edge case: long %APPDATA% paths inside deep ZIPs):
+      # exactly one top-level folder, everything below it as windeployqt laid it out.
+      - name: Build the portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path dist/aion-windows-x86_64 -CompressionLevel Optimal -DestinationPath dist/aion-windows-x86_64.zip
+
+      # Inno Setup 6 via Chocolatey (preinstalled on windows-latest). ISCC lives under "Program Files
+      # (x86)"; the glob guards against a future layout change.
+      - name: Install Inno Setup
+        shell: bash
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the Windows setup
+        shell: bash
+        run: |
+          iscc=$(ls "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" 2>/dev/null \
+            || find /c/Progra~2 -maxdepth 3 -iname ISCC.exe 2>/dev/null | head -n1)
+          test -n "$iscc" || { echo "ISCC.exe not found after installing Inno Setup" >&2; exit 1; }
+          "$iscc" packaging/windows/Aion.iss
+          test -f dist/Aion-Setup-windows-x86_64.exe || { echo "setup was not produced" >&2; exit 1; }
+
+      # Both files keep their release asset names inside the artifact, so signing them on
+      # omarchy produces exactly <name>.sig pairs for upload (docs/windows-release.md).
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: |
+            dist/aion-windows-x86_64.zip
+            dist/Aion-Setup-windows-x86_64.exe
+          if-no-files-found: error
