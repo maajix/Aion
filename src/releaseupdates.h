@@ -31,7 +31,8 @@ public:
 
     static QString selectUpdate(const QJsonArray &releases, const QString &installedVersion, bool experimental);
     static bool isSecurityRelease(const QJsonArray &releases, const QString &tag);
-    static QUrl signedPackageUrl(const QJsonArray &releases, const QString &tag, const QString &architecture);
+    static QUrl signedPackageUrl(const QJsonArray &releases, const QString &tag,
+                                 const QString &operatingSystem, const QString &architecture);
     static bool requiresTrustedSignatures(const QByteArray &pacmanPolicy);
 
 signals:

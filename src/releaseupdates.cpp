@@ -126,7 +126,11 @@ bool ReleaseUpdates::isSecurityRelease(const QJsonArray &releases, const QString
     return false;
 }
 
-QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag, const QString &architecture)
+// Transitional shape for the failing windowsUpdateAssets tests: the operating system is
+// accepted but not yet honoured — selection still returns only the pacman package. The fix
+// commit adds per-platform asset candidates on top of this signature.
+QUrl ReleaseUpdates::signedPackageUrl(const QJsonArray &releases, const QString &tag,
+                                      const QString &, const QString &architecture)
 {
     const bool arm64 = architecture == "arm64" || architecture == "aarch64";
     if (!tag.startsWith('v') || !parseVersion(tag) || (architecture != "x86_64" && !arm64))
@@ -265,7 +269,8 @@ void ReleaseUpdates::check(bool experimental)
             tag = selectUpdate(releases, installedVersion, experimental);
             security = isSecurityRelease(releases, tag);
             if (archInstallerAvailable)
-                packageUrl = signedPackageUrl(releases, tag, QSysInfo::buildCpuArchitecture());
+                packageUrl = signedPackageUrl(releases, tag, QSysInfo::kernelType(),
+                    QSysInfo::buildCpuArchitecture());
         }
         const auto statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         state = valid ? "ready" : statusCode == 404 ? "unavailable" : "error";
