@@ -72,8 +72,10 @@ derselbe Ordner, derselbe Code.
 `GET /status` (mit dem Geräte-Token authentifiziert) liefert pro Gerät den Namen, den
 letzten Kontakt und den **Rückstand** `behind = head − cursor` — also wie viele Änderungen
 es noch nicht gesehen hat — dazu global, ob alle synchron sind (`complete`) und wie lange
-die älteste ungeklärte Änderung schon wartet (`oldest_pending_age_ms`). Genau diese Zahl
-zeigt Aion in der Statuszeile des Sync-Bereichs.
+die älteste ungeklärte Änderung schon wartet (`oldest_pending_age_ms`). Aion fragt diesen
+Stand beim Pairing ab: Hält der Relay schon Daten eines anderen Geräts, bleiben eigene
+Bestandsdaten lokal statt sie in eine fremde Historie zu laden (issue #60); die Statuszeile
+des Sync-Bereichs zeigt danach Synchronisationsstand und Rückmeldungen der letzten Runde.
 
 ## Veralteter Cursor: `cursor_below_floor`
 
