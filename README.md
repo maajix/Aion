@@ -116,6 +116,10 @@ aion export --json > aion-export.json
 
 From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flatpak run io.github.maajix.Aion export --json`. The export includes tasks, goals, and sessions, with timestamps in Unix seconds.
 
+## Sync between devices
+
+Keep your devices in sync through `aion-syncserver`, a small LAN relay that only hands changes over — every device keeps its own copy, and the relay deletes each change once all paired devices have confirmed it. The relay runs **standalone**: download `aion-syncserver-linux-x86_64.tar.zst` from the [releases page](https://github.com/maajix/Aion/releases), unpack it, and start it with a data folder — no Aion installation and no system Qt needed on that machine. It prints a six-digit pairing code to enter under Settings → Sync server. See [docs/sync-relay.md](docs/sync-relay.md) for TLS, firewall, and systemd setup.
+
 ## Updates
 
 Aion checks GitHub Releases when it starts and once a day while it runs. In **Settings → Updates**, both channels offer newer stable releases. **Experimental** also offers prereleases: `vX.Y.Z-rcN` release candidates and the older `vX.Y.Z-experimental.N` builds, which are always ordered experimental < rc < final within one version. A stable version supersedes previews with the same version number, such as `v0.1.6-rc2` → `v0.1.6`. The check sends no planner data.
