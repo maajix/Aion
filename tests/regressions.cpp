@@ -167,6 +167,19 @@ void typeText(QQuickWindow *window, const QByteArray &text)
         QTest::keyClick(window, key);
 }
 
+// The undo toast floats over the lower part of the home page for eight seconds after any
+// undoable write (Main.qml's hideToast). A timeline click landing on it is swallowed — and
+// whether it lands there depends on scroll position, which follows the clock, which makes
+// the suite fail at some hours and pass at others (#76). Tests that click agenda slots
+// after such a write dismiss the toast first.
+void hideUndoToast(QQuickWindow *window)
+{
+    if (auto *toast = visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("objectName").toString() == QLatin1String("undoToast");
+        }))
+        toast->setProperty("visible", false);
+}
+
 QPoint centerOf(QQuickItem *item)
 {
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
@@ -346,6 +359,9 @@ private slots:
     void syncTwoPopulatedDevicesNeverOverwriteSilently();
     void syncHeldBackFlagIsDerivedFromTableAfterCrash();
     void syncReportsWhenHoldbackCannotBeMarked();
+    void focusIntervalsUiModeChoiceAndAskDialog();
+    void focusIntervalsRefreshesCountdownEachTick();
+    void focusIntervalsStartTaskIgnoresDoneTask();
 };
 
 void Regressions::signedReleaseAssets()
@@ -3236,19 +3252,36 @@ void Regressions::clickScheduleDraftUi()
     // Centre a minute of the day column in its Flickable viewport so real mouse events
     // reach it (the column itself is 24 h tall and clipped).
     const auto centreMinute = [&](int minute) {
-        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
-            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
-                continue;
-            const qreal content = a->property("contentHeight").toReal();
-            if (a->height() >= content)
-                continue;
-            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
-            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
-            break;
+        // The agenda can sit below the fold of a page ScrollView as well as inside the
+        // timeline Flickable; centring only the inner one (and breaking there) leaves
+        // late target minutes outside the window — a deterministic daily failure from
+        // ~04:00 UTC (#76). Centre the minute inside every scrollable ancestor's own
+        // band, innermost first, re-measuring until all of them contain it.
+        for (int pass = 0; pass < 4; ++pass) {
+            bool moved = false;
+            const qreal y = minute / 60.0 * 44.0;
+            const qreal atY = column->mapToScene(QPointF(0, y)).y();
+            for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+                if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                    continue;
+                const qreal content = a->property("contentHeight").toReal();
+                if (a->height() >= content)
+                    continue;
+                const qreal top = a->mapToScene(QPointF(0, 0)).y();
+                if (atY >= top && atY < top + a->height())
+                    continue;
+                const qreal wanted =
+                    a->property("contentY").toReal() + (atY - top) - a->height() / 2.0;
+                a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+                moved = true;
+            }
+            if (!moved)
+                break;
+            QTest::qWait(120);
         }
-        QTest::qWait(120);
     };
     const auto clickAt = [&](int minute) {
+        hideUndoToast(window);   // a toast parked over the slot would eat the click (#76)
         centreMinute(minute);
         const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
         QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
@@ -3361,19 +3394,36 @@ void Regressions::clickScheduleDraftDst()
         });
     };
     const auto centreMinute = [&](int minute) {
-        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
-            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
-                continue;
-            const qreal content = a->property("contentHeight").toReal();
-            if (a->height() >= content)
-                continue;
-            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
-            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
-            break;
+        // The agenda can sit below the fold of a page ScrollView as well as inside the
+        // timeline Flickable; centring only the inner one (and breaking there) leaves
+        // late target minutes outside the window — a deterministic daily failure from
+        // ~04:00 UTC (#76). Centre the minute inside every scrollable ancestor's own
+        // band, innermost first, re-measuring until all of them contain it.
+        for (int pass = 0; pass < 4; ++pass) {
+            bool moved = false;
+            const qreal y = minute / 60.0 * 44.0;
+            const qreal atY = column->mapToScene(QPointF(0, y)).y();
+            for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+                if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                    continue;
+                const qreal content = a->property("contentHeight").toReal();
+                if (a->height() >= content)
+                    continue;
+                const qreal top = a->mapToScene(QPointF(0, 0)).y();
+                if (atY >= top && atY < top + a->height())
+                    continue;
+                const qreal wanted =
+                    a->property("contentY").toReal() + (atY - top) - a->height() / 2.0;
+                a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+                moved = true;
+            }
+            if (!moved)
+                break;
+            QTest::qWait(120);
         }
-        QTest::qWait(120);
     };
     const auto clickAt = [&](int minute) {
+        hideUndoToast(window);   // a toast parked over the slot would eat the click (#76)
         centreMinute(minute);
         const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
         QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
@@ -5112,6 +5162,183 @@ Window {
              QStringLiteral("Goal %1").arg(modelIndex));
 
     QMetaObject::invokeMethod(menu, "close");
+}
+
+// ---- Issue #74: optional Pomodoro focus intervals -------------------------
+// The interval layer books every work phase as its own session on the task and
+// keeps breaks out of the time book. Everything is measured against target
+// timestamps, never a countdown that stalls while the machine sleeps, so the
+// suites below drive the clock through Planner::setClockOverride and step the
+// state machine by invoking its tick slot directly.
+
+namespace {
+void tickIntervals(Planner &planner)
+{
+    QVERIFY2(QMetaObject::invokeMethod(&planner, "checkFocusInterval"),
+             "Planner has no focus-interval tick slot to drive the state machine");
+}
+
+
+// Fixed reference instants, independent of the machine's own zone.
+qint64 berlinInstant(int year, int month, int day, int hour, int minute)
+{
+    return QDateTime(QDate(year, month, day), QTime(hour, minute),
+                     QTimeZone("Europe/Berlin")).toSecsSinceEpoch();
+}
+
+
+// A named surface whether it is an item inside the window, a dialog (whose
+// QQuickPopup is not an item) or a dialog window of its own — `objectForName`
+// does not recurse, and popups nest either way.
+QObject *namedObject(QQuickWindow *window, const char *name)
+{
+    return window->findChild<QObject *>(QLatin1String(name));
+}
+
+bool namedObjectVisible(QQuickWindow *window, const char *name)
+{
+    auto *object = namedObject(window, name);
+    if (auto *item = qobject_cast<QQuickItem *>(object))
+        return item->isVisible();
+    if (auto *surface = qobject_cast<QQuickWindow *>(object))
+        return surface->isVisible();
+    return object && object->property("visible").toBool();
+}
+}
+
+
+// The focus page asks which mode to start in, shows the cycle readout while an
+// interval runs, and raises the ask dialog when the settings demand it.
+void Regressions::focusIntervalsUiModeChoiceAndAskDialog()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Write the release notes"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Write the release notes").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("focus")));
+
+    // Starting focus asks for the mode instead of assuming one.
+    QMetaObject::invokeMethod(window, "startTask", QVariant(task));
+    QVERIFY2(namedObject(window, "focusModeDialog"),
+             "starting focus offers no mode choice (focusModeDialog)");
+    QTRY_VERIFY(namedObjectVisible(window, "focusModeDialog"));
+
+    auto *intervalsChoice = window->findChild<QQuickItem *>("focusModeIntervals");
+    QVERIFY(intervalsChoice);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(intervalsChoice));
+    QTRY_VERIFY(!namedObjectVisible(window, "focusModeDialog"));
+
+    auto state = planner.focusIntervals();
+    QVERIFY2(state.value("active").toBool(), "choosing Intervals did not start the interval engine");
+    QCOMPARE(state.value("phase").toString(), QStringLiteral("work"));
+
+    // The running interval shows its countdown, the cycle dots and the time so far.
+    auto *countdown = window->findChild<QQuickItem *>("intervalCountdown");
+    QVERIFY2(countdown, "no interval countdown on the focus page (intervalCountdown)");
+    QTRY_VERIFY(countdown->property("text").toString().contains(':'));
+
+    auto *cycle = window->findChild<QQuickItem *>("intervalCycle");
+    QVERIFY2(cycle, "no cycle readout on the focus page (intervalCycle)");
+    QCOMPARE(cycle->property("total").toInt(), 4);
+    QCOMPARE(cycle->property("done").toInt(), 0);
+
+    auto *accumulated = window->findChild<QQuickItem *>("intervalAccumulated");
+    QVERIFY2(accumulated, "no accumulated focus time on the focus page (intervalAccumulated)");
+
+    // Ask between intervals: finishing a work phase must wait for an answer.
+    QVERIFY(planner.setFocusIntervalSettings(10, 2, 15, 4, true));
+    const qint64 firstEndsAt = planner.focusIntervals().value("phaseEndsAt").toLongLong();
+    QVERIFY(firstEndsAt > 0);   // the running interval keeps the length it started with
+    planner.setClockOverride(firstEndsAt);
+    tickIntervals(planner);
+
+    state = planner.focusIntervals();
+    QVERIFY2(!state.value("pendingNext").toString().isEmpty(),
+             "ask mode did not leave a pending phase after the work interval");
+
+    auto *askDialog = namedObject(window, "focusAskDialog");
+    QVERIFY2(askDialog, "the ask-between-intervals question never appeared (focusAskDialog)");
+    QTRY_VERIFY(namedObjectVisible(window, "focusAskDialog"));
+
+    auto *continueChoice = window->findChild<QQuickItem *>("focusAskContinue");
+    QVERIFY(continueChoice);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(continueChoice));
+    QTRY_VERIFY(!namedObjectVisible(window, "focusAskDialog"));
+
+    state = planner.focusIntervals();
+    QVERIFY(state.value("pendingNext").toString().isEmpty());
+    QCOMPARE(state.value("phase").toString(), QStringLiteral("shortBreak"));
+    QVERIFY(planner.active().isEmpty());   // a break books nothing
+
+    planner.clearClockOverride();
+    QVERIFY(planner.stopFocus(false));
+}
+
+// A running phase has to announce every tick: the countdown is derived from the
+// clock, so a signal-free second would leave the timer sitting on its start value.
+void Regressions::focusIntervalsRefreshesCountdownEachTick()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Countdown läuft weiter"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Countdown läuft weiter").value("id").toInt();
+    QVERIFY(planner.setFocusIntervalSettings(25, 5, 15, 4, false));
+
+    const qint64 t0 = berlinInstant(2026, 3, 3, 9, 0);
+    planner.setClockOverride(t0);
+    QVERIFY(planner.startFocusIntervals(task));
+
+    QSignalSpy changed(&planner, &Planner::focusIntervalChanged);
+    planner.setClockOverride(t0 + 10 * 60);
+    const int before = changed.count();
+    tickIntervals(planner);
+    QVERIFY2(changed.count() > before,
+             "a still-running phase emitted no signal — the countdown would never move");
+    QCOMPARE(planner.focusIntervals().value("remaining").toLongLong(), qint64(15 * 60));
+
+    // Paused and waiting-for-an-answer phases stay quiet: their remaining time is fixed.
+    QVERIFY(planner.stopCurrentFocus(planner.focusIntervals().value("sessionId").toInt()));
+    const int whilePaused = changed.count();
+    tickIntervals(planner);
+    QCOMPARE(changed.count(), whilePaused);
+}
+
+void Regressions::focusIntervalsStartTaskIgnoresDoneTask()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Finished earlier"}, {"day", planner.today()}}));
+    const int done = findRow(planner.tasks(), "title", "Finished earlier").value("id").toInt();
+    QVERIFY(planner.setDone(done, true));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("focus")));
+
+    // A completed task must never raise the mode dialog. Before intervals a stray
+    // startTask landed on startFocus and was refused there; the dialog has to keep
+    // that refusal path intact or a modal box would block the whole window.
+    QMetaObject::invokeMethod(window, "startTask", QVariant(done));
+    QTest::qWait(250);
+    QVERIFY(!namedObjectVisible(window, "focusModeDialog"));
+    QVERIFY(planner.active().isEmpty());
+    QVERIFY(!planner.focusIntervals().value("active").toBool());
 }
 
 QTEST_MAIN(Regressions)

@@ -33,6 +33,16 @@ namespace {
 // The schema this build migrates to; also stamped into every backup name.
 constexpr int kSchemaVersion = 8;
 
+// Focus interval defaults (issue #74). QML reads them through
+// focusIntervalSettings(), so no minute value is written into the interface,
+// and the two sync_meta keys are the only storage the feature needs.
+constexpr int kFocusWorkMinutes = 25;
+constexpr int kFocusShortBreakMinutes = 5;
+constexpr int kFocusLongBreakMinutes = 15;
+constexpr int kFocusLongBreakEvery = 4;
+constexpr char kFocusIntervalState[] = "focus_interval_state";
+constexpr char kFocusIntervalSettings[] = "focus_interval_settings";
+
 // planner-YYYY-MM-DD_HHMM-v<version>.sqlite3, with an optional collision suffix.
 const QRegularExpression &backupNameRegex()
 {
@@ -312,6 +322,9 @@ Planner::Planner(const QString &path)
 
     auto *clock = new QTimer(this);
     connect(clock, &QTimer::timeout, this, &Planner::checkDayRollover);
+    // The interval engine reads absolute target timestamps, so reusing this
+    // clock costs nothing and keeps late wake-ups honest (issue #74).
+    connect(clock, &QTimer::timeout, this, &Planner::checkFocusInterval);
     clock->start(1000);
 }
 
@@ -1641,14 +1654,24 @@ void Planner::toggleCheck(QObject *document, int position)
     cursor.insertText(QString(text.startsWith(QChar(0x2610)) ? QChar(0x2611) : QChar(0x2610)));
 }
 
-bool Planner::closeFocus()
+bool Planner::closeFocus(qint64 at)
 {
+    const auto ended = at >= 0 ? at : QDateTime::currentSecsSinceEpoch();
     return write("UPDATE sessions SET ended=MAX(started,?),updated_at=? WHERE ended IS NULL",
-                 {QDateTime::currentSecsSinceEpoch(), bumpHlc()});
+                 {ended, bumpHlc()});
+}
+
+bool Planner::canFocusTask(int id) const
+{
+    return !rows("SELECT id FROM tasks WHERE id=? AND done=0 AND deleted=0", {id}).isEmpty();
 }
 
 bool Planner::startFocus(int id)
 {
+    const auto intervals = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (intervals.value("active").toBool() && intervals.value("taskId").toInt() == id)
+        return startFocusIntervals(id);   // the interval run owns this task's timer
+
     if (!write("BEGIN IMMEDIATE"))
         return false;
     if (rows("SELECT id FROM tasks WHERE id=? AND done=0 AND deleted=0", {id}).isEmpty())
@@ -1656,15 +1679,22 @@ bool Planner::startFocus(int id)
     const auto current = active();
     if (current.value("task").toInt() == id)
         return finish(true);
+    // Focusing another task ends a running interval cycle; its booked intervals stay.
+    const bool endingIntervals = intervals.value("active").toBool();
+    if (endingIntervals && !clearFocusIntervalState())
+        return finish(false);
     const auto hlc = bumpHlc();
     const int sessionId = allocateId("sessions");
-    return finish(closeFocus() &&
-                  write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END,updated_at=? "
-                        "WHERE id=?", {today(), today(), hlc, id}) &&
-                  write("INSERT INTO sessions (id,task,goal,started,updated_at) SELECT ?,id,goal,?,? FROM tasks WHERE id=?",
-                        {sessionId, QDateTime::currentSecsSinceEpoch(), hlc, id}) &&
-                  write("INSERT INTO focus_state VALUES (1,?) "
-                        "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}));
+    const bool saved = finish(closeFocus() &&
+                              write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END,updated_at=? "
+                                    "WHERE id=?", {today(), today(), hlc, id}) &&
+                              write("INSERT INTO sessions (id,task,goal,started,updated_at) SELECT ?,id,goal,?,? FROM tasks WHERE id=?",
+                                    {sessionId, QDateTime::currentSecsSinceEpoch(), hlc, id}) &&
+                              write("INSERT INTO focus_state VALUES (1,?) "
+                                    "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}));
+    if (saved && endingIntervals)
+        emit focusIntervalChanged();
+    return saved;
 }
 
 bool Planner::stopFocus(bool complete)
@@ -1674,9 +1704,16 @@ bool Planner::stopFocus(bool complete)
     bookedSessionId = 0;
     appendedOccurrenceId = 0;
     const int id = active().value("task").toInt();
-    const bool saved = finish(id && complete ? updateDone(id, true) : closeFocus());
+    // Stopping ends the interval run too (issue #74): whatever was worked is
+    // booked, nothing is left waiting for an answer.
+    const bool endingIntervals = focusIntervalRow(QLatin1String(kFocusIntervalState)).value("active").toBool();
+    if (endingIntervals && !clearFocusIntervalState())
+        return finish(false);
+    const bool saved = finish(id && complete ? updateDone(id, true) : closeFocus(focusNow()));
     if (saved && bookedSessionId > 0)
         pushBookingUndo(id);
+    if (saved && endingIntervals)
+        emit focusIntervalChanged();
     return saved;
 }
 
@@ -1687,7 +1724,367 @@ bool Planner::stopCurrentFocus(int sessionId)
     const auto current = active();
     if (!sessionId || current.value("sessionId").toInt() != sessionId)
         return finish(fail(tr("The timer changed. Check the current timer and try again.")));
-    return finish(closeFocus());
+    const qint64 now = focusNow();
+    const bool saved = finish(closeFocus(now));
+    if (!saved)
+        return false;
+
+    // Pausing inside a work interval keeps its remainder, so resuming carries on
+    // where it stopped instead of starting the phase over (issue #74).
+    auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (state.value("active").toBool() && state.value("phase").toString() == QLatin1String("work")) {
+        const qint64 endsAt = state.value("phaseEndsAt").toLongLong();
+        state.insert("paused", true);
+        state.insert("remaining", static_cast<int>(qMax(qint64(0), endsAt - now)));
+        state.insert("phaseEndsAt", 0);
+        state.insert("sessionId", 0);
+        if (writeFocusIntervalRow(QLatin1String(kFocusIntervalState), state)) {
+            emit focusIntervalChanged();
+            emit changed();
+        }
+    }
+    return true;
+}
+
+// ---- Focus intervals (issue #74) ------------------------------------------
+// An optional Pomodoro layer over the sessions table that already backs the
+// free timer. Every work phase closes its own session row on the task; breaks
+// book nothing, so the day's total is identical to logging the same time by
+// hand. Phases are pinned to absolute target timestamps rather than a countdown,
+// which is what keeps a sleeping machine from swallowing minutes: the engine
+// chases its own targets and books each phase at exactly its configured length.
+//
+// State and settings live in two sync_meta key/value rows on purpose. focus_state
+// has no column for any of this, and adding one would be a schema delta the issue
+// explicitly rules out; sync_meta is local-only (never synced) and every reader
+// addresses it by key, so new keys cannot disturb anything.
+
+namespace {
+bool focusPhaseLengthsPlausible(int work, int shortBreak, int longBreak, int every)
+{
+    const auto sane = [](int minutes) { return minutes >= 1 && minutes <= 240; };
+    return sane(work) && sane(shortBreak) && sane(longBreak) && every >= 1 && every <= 12;
+}
+}
+
+qint64 Planner::focusNow() const
+{
+    return clockOverride >= 0 ? clockOverride : QDateTime::currentSecsSinceEpoch();
+}
+
+void Planner::setClockOverride(qint64 epochSeconds)
+{
+    clockOverride = epochSeconds;
+}
+
+void Planner::clearClockOverride()
+{
+    clockOverride = -1;
+}
+
+QVariantMap Planner::focusIntervalRow(const QString &key) const
+{
+    const auto raw = rows("SELECT value AS v FROM sync_meta WHERE key=?", {key})
+        .value(0).toMap().value("v").toString();
+    if (raw.isEmpty())
+        return {};
+    const auto parsed = QJsonDocument::fromJson(raw.toUtf8());
+    return parsed.isNull() || !parsed.isObject() ? QVariantMap() : parsed.object().toVariantMap();
+}
+
+bool Planner::writeFocusIntervalRow(const QString &key, const QVariantMap &value)
+{
+    const auto json = QString::fromUtf8(
+        QJsonDocument(QJsonObject::fromVariantMap(value)).toJson(QJsonDocument::Compact));
+    return write("INSERT INTO sync_meta(key,value) VALUES (?,?) "
+                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", {key, json});
+}
+
+bool Planner::clearFocusIntervalState()
+{
+    return write("DELETE FROM sync_meta WHERE key=?", {QLatin1String(kFocusIntervalState)});
+}
+
+QVariantMap Planner::focusIntervalSettingsRow() const
+{
+    auto settings = focusIntervalRow(QLatin1String(kFocusIntervalSettings));
+    const auto fallback = [&](const char *key, int value) {
+        const int stored = settings.value(QLatin1String(key)).toInt();
+        settings.insert(QLatin1String(key), stored >= 1 ? stored : value);
+    };
+    fallback("workMinutes", kFocusWorkMinutes);
+    fallback("shortBreakMinutes", kFocusShortBreakMinutes);
+    fallback("longBreakMinutes", kFocusLongBreakMinutes);
+    fallback("longBreakEvery", kFocusLongBreakEvery);
+    if (!settings.contains("askBetweenIntervals"))
+        settings.insert("askBetweenIntervals", false);
+    return settings;
+}
+
+QVariantMap Planner::focusIntervalSettings() const
+{
+    return focusIntervalSettingsRow();
+}
+
+bool Planner::setFocusIntervalSettings(int workMinutes, int shortBreakMinutes, int longBreakMinutes,
+                                       int longBreakEvery, bool askBetweenIntervals)
+{
+    if (!focusPhaseLengthsPlausible(workMinutes, shortBreakMinutes, longBreakMinutes, longBreakEvery))
+        return fail(tr("Use phase lengths between 1 and 240 minutes and a long break after 1 to 12 intervals."));
+    QVariantMap settings;
+    settings.insert("workMinutes", workMinutes);
+    settings.insert("shortBreakMinutes", shortBreakMinutes);
+    settings.insert("longBreakMinutes", longBreakMinutes);
+    settings.insert("longBreakEvery", longBreakEvery);
+    settings.insert("askBetweenIntervals", askBetweenIntervals);
+    if (!writeFocusIntervalRow(QLatin1String(kFocusIntervalSettings), settings))
+        return false;
+    clearError();
+    // A run in progress keeps the phase it is in; the new numbers take effect from
+    // the next phase on, which is what startFocusPhase reads.
+    emit focusIntervalChanged();
+    emit changed();
+    return true;
+}
+
+QVariantMap Planner::focusIntervals() const
+{
+    auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (!state.value("active").toBool())
+        return {};
+    const auto settings = focusIntervalSettingsRow();
+    const int every = settings.value("longBreakEvery").toInt();
+    const int completed = state.value("completedWork").toInt();
+
+    // The cycle readout: filled dots out of `every`. During a long break the row
+    // is full, because that break is the reward for having completed it.
+    const auto phase = state.value("phase").toString();
+    state.insert("cycleTotal", every);
+    state.insert("cycleDone", phase == QLatin1String("longBreak") ? every : completed % every);
+
+    // Remaining time in the current phase: while paused the saved remainder,
+    // otherwise what is left of the target timestamp.
+    const qint64 endsAt = state.value("phaseEndsAt").toLongLong();
+    const bool waiting = !state.value("pendingNext").toString().isEmpty();
+    if (state.value("paused").toBool() || waiting || endsAt <= 0)
+        state.insert("remaining", state.value("remaining").toInt());
+    else
+        state.insert("remaining", static_cast<int>(qMax(qint64(0), endsAt - focusNow())));
+
+    // Focus time already booked by this run — closed rows only, so the number
+    // always matches what Review shows for the same span.
+    const auto total = rows("SELECT COALESCE(SUM(ended-started),0) AS v FROM sessions "
+                            "WHERE task=? AND started>=? AND ended IS NOT NULL",
+                            {state.value("taskId").toInt(), state.value("startedAt").toLongLong()})
+                           .value(0).toMap().value("v").toLongLong();
+    state.insert("accumulated", total);
+    return state;
+}
+
+bool Planner::startFocusPhase(const QString &phase, qint64 at)
+{
+    const auto settings = focusIntervalSettingsRow();
+    const int minutes = phase == QLatin1String("work") ? settings.value("workMinutes").toInt()
+                      : phase == QLatin1String("longBreak") ? settings.value("longBreakMinutes").toInt()
+                                                            : settings.value("shortBreakMinutes").toInt();
+    auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (!state.value("active").toBool())
+        return fail(tr("No focus intervals are running."));
+
+    int sessionId = 0;
+    if (phase == QLatin1String("work")) {
+        sessionId = allocateId("sessions");
+        if (!write("INSERT INTO sessions (id,task,goal,started,updated_at) SELECT ?,id,goal,?,? FROM tasks WHERE id=?",
+                   {sessionId, at, bumpHlc(), state.value("taskId").toInt()}))
+            return false;
+    }
+    state.insert("phase", phase);
+    state.insert("phaseEndsAt", at + static_cast<qint64>(minutes) * 60);
+    state.insert("paused", false);
+    state.insert("remaining", 0);
+    state.insert("pendingNext", QString());
+    state.insert("sessionId", sessionId);
+    if (!writeFocusIntervalRow(QLatin1String(kFocusIntervalState), state))
+        return false;
+    emit focusIntervalChanged();
+    return true;
+}
+
+void Planner::endFocusIntervals()
+{
+    const bool wasRunning = focusIntervalRow(QLatin1String(kFocusIntervalState)).value("active").toBool();
+    clearFocusIntervalState();
+    if (wasRunning)
+        emit focusIntervalChanged();
+}
+
+bool Planner::startFocusIntervals(int id)
+{
+    const auto existing = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    const bool sameTask = existing.value("active").toBool() && existing.value("taskId").toInt() == id;
+
+    // Play on a running or paused interval, or during its break: never start a
+    // plain session beside it, which would double-book the same phase.
+    if (sameTask) {
+        const auto phase = existing.value("phase").toString();
+        if (!existing.value("pendingNext").toString().isEmpty())
+            return continueFocusInterval();
+        if (phase != QLatin1String("work"))
+            return skipFocusIntervalBreak();   // play during a break carries on with the next interval
+        if (!existing.value("paused").toBool() && !active().isEmpty())
+            return true;                       // already running, nothing to do
+
+        const qint64 now = focusNow();
+        if (!write("BEGIN IMMEDIATE"))
+            return false;
+        const int sessionId = allocateId("sessions");
+        auto resumed = existing;
+        resumed.insert("paused", false);
+        resumed.insert("remaining", 0);
+        resumed.insert("phaseEndsAt", now + qMax<qint64>(1, existing.value("remaining").toInt()));
+        resumed.insert("sessionId", sessionId);
+        const bool saved = finish(write("INSERT INTO sessions (id,task,goal,started,updated_at) "
+                                        "SELECT ?,id,goal,?,? FROM tasks WHERE id=?",
+                                        {sessionId, now, bumpHlc(), id}) &&
+                                  write("INSERT INTO focus_state VALUES (1,?) "
+                                        "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}) &&
+                                  writeFocusIntervalRow(QLatin1String(kFocusIntervalState), resumed));
+        if (saved)
+            emit focusIntervalChanged();
+        return saved;
+    }
+
+    const qint64 now = focusNow();
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    if (rows("SELECT id FROM tasks WHERE id=? AND done=0 AND deleted=0", {id}).isEmpty())
+        return finish(fail(tr("Choose an open task to focus on.")));
+
+    // A leftover run (another task, or none at all): close whatever session is
+    // open exactly as the free timer would, and start a clean cycle.
+    auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    const bool hadRun = state.value("active").toBool();
+    if (!clearFocusIntervalState())
+        return finish(false);
+    state.clear();
+    state.insert("active", true);
+    state.insert("taskId", id);
+    state.insert("startedAt", now);
+    state.insert("completedWork", 0);
+
+    const auto hlc = bumpHlc();
+    const bool saved = finish(closeFocus(now) &&
+                              write("UPDATE tasks SET day=?, clock=CASE WHEN day=? THEN clock ELSE NULL END,updated_at=? "
+                                    "WHERE id=?", {today(), today(), hlc, id}) &&
+                              write("INSERT INTO focus_state VALUES (1,?) "
+                                    "ON CONFLICT(singleton) DO UPDATE SET task=excluded.task", {id}) &&
+                              writeFocusIntervalRow(QLatin1String(kFocusIntervalState), state) &&
+                              startFocusPhase(QStringLiteral("work"), now));
+    if (saved && hadRun)
+        emit focusIntervalChanged();
+    return saved;
+}
+
+bool Planner::continueFocusInterval()
+{
+    const auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (!state.value("active").toBool())
+        return fail(tr("No focus intervals are running."));
+    const auto pending = state.value("pendingNext").toString();
+    if (pending.isEmpty())
+        return fail(tr("Nothing is waiting to be continued."));
+
+    const qint64 now = focusNow();
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    // Answering late does not book the time in between: the phase starts now.
+    const bool saved = finish(startFocusPhase(pending, now));
+    if (saved)
+        emit changed();
+    return saved;
+}
+
+bool Planner::skipFocusIntervalBreak()
+{
+    const auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (!state.value("active").toBool())
+        return fail(tr("No focus intervals are running."));
+    if (state.value("paused").toBool() || !active().isEmpty())
+        return fail(tr("An interval is already running."));
+
+    const qint64 now = focusNow();
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const bool saved = finish(startFocusPhase(QStringLiteral("work"), now));
+    if (saved)
+        emit changed();
+    return saved;
+}
+
+void Planner::checkFocusInterval()
+{
+    auto state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+    if (!state.value("active").toBool())
+        return;
+    const qint64 now = focusNow();
+    // A paused or unanswered phase waits: nothing advances while the user decides.
+    if (state.value("paused").toBool() || !state.value("pendingNext").toString().isEmpty())
+        return;
+    if (state.value("phaseEndsAt").toLongLong() <= 0 || now < state.value("phaseEndsAt").toLongLong()) {
+        // A phase still running: the countdown is derived from the clock, so the UI
+        // needs a signal every tick — without it the timer would sit on its start value.
+        emit focusIntervalChanged();
+        return;
+    }
+
+    if (!write("BEGIN IMMEDIATE"))
+        return;
+    const auto settings = focusIntervalSettingsRow();
+    const int every = settings.value("longBreakEvery").toInt();
+    const bool ask = settings.value("askBetweenIntervals").toBool();
+
+    // Catch up phase by phase. Each one books against its own target timestamp,
+    // so a long sleep still yields full-length intervals and targets that stay
+    // chained from the original start instead of drifting to "now".
+    int guard = 0;
+    bool ok = true;
+    while (ok && ++guard < 64) {
+        state = focusIntervalRow(QLatin1String(kFocusIntervalState));
+        const auto phase = state.value("phase").toString();
+        const qint64 endsAt = state.value("phaseEndsAt").toLongLong();
+        if (endsAt <= 0 || now < endsAt)
+            break;
+
+        int completed = state.value("completedWork").toInt();
+        if (phase == QLatin1String("work")) {
+            const int sessionId = state.value("sessionId").toInt();
+            ok = write("UPDATE sessions SET ended=MAX(started,?),updated_at=? WHERE id=? AND ended IS NULL",
+                       {endsAt, bumpHlc(), sessionId});
+            ++completed;
+            if (!ok)
+                break;
+            state.insert("completedWork", completed);
+            if (!writeFocusIntervalRow(QLatin1String(kFocusIntervalState), state)) { ok = false; break; }
+        }
+
+        const QString next = phase != QLatin1String("work") ? QStringLiteral("work")
+                             : completed % every == 0 ? QStringLiteral("longBreak")
+                                                      : QStringLiteral("shortBreak");
+        if (ask) {
+            // Ask mode leaves the decision to the interface: no new phase, and
+            // the pending name is what makes the question appear.
+            state.insert("pendingNext", next);
+            state.insert("phaseEndsAt", 0);
+            state.insert("remaining", 0);
+            ok = writeFocusIntervalRow(QLatin1String(kFocusIntervalState), state) && ok;
+            break;
+        }
+        ok = startFocusPhase(next, endsAt);
+    }
+
+    if (!finish(ok))
+        return;
+    emit focusIntervalChanged();
 }
 
 bool Planner::saveTime(int id, int taskId, const QString &newTitle, const QString &day,

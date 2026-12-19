@@ -130,6 +130,14 @@ ApplicationWindow {
     property double secondsNow: Date.now() / 1000
     readonly property var active: planner.active
     readonly property bool hasFocus: !!active.task
+    // Focus intervals (issue #74): {} when no run is active, otherwise the
+    // engine's state — phase, remaining seconds, cycle dots and booked time.
+    readonly property var intervalRun: planner.focusIntervals
+    readonly property bool inIntervals: !!intervalRun.active
+    readonly property bool workingInterval: inIntervals && intervalRun.phase === "work" && !intervalRun.pendingNext
+    // Last phase the interface has already reacted to, so attention is raised
+    // once per turn rather than on every state write.
+    property string intervalStamp: ""
     readonly property var focusCandidate: {
         const open = planner.tasks.filter(task => !task.done && task.day === planner.today)
         return open.find(task => task.goal > 0) || open[0] || ({})
@@ -304,12 +312,69 @@ ApplicationWindow {
     }
 
     function completeFocused() {
-        if (focusedTask.id) planner.setDone(focusedTask.id, true)
+        // In an interval run the task is completed through Stop: the part of the
+        // interval already worked gets booked and nothing stays waiting (issue #74).
+        if (inIntervals) planner.stopFocus(true)
+        else if (focusedTask.id) planner.setDone(focusedTask.id, true)
     }
 
     function startTask(id) {
-        if (planner.startFocus(id))
-            navigate("focus")
+        const run = planner.focusIntervals
+        if (run.active && run.taskId === id) {
+            // A run owns this task: play resumes a paused interval or ends a break.
+            if (planner.startFocus(id))
+                navigate("focus")
+            return
+        }
+        // Only an open task gets the mode dialog; anything else falls through to
+        // startFocus so it reports the usual "choose an open task" refusal.
+        if (!planner.canFocusTask(id)) {
+            planner.startFocus(id)
+            return
+        }
+        focusModeDialog.taskId = id
+        focusModeDialog.open()
+    }
+
+    // Pausing inside an interval keeps the rest of that phase; the free timer
+    // still stops outright, exactly as it did before intervals existed.
+    function pauseFocused() {
+        if (inIntervals && intervalRun.sessionId)
+            planner.stopCurrentFocus(intervalRun.sessionId)
+        else
+            planner.stopFocus(false)
+    }
+
+    function intervalClock(seconds) {
+        const left = Math.max(0, Math.round(seconds))
+        const minutes = Math.floor(left / 60)
+        const rest = left % 60
+        return minutes + ":" + (rest < 10 ? "0" + rest : "" + rest)
+    }
+
+    function intervalPhaseLabel() {
+        if (!inIntervals)
+            return ""
+        // While a phase is waiting to be answered, name what would come next.
+        switch (intervalRun.pendingNext || intervalRun.phase) {
+        case "shortBreak": return qsTr("SHORT BREAK")
+        case "longBreak": return qsTr("LONG BREAK")
+        default: return qsTr("INTERVAL")
+        }
+    }
+
+    // Attention for a phase change without desktop notifications (Idee 002):
+    // bring the window forward, the same way the tray icon already does.
+    function raiseForInterval() {
+        if (focusTimer.visible) {
+            focusTimer.raise()
+            focusTimer.requestActivate()
+            return
+        }
+        if (!visible || visibility === Window.Minimized)
+            restoreMainWindow()
+        else
+            requestActivate()
     }
 
     function showFocusTimer() {
@@ -336,6 +401,8 @@ ApplicationWindow {
         task: window.timerTask
         sessionId: window.active.sessionId || 0
         elapsed: visible && task.id ? window.taskElapsed(task) : ""
+        intervalText: visible && task.id && window.inIntervals ? window.intervalClock(window.intervalRun.remaining) : ""
+        phaseLabel: visible && task.id && window.inIntervals ? window.intervalPhaseLabel() : ""
         onRestoreRequested: window.restoreMainWindow()
     }
 
@@ -509,6 +576,7 @@ ApplicationWindow {
     readonly property bool keysFree: !taskEditor.visible && !taskEditor.deleting && !timeEditor.visible
         && !goalEditor.visible && !taskScopeDialog.visible && !commands.visible
         && !runningOnClose.visible && !homeMove.visible && !assignGoal.visible && !recurringOrder.visible
+        && !focusModeDialog.visible && !focusAskDialog.visible
         && !(window.activeFocusItem instanceof TextInput)
         && !(window.activeFocusItem instanceof TextEdit)
     // True while the focused item lives inside a QuickCapture row (its field or the
@@ -537,7 +605,7 @@ ApplicationWindow {
         sequence: "Space"
         enabled: window.hoverKeys
         onActivated: {
-            if (window.active.task === window.hoveredItem.id) planner.stopFocus(false)
+            if (window.active.task === window.hoveredItem.id) window.pauseFocused()
             else window.startTask(window.hoveredItem.id)
         }
     }
@@ -545,11 +613,15 @@ ApplicationWindow {
         sequence: "Space"
         enabled: window.page === "focus" && !!window.focusedTask.id && window.keysFree
         onActivated: {
-            if (window.hasFocus) planner.stopFocus(false)
+            if (window.hasFocus) window.pauseFocused()
             else window.startTask(window.focusedTask.id)
         }
     }
     Shortcut { sequence: "Escape"; enabled: window.page === "focus" && window.keysFree; onActivated: window.navigate("home") }
+    // A Dialog only sees Escape while focus is inside it, and neither of these two
+    // moves focus on open, so the key is handled where the shortcuts live.
+    Shortcut { sequence: "Escape"; enabled: focusModeDialog.visible; onActivated: focusModeDialog.close() }
+    Shortcut { sequence: "Escape"; enabled: focusAskDialog.visible; onActivated: focusAskDialog.close() }
     Shortcut { sequence: ","; enabled: window.keysFree; onActivated: window.navigate("settings") }
     Shortcut {
         sequence: "Tab"
@@ -1351,7 +1423,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.alignment: Qt.AlignHCenter
-                                    visible: !!window.focusedTask.id
+                                    visible: !!window.focusedTask.id && !window.inIntervals
                                     text: window.taskElapsed(window.focusedTask)
                                     Layout.topMargin: 28
                                     font.pixelSize: 140
@@ -1362,12 +1434,77 @@ ApplicationWindow {
                                 }
                                 Label {
                                     Layout.alignment: Qt.AlignHCenter
-                                    visible: !!window.focusedTask.id
+                                    visible: !!window.focusedTask.id && !window.inIntervals
                                     text: window.hasFocus ? qsTr("RUNNING") : qsTr("PAUSED")
                                     Layout.topMargin: 0
                                     font.pixelSize: 12
                                     font.letterSpacing: 1.2
                                     color: window.muted
+                                }
+
+                                // Focus intervals (issue #74): the countdown of the running phase,
+                                // the cycle dots and the focus time booked so far.
+                                ColumnLayout {
+                                    Layout.alignment: Qt.AlignHCenter
+                                    Layout.topMargin: 28
+                                    visible: !!window.focusedTask.id && window.inIntervals
+                                    spacing: 0
+
+                                    Label {
+                                        objectName: "intervalCountdown"
+                                        // Filling the card keeps the huge digits centred on the card's
+                                        // middle line; aligned to their own measured box they spill to
+                                        // the right and get cut off at narrow window widths.
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: window.intervalClock(window.intervalRun.remaining)
+                                        font.pixelSize: 140
+                                        font.letterSpacing: -3.5
+                                        font.weight: Font.Medium
+                                        font.features: { "tnum": 1, "cv01": 1 }
+                                        color: window.workingInterval ? window.ink : window.accent
+                                    }
+                                    Label {
+                                        objectName: "intervalPhaseLabel"
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        text: window.intervalPhaseLabel()
+                                        font.pixelSize: 12
+                                        font.letterSpacing: 1.2
+                                        color: window.muted
+                                    }
+                                    Row {
+                                        id: intervalCycle
+                                        objectName: "intervalCycle"
+                                        Layout.alignment: Qt.AlignHCenter
+                                        Layout.topMargin: 18
+                                        spacing: 8
+                                        property int done: window.intervalRun.cycleDone || 0
+                                        property int total: window.intervalRun.cycleTotal || 0
+                                        Accessible.role: Accessible.Indicator
+                                        Accessible.name: qsTr("%1 of %2 intervals in this cycle")
+                                                           .arg(intervalCycle.done).arg(intervalCycle.total)
+                                        Repeater {
+                                            model: intervalCycle.total
+                                            Rectangle {
+                                                required property int index
+                                                width: 9
+                                                height: 9
+                                                radius: 4.5
+                                                color: index < intervalCycle.done ? window.accent : (Theme.glyphIdle)
+                                            }
+                                        }
+                                    }
+                                    Label {
+                                        objectName: "intervalAccumulated"
+                                        Layout.fillWidth: true
+                                        horizontalAlignment: Text.AlignHCenter
+                                        Layout.topMargin: 16
+                                        text: qsTr("%1 min focused in this run")
+                                                 .arg(Math.round((window.intervalRun.accumulated || 0) / 60))
+                                        font.pixelSize: 14
+                                        color: window.muted
+                                    }
                                 }
                                 RowLayout {
                                     Layout.alignment: Qt.AlignHCenter
@@ -1375,6 +1512,9 @@ ApplicationWindow {
                                     spacing: 12
                                     visible: !!window.focusedTask.id
                                     PlannerButton {
+                                        // A break gets one primary action instead of two nearly
+                                        // identical ones: carrying on *is* skipping the break.
+                                        visible: !(window.inIntervals && !window.workingInterval)
                                         primary: !window.hasFocus
                                         ink: primary ? window.palette.highlightedText : window.ink
                                         iconName: window.hasFocus ? "pause" : "play"
@@ -1385,9 +1525,22 @@ ApplicationWindow {
                                         implicitHeight: 44
                                         text: window.hasFocus ? qsTr("Pause") : qsTr("Resume")
                                         onClicked: {
-                                            if (window.hasFocus) planner.stopFocus(false)
+                                            if (window.hasFocus) window.pauseFocused()
                                             else window.startTask(window.focusedTask.id)
                                         }
+                                    }
+                                    PlannerButton {
+                                        objectName: "intervalSkipBreak"
+                                        visible: window.inIntervals && !window.workingInterval && !window.intervalRun.paused
+                                        primary: true
+                                        iconName: "play"
+                                        leftPadding: 18
+                                        rightPadding: 18
+                                        font.pixelSize: 15
+                                        font.weight: Font.Medium
+                                        implicitHeight: 44
+                                        text: qsTr("Skip break")
+                                        onClicked: planner.skipFocusIntervalBreak()
                                     }
                                     PlannerButton {
                                         iconName: "check"
@@ -1594,6 +1747,147 @@ ApplicationWindow {
                 wrapMode: Text.Wrap
                 text: planner.error
                 color: window.ink
+            }
+        }
+    }
+
+    // Focus start asks which mode to use (issue #74): the plain timer, or Pomodoro
+    // intervals whose lengths come from Settings — never a hard-coded minute value.
+    PlannerDialog {
+        id: focusModeDialog
+        objectName: "focusModeDialog"
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 24)
+        // Escape or a click beside it means "not now": nothing is started and the
+        // task stays exactly as it was.
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        title: qsTr("Start focus")
+        standardButtons: Dialog.Cancel
+        property int taskId: 0
+
+        function begin(intervals) {
+            const id = taskId
+            taskId = 0
+            close()
+            if (intervals ? planner.startFocusIntervals(id) : planner.startFocus(id))
+                window.navigate("focus")
+        }
+
+        contentItem: ColumnLayout {
+            width: parent.width
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: window.muted
+                text: qsTr("Freely runs until you stop it. Intervals work in blocks with breaks in between.")
+            }
+            PlannerButton {
+                objectName: "focusModeFree"
+                Layout.fillWidth: true
+                primary: true
+                implicitHeight: 44
+                font.pixelSize: 15
+                font.weight: Font.Medium
+                text: qsTr("Freely")
+                onClicked: focusModeDialog.begin(false)
+            }
+            PlannerButton {
+                objectName: "focusModeIntervals"
+                Layout.fillWidth: true
+                quiet: true
+                implicitHeight: 44
+                font.pixelSize: 15
+                font.weight: Font.Medium
+                text: qsTr("In intervals")
+                onClicked: focusModeDialog.begin(true)
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: window.faint
+                font.pixelSize: 12
+                text: qsTr("%1 min work · %2 min short break · long break after %3 intervals")
+                          .arg(planner.focusIntervalSettings.workMinutes)
+                          .arg(planner.focusIntervalSettings.shortBreakMinutes)
+                          .arg(planner.focusIntervalSettings.longBreakEvery)
+            }
+        }
+    }
+
+    // Ask-between-intervals: the engine parks the run with a pending phase and
+    // this dialog is how the user answers it.
+    PlannerDialog {
+        id: focusAskDialog
+        objectName: "focusAskDialog"
+        anchors.centerIn: parent
+        width: Math.min(420, parent.width - 24)
+        // Dismissing it decides nothing: the run stays parked and Play picks it up.
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        readonly property bool nextIsWork: window.intervalRun.pendingNext === "work"
+        title: nextIsWork ? qsTr("Break over") : qsTr("Interval finished")
+
+        contentItem: ColumnLayout {
+            width: parent.width
+            spacing: 12
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: window.muted
+                text: focusAskDialog.nextIsWork ? qsTr("The break is over. Ready for the next interval?")
+                                                : qsTr("That interval is done. Take the break, or carry straight on.")
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                PlannerButton {
+                    objectName: "focusAskContinue"
+                    Layout.fillWidth: true
+                    primary: true
+                    implicitHeight: 44
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                    text: focusAskDialog.nextIsWork ? qsTr("Start interval") : qsTr("Take the break")
+                    onClicked: {
+                        focusAskDialog.close()
+                        planner.continueFocusInterval()
+                    }
+                }
+                PlannerButton {
+                    objectName: "focusAskAlternative"
+                    Layout.fillWidth: true
+                    quiet: true
+                    implicitHeight: 44
+                    font.pixelSize: 15
+                    font.weight: Font.Medium
+                    text: focusAskDialog.nextIsWork ? qsTr("Stop here") : qsTr("Keep working")
+                    onClicked: {
+                        focusAskDialog.close()
+                        if (focusAskDialog.nextIsWork)
+                            planner.stopFocus(false)
+                        else
+                            planner.skipFocusIntervalBreak()
+                    }
+                }
+            }
+        }
+    }
+
+    Connections {
+        target: planner
+        function onFocusIntervalChanged() {
+            const run = planner.focusIntervals
+            const stamp = "%1/%2".arg(run.phase || "").arg(run.completedWork || 0)
+            const phaseTurn = run.active && stamp !== window.intervalStamp
+            if (run.active)
+                window.intervalStamp = stamp
+            if (run.active && !!run.pendingNext) {
+                focusAskDialog.open()
+                window.raiseForInterval()
+            } else if (focusAskDialog.visible) {
+                focusAskDialog.close()
+            } else if (phaseTurn) {
+                window.raiseForInterval()
             }
         }
     }

@@ -16,6 +16,17 @@ GridLayout {
     columnSpacing: 20
     rowSpacing: 20
 
+    // Focus intervals (issue #74) belong to the data file, so they live in the
+    // Planner rather than in device settings. The draft mirrors what the engine
+    // stored, which lets a rejected write snap the controls back.
+    property var intervalDraft: planner.focusIntervalSettings
+    function saveIntervals() {
+        planner.setFocusIntervalSettings(focusWorkMinutes.value, focusShortBreak.value,
+                                         focusLongBreak.value, focusLongEvery.value,
+                                         focusAskBetween.checked)
+        preferences.intervalDraft = planner.focusIntervalSettings
+    }
+
     component Section: Rectangle {
         required property string title
         required property string icon
@@ -458,6 +469,72 @@ GridLayout {
                 options: [qsTr("1.5h"), qsTr("1h 30m")]
                 current: preferences.settings.decimalDuration ? 0 : 1
                 onPicked: index => preferences.settings.save("decimalDuration", index === 0)
+            }
+        }
+
+        Setting {
+            label: qsTr("Interval length")
+            description: qsTr("How long one focus interval runs before a break.")
+            IntervalStepper {
+                objectName: "focusWorkMinutes"
+                from: 1
+                to: 240
+                value: preferences.intervalDraft.workMinutes
+                Accessible.name: qsTr("Interval length in minutes")
+                onValueModified: preferences.saveIntervals()
+            }
+        }
+
+        Setting {
+            label: qsTr("Short break")
+            description: qsTr("Rest after an interval that does not close the cycle, in minutes.")
+            IntervalStepper {
+                objectName: "focusShortBreakMinutes"
+                from: 1
+                to: 240
+                value: preferences.intervalDraft.shortBreakMinutes
+                Accessible.name: qsTr("Short break in minutes")
+                onValueModified: preferences.saveIntervals()
+            }
+        }
+
+        Setting {
+            label: qsTr("Long break")
+            description: qsTr("Rest after the last interval of a cycle, in minutes.")
+            IntervalStepper {
+                objectName: "focusLongBreakMinutes"
+                from: 1
+                to: 240
+                value: preferences.intervalDraft.longBreakMinutes
+                Accessible.name: qsTr("Long break in minutes")
+                onValueModified: preferences.saveIntervals()
+            }
+        }
+
+        Setting {
+            label: qsTr("Long break after")
+            description: qsTr("Number of intervals before the long break.")
+            IntervalStepper {
+                objectName: "focusLongBreakEvery"
+                from: 1
+                to: 12
+                value: preferences.intervalDraft.longBreakEvery
+                Accessible.name: qsTr("Intervals before the long break")
+                onValueModified: preferences.saveIntervals()
+            }
+        }
+
+        Setting {
+            label: qsTr("Ask between intervals")
+            description: qsTr("Ask before each break and each new interval instead of carrying on by itself.")
+            Toggle {
+                objectName: "focusAskBetween"
+                checked: preferences.intervalDraft.askBetweenIntervals === true
+                Accessible.name: qsTr("Ask between intervals")
+                onToggled: {
+                    preferences.saveIntervals()
+                    checked = preferences.intervalDraft.askBetweenIntervals === true
+                }
             }
         }
     }
