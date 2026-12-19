@@ -377,6 +377,12 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   titles wrap instead of colliding with it.
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
+- **Two delegates sharing chrome get a component, not a copy.** The agenda's session and plan blocks
+  each carried their own label column, bottom resize handle and adjusting-time pill; over three issues
+  the copies drifted — different ids, and one variant clamped the adjusting label to the block so a
+  narrow week column hid the start time behind „…". They are now the inline `BlockLabels`,
+  `BlockResizeHandle` and `AdjustingLabel` components bound to `card`; a delegate keeps only what
+  genuinely differs: colour, fill pattern, tooltip text and write target (found reviewing #68, shipped in #71).
 
 ## Keyboard and focus
 
@@ -439,6 +445,10 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   to show. The translation map has no plural forms, so either word around the number („Offline",
   with the detail next to it) or phrase the placeholder so any count reads right; never `%n` unless
   the map mechanism actually supports plurals.
+- **Duplicate keys in a translation map silently overwrite each other.** `de.json` carried
+  `"An estimate must be between 0 and 1440 minutes."` twice (caught reviewing #70) — harmless while both
+  copies agree, but JSON keeps only the last, so the next edit to one copy diverges unnoticed. After
+  touching `de.json`, check: `grep -oE '"[^"]*"[[:space:]]*:' src/de.json | sort | uniq -d`.
 
 ## Verifying a UI change
 
@@ -453,6 +463,11 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   “visible” to every property check and only looks wrong in the grab. And when C++ walks QML items,
   remember `Repeater` delegates hang in the *visual* tree: `findChildren()` misses them, walk
   `childItems()` recursively instead.
+- **A click target must sit inside every scrollable ancestor's own viewport band.** At 560×530 the
+  home page stacks the agenda raster below the task lists' fold, so a harness tap only lands after both
+  the timeline Flickable *and* the page ScrollView have moved; centring on window bounds reports clipped
+  points as “inside” and the TapHandler never fires. Walk ancestors innermost-first and centre against
+  each one's `mapToScene` top + height (issue #71 harness).
 
 ## Working rules
 
