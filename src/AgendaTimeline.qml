@@ -31,6 +31,9 @@ Rectangle {
     readonly property real labelMinHeight: 16
     readonly property real gutter: 52
     readonly property real columnWidth: (grid.width - gutter - (weekView ? 0 : 6)) / days
+    // Issue #71: the estimate a click-drafted task starts with; a draft at the midnight
+    // edge keeps only what is left of the day. The raster's own snap stays in minuteAt.
+    readonly property int draftDefaultEstimate: 30
     readonly property int completionSize: 13
     readonly property int completionGap: 2
     readonly property var completions: {
@@ -95,6 +98,109 @@ Rectangle {
             color: timeline.shell.ink
             wrapMode: Text.Wrap
         }
+    }
+
+    // Issue #68 review (#71 Beipack): the session and plan delegates share their label
+    // column, the bottom resize handle and the corner label shown while adjusting. One
+    // component each — the delegates now differ only where they genuinely do: colour,
+    // fill pattern, tooltip text and write target. They bind `card` to their delegate,
+    // which exposes hovered/resizing/movable/moving/adjusting identically in both.
+    component BlockLabels: Column {
+        required property var card
+        required property string title
+        required property real startMinute
+        required property real duration
+        x: 5
+        y: card.height >= 28 ? 2 : Math.max(0, (card.height - titleLabel.implicitHeight) / 2)
+        width: parent.width - 10
+        Label {
+            id: titleLabel
+            visible: card.height >= timeline.labelMinHeight
+            width: parent.width
+            font.pixelSize: 11
+            color: timeline.shell.ink
+            text: title
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+        }
+        Label {
+            visible: card.height >= 28 && !card.adjusting
+            width: parent.width
+            font.pixelSize: 10
+            color: timeline.shell.muted
+            text: timeline.timeRange(startMinute, duration)
+            elide: Text.ElideRight
+        }
+    }
+
+    component BlockResizeHandle: Item {
+        id: handle
+        required property var card
+        signal resized(int delta)
+        signal committed(bool cancelled)
+        readonly property bool resizing: handleSize.active
+        readonly property bool hover: handleHover.hovered
+        visible: card.movable && !card.moving
+        anchors.horizontalCenter: parent.horizontalCenter
+        width: Math.min(48, parent.width)
+        height: 18
+        y: parent.height - height / 2
+        HoverHandler { id: handleHover; cursorShape: Qt.SizeVerCursor }
+        Rectangle {
+            visible: card.hovered || handle.resizing
+            anchors.centerIn: parent
+            width: 26
+            height: 13
+            radius: height / 2
+            color: timeline.shell.palette.button
+            border.color: timeline.shell.edge
+            LineIcon {
+                anchors.centerIn: parent
+                name: "more-horizontal"
+                ink: timeline.shell.muted
+                width: 16
+                height: 16
+                strokeWidth: 2.6
+            }
+        }
+        DragHandler {
+            id: handleSize
+            target: null
+            xAxis.enabled: false
+            dragThreshold: 3
+            grabPermissions: PointerHandler.CanTakeOverFromAnything
+            onActiveChanged: timeline.draggingEntry = active
+            onActiveTranslationChanged: if (active)
+                handle.resized(Math.round(activeTranslation.y / timeline.hourHeight * 12) * 5)
+            onGrabChanged: transition => {
+                if (transition === PointerDevice.UngrabExclusive)
+                    handle.committed(false)
+                else if (transition === PointerDevice.CancelGrabExclusive)
+                    handle.committed(true)
+            }
+        }
+    }
+
+    component AdjustingLabel: Label {
+        required property var card
+        required property real startMinute
+        required property real duration
+        // The session variant bounds the label to the block; the plan one may overflow
+        // left into the gutter — during a drag in a narrow week column the clamped
+        // version hid the start time behind "…". z=5 keeps it on top either way.
+        property bool bounded: false
+        visible: card.adjusting
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        width: bounded ? Math.min(implicitWidth, card.width) : implicitWidth
+        leftPadding: 4
+        rightPadding: 4
+        font.pixelSize: 10
+        elide: Text.ElideLeft
+        text: timeline.timeRange(startMinute, duration, true)
+        textFormat: Text.PlainText
+        color: timeline.shell.palette.highlightedText
+        background: Rectangle { color: timeline.shell.accent; radius: 3 }
     }
 
     component CompletionBadge: Label {
@@ -284,9 +390,74 @@ Rectangle {
                 model: timeline.days
                 delegate: Item {
                     id: dayColumn
+                    objectName: "agendaDayColumn"
                     required property int index
                     readonly property string day: planner.shiftDay(timeline.firstDay, index)
                     readonly property int endLimit: day === planner.today ? Math.floor(timeline.nowMinute) : 1440
+                    // Issue #71: the inline draft a click on an empty slot opens. Its start
+                    // has already passed through snapClockMinute, so it names a wall-clock
+                    // minute that exists even on a changeover day (#68's gap-edge rule), and
+                    // its span is clamped to what is left of the day before it is shown.
+                    // Unlike a time entry, a plan may start after "now" — so the draft snaps
+                    // against the day's end (1440), not the column's `endLimit`.
+                    property bool draftOpen: false
+                    property int draftMinute: -1
+                    property int draftSpan: 0
+                    readonly property string draftClock: draftMinute < 0 ? ""
+                        : timeline.shell.hourLabel(Math.floor(draftMinute / 60), draftMinute % 60)
+
+                    // The raster's own snap, shared by the draft and the create-drag; the
+                    // drag additionally refuses to start a session past "now" on today.
+                    function minuteAt(y) {
+                        const snapped = Math.round(y / timeline.hourHeight * 12) * 5
+                        return Math.max(0, Math.min(dayColumn.endLimit, snapped))
+                    }
+                    // Occupied means a rendered block: an open plan or a session. A draft
+                    // never lands on one — the click then does nothing at all.
+                    function isFree(minute, minutes) {
+                        const end = minute + minutes
+                        return !dayColumn.plannedEntries.some(block => minute < block.endMinute && end > block.startMinute)
+                            && !dayColumn.entries.some(entry => minute < entry.endMinute && end > entry.startMinute)
+                    }
+                    function openDraft(y) {
+                        // The first click beside an open draft only discards it — a tap must
+                        // never silently move a half-written task to a new slot.
+                        if (dayColumn.draftOpen) {
+                            dayColumn.closeDraft()
+                            return
+                        }
+                        const raw = Math.round(y / timeline.hourHeight * 12) * 5
+                        if (raw >= 1440)   // the very edge — no room left for a plan
+                            return
+                        const start = planner.snapClockMinute(dayColumn.day, raw)
+                        const span = Math.min(timeline.draftDefaultEstimate, 1440 - start)
+                        if (span < 5 || !dayColumn.isFree(start, span))
+                            return
+                        draftField.clear()
+                        dayColumn.draftMinute = start
+                        dayColumn.draftSpan = span
+                        dayColumn.draftOpen = true
+                        Qt.callLater(() => draftField.forceActiveFocus())
+                    }
+                    function closeDraft() {
+                        dayColumn.draftOpen = false
+                        dayColumn.draftMinute = -1
+                        dayColumn.draftSpan = 0
+                    }
+                    function saveDraft() {
+                        const title = draftField.text.trim()
+                        if (!title) {   // same feedback as the capture line's empty add
+                            if (!Motion.reduceMotion)
+                                draftShake.restart()
+                            return
+                        }
+                        const clock = String(Math.floor(dayColumn.draftMinute / 60)).padStart(2, "0") + ":"
+                            + String(dayColumn.draftMinute % 60).padStart(2, "0")
+                        if (planner.saveTask(0, {title: title, day: dayColumn.day, clock: clock,
+                                                 estimate: dayColumn.draftSpan, undo: true,
+                                                 goal: timeline.shell.captureGoal ? timeline.shell.captureGoal() : 0}))
+                            dayColumn.closeDraft()
+                    }
                     readonly property var entries: {
                         if (!timeline.visible) return []
                         let tasks = planner.tasks
@@ -335,14 +506,14 @@ Rectangle {
                             color: timeline.shell.edge
                         }
                     }
+                    // Issue #71: a single click on an empty slot drafts a task where the
+                    // block will be. It replaces the old double-tap shortcut that created a
+                    // 15-minute time entry — precise timed spans stay available by dragging
+                    // the background (createDrag below), which is unchanged.
                     TapHandler {
-                        enabled: timeline.editable && dayColumn.day <= planner.today
-                        onDoubleTapped: function(eventPoint, button) {
-                            const minutes = Math.min(1425, Math.floor(eventPoint.position.y / timeline.hourHeight * 4) * 15)
-                            const time = String(Math.floor(minutes / 60)).padStart(2, "0") + ":"
-                                + String(minutes % 60).padStart(2, "0")
-                            timeline.addEntry(dayColumn.day, time, 15)
-                        }
+                        enabled: timeline.editable && !createDrag.active
+                        acceptedButtons: Qt.LeftButton
+                        onTapped: function(eventPoint, button) { dayColumn.openDraft(eventPoint.position.y) }
                     }
                     DragHandler {
                         id: createDrag
@@ -351,13 +522,9 @@ Rectangle {
                         xAxis.enabled: false
                         property real pressY: 0
                         property real lastY: 0
-                        readonly property int startMinute: minuteAt(Math.min(pressY, lastY))
-                        readonly property int endMinute: minuteAt(Math.max(pressY, lastY))
+                        readonly property int startMinute: dayColumn.minuteAt(Math.min(pressY, lastY))
+                        readonly property int endMinute: dayColumn.minuteAt(Math.max(pressY, lastY))
                         readonly property int minutes: endMinute - startMinute
-                        function minuteAt(y) {
-                            const snapped = Math.round(y / timeline.hourHeight * 12) * 5
-                            return Math.max(0, Math.min(dayColumn.endLimit, snapped))
-                        }
                         onActiveChanged: {
                             if (!active) return
                             pressY = dayColumn.mapFromItem(null, centroid.scenePressPosition).y
@@ -410,6 +577,67 @@ Rectangle {
                             background: Rectangle { color: timeline.shell.accent; radius: 3 }
                         }
                     }
+                    // Issue #71: the draft itself — a block-shaped card on the clicked slot
+                    // with its title field inline. Enter writes it, Escape or losing focus
+                    // (a click anywhere else) discards it without a write; an empty title
+                    // shakes like the capture line's instead of saving nothing silently.
+                    Rectangle {
+                        id: draftBlock
+                        objectName: "draftBlock"
+                        visible: dayColumn.draftOpen
+                        x: 3
+                        width: dayColumn.width - 6
+                        y: dayColumn.draftMinute / 60 * timeline.hourHeight
+                        height: Math.max(timeline.labelMinHeight,
+                                         dayColumn.draftSpan / 60 * timeline.hourHeight)
+                        z: 6
+                        radius: 3
+                        color: Qt.alpha(timeline.shell.accent, Theme.dark ? 0.14 : 0.10)
+                        border.color: timeline.shell.accent
+                        transform: Translate { id: draftShakeShift }
+                        SequentialAnimation {
+                            id: draftShake
+                            NumberAnimation { target: draftShakeShift; property: "x"; to: -4; duration: Motion.shake }
+                            NumberAnimation { target: draftShakeShift; property: "x"; to: 4; duration: Motion.shake }
+                            NumberAnimation { target: draftShakeShift; property: "x"; to: -4; duration: Motion.shake }
+                            NumberAnimation { target: draftShakeShift; property: "x"; to: 4; duration: Motion.shake }
+                            NumberAnimation { target: draftShakeShift; property: "x"; to: 0; duration: Motion.shake }
+                        }
+                        Label {
+                            id: draftTime
+                            x: 5
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: implicitWidth
+                            font.pixelSize: 10
+                            font.features: ({ "tnum": 1 })
+                            color: timeline.shell.muted
+                            text: dayColumn.draftClock
+                        }
+                        TextField {
+                            id: draftField
+                            objectName: "draftField"
+                            anchors.left: draftTime.right
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            padding: 0
+                            leftPadding: 5
+                            color: timeline.shell.ink
+                            font.pixelSize: 11
+                            placeholderText: qsTr("Title…")
+                            placeholderTextColor: timeline.shell.faint
+                            selectByMouse: true
+                            background: null
+                            Accessible.name: qsTr("New task at %1").arg(dayColumn.draftClock)
+                            onAccepted: dayColumn.saveDraft()
+                            Keys.onEscapePressed: function(event) {
+                                dayColumn.closeDraft()
+                                event.accepted = true
+                            }
+                            onActiveFocusChanged: if (!activeFocus && dayColumn.draftOpen)
+                                dayColumn.closeDraft()
+                        }
+                    }
                     // Issue #27: plans that have not been carried out yet. Outlined and dashed so
                     // they read apart from the filled blocks of measured time. Issue #68 added the
                     // session gestures to open plans: a vertical drag moves the plan's start, the
@@ -449,9 +677,9 @@ Rectangle {
                             readonly property bool recurring: (entry.repeat || 0) > 0
                             readonly property bool movable: timeline.editable && !recurring && !entry.endsNextDay
                             readonly property bool moving: plannedMove.active
-                            readonly property bool resizing: plannedSize.active
+                            readonly property bool resizing: plannedHandle.resizing
                             readonly property bool adjusting: moving || resizing
-                            readonly property bool hovered: plannedHover.hovered || plannedHandleHover.hovered
+                            readonly property bool hovered: plannedHover.hovered || plannedHandle.hover
                             property int moveDelta: 0
                             property int resizeDelta: 0
 
@@ -510,32 +738,15 @@ Rectangle {
                                     ctx.stroke()
                                 }
                             }
-                            Column {
-                                x: 5
-                                y: planned.height >= 28 ? 2 : Math.max(0, (planned.height - plannedTitle.implicitHeight) / 2)
-                                width: parent.width - 10
-                                Label {
-                                    id: plannedTitle
-                                    visible: planned.height >= timeline.labelMinHeight
-                                    width: parent.width
-                                    font.pixelSize: 11
-                                    color: timeline.shell.ink
-                                    text: planned.entry.title
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    visible: planned.height >= 28 && !planned.adjusting
-                                    width: parent.width
-                                    font.pixelSize: 10
-                                    color: timeline.shell.muted
-                                    text: timeline.timeRange(planned.entry.startMinute, planned.duration)
-                                    elide: Text.ElideRight
-                                }
+                            BlockLabels {
+                                card: planned
+                                title: planned.entry.title
+                                startMinute: planned.entry.startMinute
+                                duration: planned.duration
                             }
                             HoverHandler { id: plannedHover }
                             TimelineTip {
-                                visible: plannedHover.hovered && !planned.adjusting && !plannedHandleHover.hovered
+                                visible: plannedHover.hovered && !planned.adjusting && !plannedHandle.hover
                                 delay: 400
                                 text: [planned.entry.title, planned.entry.goalTitle,
                                     timeline.timeRange(planned.entry.startMinute, planned.duration, true),
@@ -545,7 +756,7 @@ Rectangle {
                             }
                             DragHandler {
                                 id: plannedMove
-                                enabled: planned.movable && (active || !plannedHandleHover.hovered)
+                                enabled: planned.movable && (active || !plannedHandle.hover)
                                 target: null
                                 grabPermissions: PointerHandler.CanTakeOverFromAnything
                                 dragThreshold: 3
@@ -568,69 +779,26 @@ Rectangle {
                                         timeline.changeClock(taskId, clock)
                                 }
                             }
-                            Item {
-                                visible: planned.movable && !planned.moving
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: Math.min(48, parent.width)
-                                height: 18
-                                y: parent.height - height / 2
-                                HoverHandler { id: plannedHandleHover; cursorShape: Qt.SizeVerCursor }
-                                Rectangle {
-                                    visible: planned.hovered || planned.resizing
-                                    anchors.centerIn: parent
-                                    width: 26
-                                    height: 13
-                                    radius: height / 2
-                                    color: timeline.shell.palette.button
-                                    border.color: timeline.shell.edge
-                                    LineIcon {
-                                        anchors.centerIn: parent
-                                        name: "more-horizontal"
-                                        ink: timeline.shell.muted
-                                        width: 16
-                                        height: 16
-                                        strokeWidth: 2.6
-                                    }
-                                }
-                                DragHandler {
-                                    id: plannedSize
-                                    target: null
-                                    xAxis.enabled: false
-                                    dragThreshold: 3
-                                    grabPermissions: PointerHandler.CanTakeOverFromAnything
-                                    onActiveChanged: timeline.draggingEntry = active
-                                    onActiveTranslationChanged: if (active) planned.resizeDelta = planned.snap(activeTranslation.y)
-                                    onGrabChanged: transition => {
-                                        if (transition !== PointerDevice.UngrabExclusive
-                                            && transition !== PointerDevice.CancelGrabExclusive)
-                                            return
-                                        const write = transition === PointerDevice.UngrabExclusive && planned.resizeDelta
-                                            && planned.resizedDuration !== Math.ceil(planned.duration)
-                                        const taskId = planned.entry.taskId
-                                        const minutes = planned.resizedDuration
-                                        planned.resizeDelta = 0
-                                        timeline.draggingEntry = false
-                                        if (write)
-                                            timeline.changeEstimate(taskId, minutes)
-                                    }
+                            BlockResizeHandle {
+                                id: plannedHandle
+                                card: planned
+                                onResized: delta => planned.resizeDelta = delta
+                                onCommitted: cancelled => {
+                                    const write = !cancelled && planned.resizeDelta
+                                        && planned.resizedDuration !== Math.ceil(planned.duration)
+                                    const taskId = planned.entry.taskId
+                                    const minutes = planned.resizedDuration
+                                    planned.resizeDelta = 0
+                                    // Last statement: the write rebuilds this column from the updated
+                                    // model, so nothing here may touch `planned` after it.
+                                    if (write)
+                                        timeline.changeEstimate(taskId, minutes)
                                 }
                             }
-                            Label {
-                                visible: planned.adjusting
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                // No elision: the label only paints during a drag, and in a narrow
-                                // week column the clamped version hid the start time behind "…".
-                                // It may overflow left into the gutter; z=5 keeps it on top.
-                                width: implicitWidth
-                                leftPadding: 4
-                                rightPadding: 4
-                                font.pixelSize: 10
-                                elide: Text.ElideLeft
-                                text: timeline.timeRange(planned.previewStart, planned.previewDuration, true)
-                                textFormat: Text.PlainText
-                                color: timeline.shell.palette.highlightedText
-                                background: Rectangle { color: timeline.shell.accent; radius: 3 }
+                            AdjustingLabel {
+                                card: planned
+                                startMinute: planned.previewStart
+                                duration: planned.previewDuration
                             }
                             Accessible.role: Accessible.StaticText
                             Accessible.name: qsTr("%1 at %2").arg(entry.title).arg(entry.clock)
@@ -665,9 +833,9 @@ Rectangle {
                             readonly property real duration: entry.endMinute - entry.startMinute
                             readonly property int endLimit: dayColumn.endLimit
                             readonly property bool moving: moveDrag.active
-                            readonly property bool resizing: sizeDrag.active
+                            readonly property bool resizing: sessionHandle.resizing
                             readonly property bool adjusting: moving || resizing
-                            readonly property bool hovered: blockHover.hovered || handleHover.hovered
+                            readonly property bool hovered: blockHover.hovered || sessionHandle.hover
                             property int moveDelta: 0
                             property int resizeDelta: 0
                             readonly property int movedStart: Math.max(0,
@@ -713,32 +881,15 @@ Rectangle {
                                     ctx.stroke()
                                 }
                             }
-                            Column {
-                                x: 5
-                                y: block.height >= 28 ? 2 : Math.max(0, (block.height - blockTitle.implicitHeight) / 2)
-                                width: block.width - 10
-                                Label {
-                                    id: blockTitle
-                                    visible: block.height >= timeline.labelMinHeight
-                                    width: parent.width
-                                    font.pixelSize: 11
-                                    color: timeline.shell.ink
-                                    text: block.entry.title
-                                    textFormat: Text.PlainText
-                                    elide: Text.ElideRight
-                                }
-                                Label {
-                                    visible: block.height >= 28 && !block.adjusting
-                                    width: parent.width
-                                    font.pixelSize: 10
-                                    color: timeline.shell.muted
-                                    text: timeline.timeRange(block.entry.startMinute, block.duration)
-                                    elide: Text.ElideRight
-                                }
+                            BlockLabels {
+                                card: block
+                                title: block.entry.title
+                                startMinute: block.entry.startMinute
+                                duration: block.duration
                             }
                             HoverHandler { id: blockHover }
                             TimelineTip {
-                                visible: blockHover.hovered && !block.adjusting && !handleHover.hovered
+                                visible: blockHover.hovered && !block.adjusting && !sessionHandle.hover
                                 delay: 400
                                 text: [block.entry.title, block.entry.goalTitle,
                                     timeline.timeRange(block.entry.startMinute, block.duration, true)].filter(value => !!value).join("\n")
@@ -749,7 +900,7 @@ Rectangle {
                             }
                             DragHandler {
                                 id: moveDrag
-                                enabled: block.movable && (active || !handleHover.hovered)
+                                enabled: block.movable && (active || !sessionHandle.hover)
                                 target: null
                                 grabPermissions: PointerHandler.CanTakeOverFromAnything
                                 dragThreshold: 3
@@ -764,60 +915,23 @@ Rectangle {
                                         block.moveDelta = 0
                                 }
                             }
-                            Item {
-                                visible: block.movable && !block.moving
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: Math.min(48, parent.width)
-                                height: 18
-                                y: parent.height - height / 2
-                                HoverHandler { id: handleHover; cursorShape: Qt.SizeVerCursor }
-                                Rectangle {
-                                    visible: block.hovered || block.resizing
-                                    anchors.centerIn: parent
-                                    width: 26
-                                    height: 13
-                                    radius: height / 2
-                                    color: timeline.shell.palette.button
-                                    border.color: timeline.shell.edge
-                                    LineIcon {
-                                        anchors.centerIn: parent
-                                        name: "more-horizontal"
-                                        ink: timeline.shell.muted
-                                        width: 16
-                                        height: 16
-                                        strokeWidth: 2.6
-                                    }
-                                }
-                                DragHandler {
-                                    id: sizeDrag
-                                    target: null
-                                    xAxis.enabled: false
-                                    dragThreshold: 3
-                                    grabPermissions: PointerHandler.CanTakeOverFromAnything
-                                    onActiveChanged: timeline.draggingEntry = active
-                                    onActiveTranslationChanged: if (active) block.resizeDelta = block.snap(activeTranslation.y)
-                                    onGrabChanged: transition => {
-                                        if (transition === PointerDevice.UngrabExclusive && block.resizeDelta
-                                            && block.resizedDuration !== Math.ceil(block.duration))
-                                            timeline.changeEntry(block.entry, Math.floor(block.entry.startMinute), block.resizedDuration)
-                                        if (transition === PointerDevice.UngrabExclusive || transition === PointerDevice.CancelGrabExclusive)
-                                            block.resizeDelta = 0
-                                    }
+                            BlockResizeHandle {
+                                id: sessionHandle
+                                card: block
+                                onResized: delta => block.resizeDelta = delta
+                                onCommitted: cancelled => {
+                                    if (!cancelled && block.resizeDelta
+                                        && block.resizedDuration !== Math.ceil(block.duration))
+                                        timeline.changeEntry(block.entry, Math.floor(block.entry.startMinute),
+                                                               block.resizedDuration)
+                                    block.resizeDelta = 0
                                 }
                             }
-                            Label {
-                                visible: block.adjusting
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                width: Math.min(implicitWidth, block.width)
-                                leftPadding: 4
-                                rightPadding: 4
-                                font.pixelSize: 10
-                                elide: Text.ElideLeft
-                                text: timeline.timeRange(block.previewStart, block.previewDuration, true)
-                                textFormat: Text.PlainText
-                                color: timeline.shell.palette.highlightedText
-                                background: Rectangle { color: timeline.shell.accent; radius: 3 }
+                            AdjustingLabel {
+                                card: block
+                                bounded: true
+                                startMinute: block.previewStart
+                                duration: block.previewDuration
                             }
                             // Issue #27: a checked-off scheduled task keeps no outline of its own —
                             // the session it booked carries the tick instead.

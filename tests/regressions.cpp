@@ -321,6 +321,8 @@ private slots:
     void scheduledBlockDstSpringDrag();
     void scheduledBlockDstAutumnDrag();
     void scheduledBlockDragUi();
+    void clickScheduleDraftUi();
+    void clickScheduleDraftDst();
     void syncMigrationFromFiveAndSix();
     void explicitIdsAvoidForeignCollision();
     void hlcBumpedOnEveryWritePath();
@@ -3168,6 +3170,263 @@ void Regressions::scheduledBlockDragUi()
     QTest::mouseMove(window, weekPress + QPoint(0, dragPx), Qt::LeftButton);
     QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, weekPress + QPoint(0, dragPx));
     QTRY_COMPARE(findRow(planner.tasks(), "title", "Gym").value("clock").toString(), clockOf(target));
+}
+
+// --- issue #71: a click on an empty raster slot drafts a task ----------------
+
+// Whole chain, day view: one real click on an empty snapped slot opens an inline title
+// field; Enter saves exactly one task through saveTask's route (the column's day, the
+// clicked clock, the standard estimate, the capture goal else Inbox) and renders it as a
+// scheduled block; exactly one undo removes it without residue. Esc, a click beside the
+// draft, and Enter on an empty title all write nothing. A click on an occupied slot opens
+// no draft.
+void Regressions::clickScheduleDraftUi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("draft-ui.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+
+    // Same viewport logic as #68's drag suite: the occupied block sits an hour ahead of
+    // "now" (or one hour behind late in the day), and the free target slot next to it.
+    const int now = planner.localMinute(QDateTime::currentSecsSinceEpoch());
+    bool upward = false;
+    int base = (now / 60 + 1) * 60;
+    if (base > 1320) {
+        base = qMax(120, (now / 60 - 1) * 60);
+        upward = true;
+    }
+    const int target = upward ? base - 120 : base + 90;
+    QVERIFY(target >= 5 && target + 30 < 1440);
+    const auto clockOf = [](int minute) {
+        return QStringLiteral("%1:%2").arg(minute / 60, 2, 10, QLatin1Char('0'))
+                                      .arg(minute % 60, 2, 10, QLatin1Char('0'));
+    };
+    QVERIFY(planner.saveTask(0, {{"title", "Occupied"}, {"day", today}, {"clock", clockOf(base)},
+                                 {"estimate", 45}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QVERIFY(preferences.save("displayZone", "UTC"));   // #57's pinning
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTest::qWait(800);   // past initialScroll and settle
+
+    // Both timelines exist in the tree; only the home page's is visible — and hidden
+    // items map to stale coordinates, so the column must come from the visible walk.
+    auto *column = visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("objectName").toString() == QLatin1String("agendaDayColumn");
+    });
+    QVERIFY(column);
+    const auto draftBlock = [&] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("objectName").toString() == QLatin1String("draftBlock");
+        });
+    };
+    const auto draftField = [&] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("objectName").toString() == QLatin1String("draftField");
+        });
+    };
+    // Centre a minute of the day column in its Flickable viewport so real mouse events
+    // reach it (the column itself is 24 h tall and clipped).
+    const auto centreMinute = [&](int minute) {
+        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                continue;
+            const qreal content = a->property("contentHeight").toReal();
+            if (a->height() >= content)
+                continue;
+            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
+            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+            break;
+        }
+        QTest::qWait(120);
+    };
+    const auto clickAt = [&](int minute) {
+        centreMinute(minute);
+        const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
+        QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(120);
+    };
+
+    // An occupied slot opens nothing.
+    clickAt(base + 20);
+    QVERIFY(!draftBlock());
+    QCOMPARE(planner.tasks().size(), 1);
+
+    // The empty slot: a draft appears on the snapped grid line, its field focused.
+    clickAt(target);
+    QTRY_VERIFY(draftField());
+    auto *block = draftBlock();
+    QVERIFY(block);
+    QVERIFY(qAbs(block->y() - target / 60.0 * 44.0) < 1.0);
+    QCOMPARE(window->activeFocusItem(), draftField());
+
+    // Enter on an empty title saves nothing and keeps the draft open.
+    const auto tasksBefore = planner.tasks().size();
+    QTest::keyClick(window, Qt::Key_Return);
+    QTest::qWait(150);
+    QVERIFY(draftBlock());
+    QCOMPARE(planner.tasks().size(), tasksBefore);
+
+    // Type and Enter: exactly one task on the column's day with the clicked clock and
+    // the standard 30-minute estimate; no goal exists, so it lands in the Inbox.
+    typeText(window, "Zahnarzt");
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!draftBlock());
+    QCOMPARE(planner.tasks().size(), tasksBefore + 1);
+    const auto saved = findRow(planner.tasks(), "title", "Zahnarzt");
+    QVERIFY(!saved.isEmpty());
+    QCOMPARE(saved.value("day").toString(), today);
+    QCOMPARE(saved.value("clock").toString(), clockOf(target));
+    QCOMPARE(saved.value("estimate").toInt(), 30);
+    QVERIFY(saved.value("goal").isNull());
+
+    // It renders through the existing #27 block path.
+    QTRY_VERIFY(visibleItem(window->contentItem(), [&](QQuickItem *item) {
+        if (item->property("objectName").toString() != "scheduledBlock")
+            return false;
+        return item->property("scheduledEntry").toMap().value("title").toString() == QLatin1String("Zahnarzt");
+    }));
+
+    // Exactly one undo removes the task and its block — no residue.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY(findRow(planner.tasks(), "title", "Zahnarzt").isEmpty());
+    QTRY_VERIFY(!visibleItem(window->contentItem(), [&](QQuickItem *item) {
+        return item->property("objectName").toString() == QLatin1String("scheduledBlock")
+            && item->property("scheduledEntry").toMap().value("title").toString() == QLatin1String("Zahnarzt");
+    }));
+
+    // Escape discards without a write.
+    clickAt(target);
+    QTRY_VERIFY(draftField());
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTest::qWait(150);
+    QVERIFY(!draftBlock());
+    QCOMPARE(planner.tasks().size(), tasksBefore);
+
+    // A click beside the draft discards it without a write.
+    clickAt(target);
+    QTRY_VERIFY(draftField());
+    clickAt(upward ? base + 90 : qMax(5, base - 60));
+    QTest::qWait(150);
+    QVERIFY(!draftBlock());
+    QCOMPARE(planner.tasks().size(), tasksBefore);
+}
+
+// TZ acceptance: with the display zone in Europe/Berlin, clicks on both changeover days
+// only ever produce wall-clock times that exist — a click inside the spring-forward gap
+// jumps visibly to 03:00, the repeated autumn hour is taken as-is — and clicks at the
+// midnight edge clamp the span to the day's end while leaving no room under five minutes
+// opens nothing. Fixed reference dates (#57's pattern), so the suite is deterministic in
+// any process zone.
+void Regressions::clickScheduleDraftDst()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("draft-dst.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QVERIFY(preferences.save("displayZone", "Europe/Berlin"));   // #57's pinning
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+    QTest::qWait(800);   // past the timeline's initialScroll and settle
+
+    // Repeater delegates answer to a childItems walk, not to findChildren — use the same
+    // visible walk as the other UI slots; the first visible column is index 0 = firstDay.
+    auto *column = visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("objectName").toString() == QLatin1String("agendaDayColumn");
+    });
+    QVERIFY(column);   // column 0 is firstDay itself — the day set below
+    const auto draftBlock = [&] {
+        return visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("objectName").toString() == QLatin1String("draftBlock");
+        });
+    };
+    const auto centreMinute = [&](int minute) {
+        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                continue;
+            const qreal content = a->property("contentHeight").toReal();
+            if (a->height() >= content)
+                continue;
+            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
+            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+            break;
+        }
+        QTest::qWait(120);
+    };
+    const auto clickAt = [&](int minute) {
+        centreMinute(minute);
+        const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
+        QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
+        QTest::mousePress(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::mouseRelease(window, Qt::LeftButton, Qt::NoModifier, at);
+        QTest::qWait(120);
+    };
+
+    // Spring forward 2026-03-29: a click inside the 02:00 gap drafts visibly on the
+    // gap's edge — never silently rejected, never a phantom time.
+    window->setProperty("calendarDay", QStringLiteral("2026-03-29"));
+    QTRY_COMPARE(column->property("day").toString(), QStringLiteral("2026-03-29"));
+    clickAt(135);   // 02:15 — the minute never existed
+    QTRY_VERIFY(draftBlock());
+    QVERIFY(qAbs(draftBlock()->y() - 180 / 60.0 * 44.0) < 1.0);   // sits on 03:00
+    QTest::keyClick(window, Qt::Key_Return);                      // empty title: nothing yet
+    QTest::qWait(50);
+    typeText(window, "Fruehling");
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!draftBlock());
+    const auto spring = findRow(planner.tasks(), "title", "Fruehling");
+    QVERIFY(!spring.isEmpty());
+    QCOMPARE(spring.value("clock").toString(), QStringLiteral("03:00"));
+
+    // Autumn 2026-10-25: the repeated hour exists twice on the wall clock — the click is
+    // taken as-is and keeps its full standard span.
+    window->setProperty("calendarDay", QStringLiteral("2026-10-25"));
+    QTRY_COMPARE(column->property("day").toString(), QStringLiteral("2026-10-25"));
+    clickAt(150);   // 02:30 — exists twice, still valid
+    QTRY_VERIFY(draftBlock());
+    QVERIFY(qAbs(draftBlock()->y() - 150 / 60.0 * 44.0) < 1.0);
+    typeText(window, "Herbst");
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!draftBlock());
+    const auto autumn = findRow(planner.tasks(), "title", "Herbst");
+    QVERIFY(!autumn.isEmpty());
+    QCOMPARE(autumn.value("clock").toString(), QStringLiteral("02:30"));
+
+    // Midnight edge: a draft at 23:40 truncates its span visibly to the day's end.
+    clickAt(1420);
+    QTRY_VERIFY(draftBlock());
+    QVERIFY(qAbs(draftBlock()->height() - qMax(16.0, 20 / 60.0 * 44.0)) < 1.0);
+    typeText(window, "Mitternacht");
+    QTest::keyClick(window, Qt::Key_Return);
+    QTRY_VERIFY(!draftBlock());
+    QCOMPARE(findRow(planner.tasks(), "title", "Mitternacht").value("estimate").toInt(), 20);
+
+    // Under five minutes of day left there is nothing to plan: no draft, no write.
+    const auto tasksBefore = planner.tasks().size();
+    clickAt(1439);   // snaps down onto the very edge — zero minutes remain
+    QTest::qWait(150);
+    QVERIFY(!draftBlock());
+    QCOMPARE(planner.tasks().size(), tasksBefore);
 }
 
 // --- issue #35 phase 2 (M3): colour tag edits must reach the sync path -----
