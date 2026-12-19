@@ -167,6 +167,19 @@ void typeText(QQuickWindow *window, const QByteArray &text)
         QTest::keyClick(window, key);
 }
 
+// The undo toast floats over the lower part of the home page for eight seconds after any
+// undoable write (Main.qml's hideToast). A timeline click landing on it is swallowed — and
+// whether it lands there depends on scroll position, which follows the clock, which makes
+// the suite fail at some hours and pass at others (#76). Tests that click agenda slots
+// after such a write dismiss the toast first.
+void hideUndoToast(QQuickWindow *window)
+{
+    if (auto *toast = visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("objectName").toString() == QLatin1String("undoToast");
+        }))
+        toast->setProperty("visible", false);
+}
+
 QPoint centerOf(QQuickItem *item)
 {
     return item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint();
@@ -3250,19 +3263,36 @@ void Regressions::clickScheduleDraftUi()
     // Centre a minute of the day column in its Flickable viewport so real mouse events
     // reach it (the column itself is 24 h tall and clipped).
     const auto centreMinute = [&](int minute) {
-        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
-            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
-                continue;
-            const qreal content = a->property("contentHeight").toReal();
-            if (a->height() >= content)
-                continue;
-            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
-            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
-            break;
+        // The agenda can sit below the fold of a page ScrollView as well as inside the
+        // timeline Flickable; centring only the inner one (and breaking there) leaves
+        // late target minutes outside the window — a deterministic daily failure from
+        // ~04:00 UTC (#76). Centre the minute inside every scrollable ancestor's own
+        // band, innermost first, re-measuring until all of them contain it.
+        for (int pass = 0; pass < 4; ++pass) {
+            bool moved = false;
+            const qreal y = minute / 60.0 * 44.0;
+            const qreal atY = column->mapToScene(QPointF(0, y)).y();
+            for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+                if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                    continue;
+                const qreal content = a->property("contentHeight").toReal();
+                if (a->height() >= content)
+                    continue;
+                const qreal top = a->mapToScene(QPointF(0, 0)).y();
+                if (atY >= top && atY < top + a->height())
+                    continue;
+                const qreal wanted =
+                    a->property("contentY").toReal() + (atY - top) - a->height() / 2.0;
+                a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+                moved = true;
+            }
+            if (!moved)
+                break;
+            QTest::qWait(120);
         }
-        QTest::qWait(120);
     };
     const auto clickAt = [&](int minute) {
+        hideUndoToast(window);   // a toast parked over the slot would eat the click (#76)
         centreMinute(minute);
         const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
         QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
@@ -3375,19 +3405,36 @@ void Regressions::clickScheduleDraftDst()
         });
     };
     const auto centreMinute = [&](int minute) {
-        for (auto *a = column->parentItem(); a; a = a->parentItem()) {
-            if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
-                continue;
-            const qreal content = a->property("contentHeight").toReal();
-            if (a->height() >= content)
-                continue;
-            const qreal wanted = minute / 60.0 * 44.0 - a->height() / 2.0;
-            a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
-            break;
+        // The agenda can sit below the fold of a page ScrollView as well as inside the
+        // timeline Flickable; centring only the inner one (and breaking there) leaves
+        // late target minutes outside the window — a deterministic daily failure from
+        // ~04:00 UTC (#76). Centre the minute inside every scrollable ancestor's own
+        // band, innermost first, re-measuring until all of them contain it.
+        for (int pass = 0; pass < 4; ++pass) {
+            bool moved = false;
+            const qreal y = minute / 60.0 * 44.0;
+            const qreal atY = column->mapToScene(QPointF(0, y)).y();
+            for (auto *a = column->parentItem(); a; a = a->parentItem()) {
+                if (!a->property("contentY").isValid() || !a->property("contentHeight").isValid())
+                    continue;
+                const qreal content = a->property("contentHeight").toReal();
+                if (a->height() >= content)
+                    continue;
+                const qreal top = a->mapToScene(QPointF(0, 0)).y();
+                if (atY >= top && atY < top + a->height())
+                    continue;
+                const qreal wanted =
+                    a->property("contentY").toReal() + (atY - top) - a->height() / 2.0;
+                a->setProperty("contentY", qBound(0.0, wanted, content - a->height()));
+                moved = true;
+            }
+            if (!moved)
+                break;
+            QTest::qWait(120);
         }
-        QTest::qWait(120);
     };
     const auto clickAt = [&](int minute) {
+        hideUndoToast(window);   // a toast parked over the slot would eat the click (#76)
         centreMinute(minute);
         const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
         QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
