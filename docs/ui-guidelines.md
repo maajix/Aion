@@ -59,6 +59,16 @@ it is a list of the ways this interface specifically fails.
   same for custom footers. This was invisible in screenshots until someone noticed the buttons
   touching the panel corner.
 - **One focus ring per dialog**, on the control that keyboard use actually lands on.
+- **A choice dialog must gate on the same predicate as the action it leads to.** The focus-mode
+  dialog opened from `startTask` before checking the task was still open — a stray keypress on a
+  completed task (stale hover in tests, real mis-clicks otherwise) raised a modal box over the whole
+  window for an action that could never succeed. Before intervals the call fell straight into
+  `Planner::startFocus`, which refuses silently; the dialog has to keep that refusal path
+  (`planner.canFocusTask(id)` first), or opening it turns a no-op into a blocker.
+- **A Dialog that opens without taking focus cannot be dismissed by Escape** — Qt only routes the
+  popup's own Escape handling while focus is inside it, and these dialogs do not move focus on open.
+  Pair them with a window-level `Shortcut { sequence: "Escape"; enabled: dialog.visible; … }` (and
+  keep `closePolicy` including `CloseOnPressOutside`) so the keyboard route matches the mouse one.
 - **Destructive confirmations explain themselves** in a muted line under the title ("Time logged to
   deleted occurrences is removed too.") rather than relying on the button label alone.
 
@@ -191,6 +201,12 @@ it is a list of the ways this interface specifically fails.
   assert the chips are *absent* plus the mark counts — never just deleted. When two channels show
   the same state, removing one silently strands its interactions; pick the channel first and give
   it all of them.
+- **Huge display type centres with `Layout.fillWidth` + `horizontalAlignment`, never with
+  `Layout.alignment: Qt.AlignHCenter`.** Layout alignment centres the *measured* box, and at
+  140 px digits the advance width overshoots that box asymmetrically — the interval countdown
+  (issue #74) spilled past the card edge and lost pixels at 560 px while looking fine at 1150.
+  Let the Label fill the column and align the text inside it instead; small labels are forgiving,
+  tabular display numerals are not.
 
 ## Reference measurements (Referenzmaße)
 
@@ -468,6 +484,14 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   the timeline Flickable *and* the page ScrollView have moved; centring on window bounds reports clipped
   points as “inside” and the TapHandler never fires. Walk ancestors innermost-first and centre against
   each one's `mapToScene` top + height (issue #71 harness).
+- **A ticking readout needs its source signal to tick too — and a test that watches it move.** The
+  interval countdown reads `remaining` off `focusIntervalChanged`, which originally fired only on
+  phase changes, so the label froze at its start value while the engine counted down correctly
+  (issue #74). Screenshots of two clock-override states showing identical text exposed it; a
+  running phase now emits every tick and `focusIntervalsRefreshesCountdownEachTick` asserts signal
+  count grows across ticks — while deliberately quiet phases (paused, awaiting an answer) are
+  asserted *not* to churn. Any derived on-screen value needs both halves: emit-per-change source,
+  assert-movement test.
 
 ## Working rules
 

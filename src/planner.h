@@ -24,6 +24,8 @@ class Planner : public QObject
     Q_PROPERTY(bool canUndoLogDeletion READ canUndoLogDeletion NOTIFY undoLogChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoLogChanged)
     Q_PROPERTY(QString undoLabel READ undoLabel NOTIFY undoLogChanged)
+    Q_PROPERTY(QVariantMap focusIntervals READ focusIntervals NOTIFY focusIntervalChanged)
+    Q_PROPERTY(QVariantMap focusIntervalSettings READ focusIntervalSettings NOTIFY focusIntervalChanged)
 
 public:
     explicit Planner(const QString &path);
@@ -84,8 +86,30 @@ public:
     Q_INVOKABLE void toggleCheck(QObject *document, int position);
     Q_INVOKABLE void formatNote(QObject *document, int start, int end, const QString &style);
     Q_INVOKABLE bool startFocus(int id);
+    // Same open-task test startFocus applies, without starting anything: the UI
+    // asks it before offering focus choices.
+    Q_INVOKABLE bool canFocusTask(int id) const;
     Q_INVOKABLE bool stopFocus(bool complete = false);
     Q_INVOKABLE bool stopCurrentFocus(int sessionId);
+
+    // Focus intervals (issue #74): an optional Pomodoro layer over the same
+    // sessions table. Every work interval books its own session on the task;
+    // breaks book nothing. State and settings live in sync_meta key/value
+    // rows — deliberately no schema delta, `PRAGMA user_version` stays put.
+    QVariantMap focusIntervals() const;
+    Q_INVOKABLE bool startFocusIntervals(int id);
+    Q_INVOKABLE bool continueFocusInterval();
+    Q_INVOKABLE bool skipFocusIntervalBreak();
+    Q_INVOKABLE bool setFocusIntervalSettings(int workMinutes, int shortBreakMinutes,
+                                              int longBreakMinutes, int longBreakEvery,
+                                              bool askBetweenIntervals);
+    QVariantMap focusIntervalSettings() const;
+
+    // Test support: shifts the clock the interval engine measures against so
+    // a suite can walk whole intervals without waiting. Only the interval
+    // layer reads it — every other timestamp stays on the wall clock.
+    void setClockOverride(qint64 epochSeconds);
+    void clearClockOverride();
     Q_INVOKABLE bool saveTime(int id, int taskId, const QString &newTitle, const QString &day,
                               const QString &start, int minutes, int goal = -1,
                               bool preserveTime = false, int goalScope = 0);
@@ -119,6 +143,12 @@ signals:
     void backupFinished(bool ok, const QString &message);
     void backupsChanged();
     void restartRequested();
+    void focusIntervalChanged();
+
+private slots:
+    // Advances the focus-interval state machine against its target timestamps;
+    // driven by the same one-second clock that watches for day rollovers.
+    void checkFocusInterval();
 
 private:
     int revision = 0;
@@ -130,7 +160,18 @@ private:
     bool tombstone(const QString &table, const QVariant &id, qint64 hlc); // record a hard delete (issue #34)
     bool finish(bool success);
     bool fail(const QString &message);
-    bool closeFocus();
+    bool closeFocus(qint64 at = -1);
+    // Focus-interval internals (issue #74): state lives in sync_meta rows
+    // ('focus_interval_state', 'focus_interval_settings') so the schema never
+    // moves; focusNow() is the wall clock unless a test shifted it.
+    QVariantMap focusIntervalRow(const QString &key) const;
+    bool writeFocusIntervalRow(const QString &key, const QVariantMap &value);
+    bool clearFocusIntervalState();
+    QVariantMap focusIntervalSettingsRow() const;
+    bool startFocusPhase(const QString &phase, qint64 at);
+    void endFocusIntervals();
+    qint64 focusNow() const;
+    qint64 clockOverride = -1;
     bool updateDone(int id, bool done, bool rehome = true);
     void bookScheduledTime(const QVariantMap &task);
     void pushBookingUndo(int taskId);

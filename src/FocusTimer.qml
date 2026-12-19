@@ -18,6 +18,10 @@ ApplicationWindow {
     required property var task
     required property int sessionId
     required property string elapsed
+    // Focus intervals (issue #74): the phase countdown and its name, both empty
+    // outside an interval run, so the plain timer reads exactly as before.
+    property string intervalText: ""
+    property string phaseLabel: ""
     readonly property real scaleFactor: font.pixelSize / 14
     readonly property bool running: sessionId > 0
     readonly property color accent: task.goalColor || palette.highlight
@@ -89,11 +93,13 @@ ApplicationWindow {
                 Label {
                     visible: !!timer.task.id
                     Layout.rightMargin: 6
-                    text: timer.elapsed
+                    text: timer.intervalText || timer.elapsed
                     font.weight: Font.DemiBold
                     font.features: { "tnum": 1 }
                     color: timer.running ? timer.palette.windowText : timer.palette.midlight
-                    Accessible.description: timer.running ? qsTr("RUNNING") : qsTr("PAUSED")
+                    Accessible.description: timer.phaseLabel
+                        ? timer.phaseLabel
+                        : (timer.running ? qsTr("RUNNING") : qsTr("PAUSED"))
                 }
             }
             HoverHandler { cursorShape: Qt.OpenHandCursor }
@@ -120,7 +126,13 @@ ApplicationWindow {
             visible: !!timer.task.id
             iconName: "check"
             Accessible.name: qsTr("Complete")
-            onClicked: if (!planner.setDone(timer.task.id, true)) actionError.show(planner.error, 5000)
+            onClicked: {
+                // In an interval run the task is completed through Stop, so the part
+                // of the interval already worked is booked (issue #74).
+                const saved = planner.focusIntervals.active ? planner.stopFocus(true)
+                    : planner.setDone(timer.task.id, true)
+                if (!saved) actionError.show(planner.error, 5000)
+            }
         }
         TimerButton {
             objectName: "timerRestore"
