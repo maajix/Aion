@@ -150,9 +150,47 @@ Rectangle {
         color: card.task.goalColor || "transparent"
         opacity: card.done ? .5 : 1
     }
+    // Issue #77: the selection checkbox, shown beside every card while a selection is
+    // active; checked cards carry the accent tick. The body shifts right to make room.
+    Rectangle {
+        id: selectMark
+        visible: card.shell.selectionCount > 0
+        x: 9
+        y: 12
+        width: 15
+        height: 15
+        radius: 4
+        color: "transparent"
+        border.width: 1.5
+        border.color: card.selected ? Theme.accent : Theme.borderStrong
+        LineIcon {
+            anchors.centerIn: parent
+            visible: card.selected
+            width: 11
+            height: 11
+            name: "check"
+            ink: Theme.accent
+        }
+    }
     TapHandler {
         enabled: !card.compact && !card.homeDrag
-        onTapped: card.editRequested(card)
+        onTapped: {
+            // A Shift+click is a selection, not an edit request (see selectTap above).
+            if (card.shell.shiftTapPending) return
+            card.editRequested(card)
+        }
+    }
+
+    // Issue #77: Shift+click toggles this card into the multi-selection. Handler emission
+    // order is the reverse of declaration, so this last-declared tap runs first; it sets
+    // shell.shiftTapPending (see Main.qml) and the edit tap above skips that same click —
+    // TapHandler signal arguments carry no keyboard modifiers in this Qt build.
+    readonly property bool selected: card.shell.selectionCount > 0 && (card.shell.selectedIds || []).indexOf(card.task.id) >= 0
+    TapHandler {
+        id: selectTap
+        acceptedButtons: Qt.LeftButton
+        acceptedModifiers: Qt.ShiftModifier
+        onTapped: card.shell.handleShiftSelect(card.task.id)
     }
 
     ColumnLayout {
@@ -160,7 +198,7 @@ Rectangle {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 14
+        anchors.leftMargin: card.shell.selectionCount > 0 ? 32 : 14
         anchors.rightMargin: 14
         anchors.topMargin: 10
         spacing: 8

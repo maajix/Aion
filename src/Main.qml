@@ -292,6 +292,7 @@ ApplicationWindow {
             jumpToToday.restart()
         }
         if (destination === "focus" && page !== "focus") previousPage = page
+        if (destination !== page) clearSelection() // issue #77: selections belong to one page
         page = destination
         content.forceActiveFocus()
     }
@@ -576,9 +577,103 @@ ApplicationWindow {
     readonly property bool keysFree: !taskEditor.visible && !taskEditor.deleting && !timeEditor.visible
         && !goalEditor.visible && !taskScopeDialog.visible && !commands.visible
         && !runningOnClose.visible && !homeMove.visible && !assignGoal.visible && !recurringOrder.visible
-        && !focusModeDialog.visible && !focusAskDialog.visible
+        && !focusModeDialog.visible && !focusAskDialog.visible && !bulkMove.visible
         && !(window.activeFocusItem instanceof TextInput)
         && !(window.activeFocusItem instanceof TextEdit)
+
+    // Issue #77: TapHandler signal arguments carry no keyboard modifiers in this Qt build,
+    // so a Shift+click is recognised by which handler fires first: selectTap on the card
+    // runs before its edit tap within the same release and sets this flag for that one
+    // click (Qt.callLater clears it again once the event has been fully delivered).
+    property bool shiftTapPending: false
+    function handleShiftSelect(id) {
+        shiftTapPending = true
+        toggleSelect(id)
+        Qt.callLater(() => shiftTapPending = false)
+    }
+
+    // ---- Multi-select and bulk actions (issue #77) ---------------------------------
+    // A selection exists only on the two card pages; every bulk call bundles its
+    // single operations into one undo entry in the planner. With an empty selection
+    // all hover keys behave exactly as before — these additions never change that path.
+    property var selectedIds: []
+    readonly property int selectionCount: selectedIds.length
+    property int selectionAnchor: 0
+    property int selectionCursor: 0
+    function isSelected(id) { return selectedIds.indexOf(id) >= 0 }
+    function toggleSelect(id) {
+        const next = selectedIds.slice()
+        const at = next.indexOf(id)
+        if (at >= 0) next.splice(at, 1)
+        else next.push(id)
+        selectionAnchor = id
+        selectionCursor = id
+        selectedIds = next
+        // Keys must reach the selection, not a capture field that still holds focus.
+        content.forceActiveFocus()
+    }
+    function setSelection(ids) {
+        selectedIds = ids.slice()
+        if (ids.length) selectionCursor = ids[ids.length - 1]
+    }
+    function clearSelection() {
+        if (!selectedIds.length) return
+        selectedIds = []
+        selectionAnchor = 0
+        selectionCursor = 0
+    }
+    // The ordered ids a Shift+arrow can walk: the Inbox list, or the hovered card's
+    // day column on the plan board — goal group first, exactly as the board shows it.
+    readonly property var selectionContext: {
+        if (page === "backlog") return shownTasks.map(task => task.id)
+        if (page === "plan" && !!hoveredItem && !!hoveredItem.day) {
+            const day = hoveredItem.day
+            const dayTasks = allTasks.filter(task => task.day === day
+                && (day >= planner.today || task.done || !task.repeat) && includesTask(task))
+            return dayTasks.filter(task => !!task.goal).concat(dayTasks.filter(task => !task.goal))
+                .map(task => task.id)
+        }
+        return []
+    }
+    // Extend or shrink the selection one item at a time, anchored on its far end. With no
+    // selection yet it starts from the hovered card.
+    function extendSelection(delta) {
+        const ctx = selectionContext
+        if (!ctx.length) return
+        let ids = selectedIds.slice()
+        let anchor = -1
+        let cursor = -1
+        if (ids.length) {
+            anchor = selectedIds.indexOf(selectionAnchor) >= 0 && ctx.indexOf(selectionAnchor) >= 0
+                ? selectionAnchor : -1
+            if (anchor < 0)
+                for (let i = selectedIds.length - 1; i >= 0; --i)
+                    if (ctx.indexOf(selectedIds[i]) >= 0) { anchor = selectedIds[i]; break }
+            cursor = ctx.indexOf(selectionCursor) >= 0 && selectedIds.indexOf(selectionCursor) >= 0
+                ? selectionCursor : anchor
+        } else {
+            if (ctx.indexOf(hoveredTask) < 0) return
+            anchor = hoveredTask
+            ids = [anchor]
+            cursor = anchor
+        }
+        if (anchor < 0 || cursor < 0) return
+        const nextIndex = Math.max(0, Math.min(ctx.length - 1, ctx.indexOf(cursor) + delta))
+        const a = ctx.indexOf(anchor), b = nextIndex
+        setSelection(ctx.slice(Math.min(a, b), Math.max(a, b) + 1))
+        selectionAnchor = anchor
+    }
+    // A selected task that stopped existing (undo of an add, or any delete) drops the
+    // whole selection — acting on half-lost ids would be worse than starting over.
+    function pruneSelection() {
+        if (!selectedIds.length) return
+        const alive = new Set(allTasks.map(task => task.id))
+        if (selectedIds.some(id => !alive.has(id))) clearSelection()
+    }
+    Connections {
+        target: planner
+        function onChanged() { window.pruneSelection() }
+    }
     // True while the focused item lives inside a QuickCapture row (its field or the
     // insertion toggle); those keep Tab for moving focus, even though the toggle is
     // not a text edit (#31 B1; the date chips it also covered are gone, #42).
@@ -589,7 +684,16 @@ ApplicationWindow {
             if (it.captureKeepsTabFocus) return true
         return false
     }
-    Shortcut { sequence: "X"; enabled: window.hoverKeys; onActivated: planner.setDone(window.hoveredItem.id, !window.hoveredItem.done) }
+    Shortcut { sequence: "X"; enabled: window.hoverKeys && window.selectionCount === 0; onActivated: planner.setDone(window.hoveredItem.id, !window.hoveredItem.done) }
+    // Issue #77: with an active selection these act on every selected task at once.
+    Shortcut { sequence: "X"; enabled: window.keysFree && window.selectionCount > 0; onActivated: planner.bulkSetDone(window.selectedIds, true) }
+    Shortcut { sequence: "Delete"; enabled: window.keysFree && window.selectionCount > 0; onActivated: planner.bulkRemove(window.selectedIds) }
+    Shortcut { sequence: "M"; enabled: window.keysFree && window.selectionCount > 0; onActivated: bulkMove.open() }
+    Shortcut { sequence: "Escape"; enabled: window.keysFree && window.selectionCount > 0; onActivated: window.clearSelection() }
+    Shortcut { sequence: "Shift+Down"; enabled: window.keysFree && ["backlog", "plan"].includes(window.page); onActivated: window.extendSelection(1) }
+    Shortcut { sequence: "Shift+Right"; enabled: window.keysFree && ["backlog", "plan"].includes(window.page); onActivated: window.extendSelection(1) }
+    Shortcut { sequence: "Shift+Up"; enabled: window.keysFree && ["backlog", "plan"].includes(window.page); onActivated: window.extendSelection(-1) }
+    Shortcut { sequence: "Shift+Left"; enabled: window.keysFree && ["backlog", "plan"].includes(window.page); onActivated: window.extendSelection(-1) }
     Shortcut { sequence: "T"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.today) }
     Shortcut { sequence: "D"; enabled: window.hoverKeys; onActivated: planner.moveTask(window.hoveredItem.id, planner.shiftDay(window.hoveredItem.day || planner.today, 1)) }
     Shortcut {
@@ -603,11 +707,17 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Backspace"; enabled: window.hoverKeys; onActivated: taskEditor.requestDelete(window.hoveredItem) }
     Shortcut {
         sequence: "Space"
-        enabled: window.hoverKeys
+        enabled: window.hoverKeys && window.selectionCount === 0
         onActivated: {
             if (window.active.task === window.hoveredItem.id) window.pauseFocused()
             else window.startTask(window.hoveredItem.id)
         }
+    }
+    // Issue #77: while a selection is active, Space toggles the hovered card into it.
+    Shortcut {
+        sequence: "Space"
+        enabled: window.hoverKeys && window.selectionCount > 0
+        onActivated: window.toggleSelect(window.hoveredTask)
     }
     Shortcut {
         sequence: "Space"
@@ -622,6 +732,8 @@ ApplicationWindow {
     // moves focus on open, so the key is handled where the shortcuts live.
     Shortcut { sequence: "Escape"; enabled: focusModeDialog.visible; onActivated: focusModeDialog.close() }
     Shortcut { sequence: "Escape"; enabled: focusAskDialog.visible; onActivated: focusAskDialog.close() }
+    // The bulk-move menu (issue #77) keeps Escape for itself, like the dialogs above.
+    Shortcut { sequence: "Escape"; enabled: bulkMove.visible; onActivated: bulkMove.close() }
     Shortcut { sequence: ","; enabled: window.keysFree; onActivated: window.navigate("settings") }
     Shortcut {
         sequence: "Tab"
@@ -968,6 +1080,15 @@ ApplicationWindow {
                                 font.weight: ["plan", "calendar", "settings"].includes(window.page) ? Font.Medium : Font.Normal
                                 font.letterSpacing: window.page === "plan" || window.page === "calendar" ? -0.322 : -0.434
                                 wrapMode: window.page === "home" ? Text.WordWrap : Text.NoWrap
+                            }
+                            Label {
+                                // Issue #77: the status line for an active multi-selection.
+                                objectName: "selectionStatus"
+                                visible: window.selectionCount > 0 && ["backlog", "plan"].includes(window.page)
+                                text: qsTr("%1 selected").arg(window.selectionCount)
+                                color: window.accent
+                                font.pixelSize: 13
+                                font.weight: Font.Medium
                             }
                             Label {
                                 visible: window.page === "review" || window.page === "goals"
@@ -2069,8 +2190,48 @@ ApplicationWindow {
         }
     }
 
+    // Issue #77: "M" moves every selected task to one day. An empty day means the
+    // Inbox — a scheduled selection can always be pulled back to unplanned.
+    PlannerPopup {
+        id: bulkMove
+        objectName: "bulkMovePopup"
+        width: 216
+        autoPlace: false   // no single trigger card — the menu comes centered
+        onAboutToShow: {
+            const frame = parent
+            x = Math.max(8, (frame.width - width) / 2)
+            y = Math.max(8, (frame.height - height) / 2)
+        }
+        function pick(day) {
+            const ids = window.selectedIds.slice()
+            close()
+            planner.bulkMoveToDay(ids, day)
+        }
+        contentItem: ColumnLayout {
+            spacing: 0
+            PlannerMenuItem {
+                label: qsTr("Today")
+                onClicked: bulkMove.pick(planner.today)
+            }
+            PlannerMenuItem {
+                label: qsTr("Tomorrow")
+                onClicked: bulkMove.pick(planner.shiftDay(planner.today, 1))
+            }
+            PlannerMenuItem {
+                label: qsTr("Next week")
+                onClicked: bulkMove.pick(planner.shiftDay(planner.today, 7))
+            }
+            PlannerMenuItem {
+                label: qsTr("Inbox")
+                iconName: "inbox"
+                onClicked: bulkMove.pick("")
+            }
+        }
+    }
+
     PlannerDialog {
         id: shortcuts
+        objectName: "shortcutsDialog"
         anchors.centerIn: parent
         width: Math.min(420, parent.width - 24)
         title: qsTr("Keyboard shortcuts")
@@ -2082,6 +2243,8 @@ ApplicationWindow {
             Label { text: qsTr("Ctrl+Enter   Complete focused task") }
             Label { text: qsTr("Ctrl+K   Search commands or tasks") }
             Label { text: qsTr("Ctrl+,   Settings") }
+            Label { text: qsTr("Shift+Click   Select several tasks") }
+            Label { text: qsTr("M   Move the selection to a day") }
         }
     }
 

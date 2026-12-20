@@ -1341,6 +1341,197 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
     return moved;
 }
 
+// Issue #77: check off or reopen a whole multi-selection. Every single operation is the
+// same updateDone the card checkbox uses — repeat successors and booked windows included —
+// but all of them share one transaction and one undo entry that restores each task's exact
+// prior state, so an undo never leaves half a selection flipped.
+bool Planner::bulkSetDone(const QVariantList &ids, bool done)
+{
+    if (ids.isEmpty())
+        return true;
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    struct Prior { int id; QVariant day, rank, sortKey, wasDone, completedAt; };
+    QList<Prior> prior;
+    for (const auto &item : ids) {
+        const int id = item.toInt();
+        const auto task = rows("SELECT done,completed_at,day,rank,sort_key FROM tasks WHERE id=? AND deleted=0",
+                               {id}).value(0).toMap();
+        if (task.isEmpty())
+            return finish(fail(tr("This task is unavailable.")));
+        prior.append({id, task.value("day"), task.value("rank"), task.value("sort_key"),
+                      task.value("done"), task.value("completed_at")});
+    }
+    QList<int> booked;
+    QList<int> appended;
+    for (const auto &entry : prior) {
+        // updateDone returns early for a task that is already in the target state without
+        // clearing the ids of an earlier call's side effects — reset before every call.
+        bookedSessionId = 0;
+        appendedOccurrenceId = 0;
+        if (!updateDone(entry.id, done))
+            return finish(false);
+        if (bookedSessionId > 0)
+            booked << bookedSessionId;
+        if (appendedOccurrenceId > 0)
+            appended << appendedOccurrenceId;
+    }
+    const int count = prior.size();
+    const bool saved = finish(true);
+    if (saved) {
+        pushUndo(done ? (count == 1 ? tr("1 task completed") : tr("%1 tasks completed").arg(count))
+                      : (count == 1 ? tr("1 task reopened") : tr("%1 tasks reopened").arg(count)),
+                 [this, prior, booked, appended] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            const auto hlc = bumpHlc();
+            // Side effects of the check-offs go first: sessions this action booked are
+            // tombstoned away and repeat successors it appended are deleted again.
+            for (int sessionId : booked)
+                if (!tombstone("sessions", sessionId, hlc) ||
+                    !write("DELETE FROM sessions WHERE id=?", {sessionId}))
+                    return finish(false);
+            for (int occurrenceId : appended)
+                if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {hlc, occurrenceId}))
+                    return finish(false);
+            for (const auto &entry : prior)
+                if (!write("UPDATE tasks SET done=?,completed_at=?,day=?,rank=?,sort_key=?,updated_at=? WHERE id=?",
+                           {entry.wasDone, entry.completedAt, entry.day, entry.rank, entry.sortKey, hlc, entry.id}))
+                    return finish(false);
+            return finish(true);
+        });
+    }
+    return saved;
+}
+
+// Issue #77: move a multi-selection to one day — or to the Inbox when day is empty.
+// Tasks land at the end of their own done/pinned section on the target, in selection
+// order, with the same fractional-key scheme as the single drag-move (#34). A target
+// in the past checks the tasks off exactly like moveTask does.
+bool Planner::bulkMoveToDay(const QVariantList &ids, const QString &day)
+{
+    if (ids.isEmpty())
+        return true;
+    const bool toInbox = day.isEmpty();
+    if (!toInbox && QDate::fromString(day, Qt::ISODate).toString(Qt::ISODate) != day)
+        return fail(tr("Choose a valid date."));
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    struct Prior { int id; QVariant day, done, completedAt, sortKey; };
+    QList<Prior> prior;
+    for (const auto &item : ids) {
+        const int id = item.toInt();
+        const auto task = rows("SELECT day,done,completed_at,sort_key FROM tasks WHERE id=? AND deleted=0",
+                               {id}).value(0).toMap();
+        if (task.isEmpty())
+            return finish(fail(tr("This task is unavailable.")));
+        prior.append({id, task.value("day"), task.value("done"), task.value("completed_at"),
+                      task.value("sort_key")});
+    }
+    QList<int> booked;
+    for (const auto &entry : prior) {
+        const int pin = rows("SELECT repeat_pin FROM tasks WHERE id=?", {entry.id}).value(0).toMap()
+                            .value("repeat_pin").toInt();
+        // Append behind the peers already on the target day, in this task's own
+        // done/pinned section; processing sequentially keeps the selection's order.
+        const auto movedDone = entry.done.toBool();
+        const double lastKey = rows(toInbox
+                                        ? "SELECT COALESCE(MAX(sort_key),0) AS k FROM tasks WHERE day IS NULL "
+                                          "AND deleted=0 AND done=? AND repeat_pin=? AND id<>?"
+                                        : "SELECT COALESCE(MAX(sort_key),0) AS k FROM tasks WHERE day=? "
+                                          "AND deleted=0 AND done=? AND repeat_pin=? AND id<>?",
+                                    toInbox ? QVariantList{movedDone, pin, entry.id}
+                                            : QVariantList{day, movedDone, pin, entry.id})
+                            .value(0).toMap().value("k").toDouble();
+        const auto hlc = bumpHlc();
+        if (!write(toInbox ? "UPDATE tasks SET day=NULL,sort_key=?,updated_at=? WHERE id=?"
+                           : "UPDATE tasks SET day=?,sort_key=?,updated_at=? WHERE id=?",
+                   toInbox ? QVariantList{lastKey + 1.0, hlc, entry.id}
+                           : QVariantList{day, lastKey + 1.0, hlc, entry.id}))
+            return finish(false);
+        // Same rule as the single move: onto a past day counts as done and books the
+        // planned window; that booking rides this action's undo.
+        bookedSessionId = 0;
+        if (!toInbox && day < currentDay.toString(Qt::ISODate) && !updateDone(entry.id, true, false))
+            return finish(false);
+        if (bookedSessionId > 0)
+            booked << bookedSessionId;
+    }
+    const int count = prior.size();
+    const bool moved = finish(true);
+    if (moved) {
+        const QString place = toInbox ? tr("Inbox")
+                                      : QLocale().toString(QDate::fromString(day, Qt::ISODate), tr("MMM d"));
+        pushUndo(count == 1 ? tr("1 task moved to %1").arg(place)
+                            : tr("%1 tasks moved to %2").arg(count).arg(place),
+                 [this, prior, booked] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            const auto hlc = bumpHlc();
+            for (int sessionId : booked)
+                if (!tombstone("sessions", sessionId, hlc) ||
+                    !write("DELETE FROM sessions WHERE id=?", {sessionId}))
+                    return finish(false);
+            for (const auto &entry : prior)
+                if (!write("UPDATE tasks SET day=?,done=?,completed_at=?,sort_key=?,updated_at=? WHERE id=?",
+                           {entry.day, entry.done, entry.completedAt, entry.sortKey, hlc, entry.id}))
+                    return finish(false);
+            return finish(true);
+        });
+    }
+    return moved;
+}
+
+// Issue #77: delete a multi-selection. Each task goes the scope-0 route of removeTask —
+// only the visible occurrence row is soft-deleted, its sessions are tombstoned — and one
+// undo entry brings every row and session back under their original ids.
+bool Planner::bulkRemove(const QVariantList &ids)
+{
+    if (ids.isEmpty())
+        return true;
+    if (!write("BEGIN IMMEDIATE"))
+        return false;
+    const auto activeId = active().value("task").toInt();
+    QList<int> gone;
+    QVariantList removedSessions;
+    for (const auto &item : ids) {
+        const int id = item.toInt();
+        if (rows("SELECT id FROM tasks WHERE id=? AND deleted=0", {id}).isEmpty())
+            return finish(fail(tr("This task is unavailable.")));
+        if (id == activeId && !closeFocus())
+            return finish(false);
+        removedSessions << rows("SELECT id,task,goal,started,ended FROM sessions WHERE task=?", {id});
+        if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), id}) ||
+            !removeSessionsOf(id))
+            return finish(false);
+        gone << id;
+    }
+    const int count = gone.size();
+    const bool deleted = finish(true);
+    if (deleted)
+        pushUndo(count == 1 ? tr("1 task deleted") : tr("%1 tasks deleted").arg(count),
+                 [this, gone, removedSessions] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            auto hlc = bumpHlc();
+            for (int id : gone)
+                if (!write("UPDATE tasks SET deleted=0,updated_at=? WHERE id=?", {hlc, id}))
+                    return finish(false);
+            for (const auto &item : removedSessions) {
+                const auto s = item.toMap();
+                // Rows come back under their original ids, so sync sees the pair as a no-op.
+                if (!write("INSERT INTO sessions(id,task,goal,started,ended,updated_at) VALUES(?,?,?,?,?,?)",
+                           {s.value("id"), s.value("task"), s.value("goal"), s.value("started"),
+                            s.value("ended"), hlc})
+                    || !write("DELETE FROM tombstones WHERE tbl='sessions' AND id=?",
+                              {s.value("id").toString()}))
+                    return finish(false);
+            }
+            return finish(true);
+        });
+    return deleted;
+}
+
 bool Planner::writeTaskDetails(const QVariantList &tasks, const QVariantMap &details)
 {
     const bool rename = details.contains("title");
