@@ -181,6 +181,46 @@ ApplicationWindow {
             (task.day === planner.today || (!!task.day && task.day < planner.today && !task.done && !task.repeat))
     })
 
+    // Issue #82: overdue recognition. planner.isOverdue is the single predicate —
+    // open, dated before today, not a live series occurrence (a detached one has
+    // repeat 0 and counts). The Home line names the count and the oldest day as
+    // text; clicking it scrolls to that card. Sorting pushes overdue cards to the
+    // front of their section, keeping the stored order within both groups.
+    readonly property var overdueTasks: allTasks.filter(task => planner.isOverdue(task))
+    readonly property int overdueCount: overdueTasks.length
+    readonly property string overdueSinceDay: overdueTasks.length
+        ? overdueTasks.map(task => task.day).sort()[0] : ""
+    // Cards register themselves so the jump line can find the real delegate item.
+    property var cardItems: ({})
+    function registerCard(id, item) { cardItems[id] = item }
+    function unregisterCard(id, item) { if (cardItems[id] === item) delete cardItems[id] }
+    function overdueRank(task) { return planner.isOverdue(task) ? 0 : 1 }
+    function scrollToOverdue() {
+        const oldest = overdueTasks.slice().sort((a, b) => a.day.localeCompare(b.day))[0]
+        if (!oldest) return
+        const item = cardItems[oldest.id]
+        if (!item || !item.visible) return
+        scroll.contentItem.contentY = Math.max(0, item.mapToItem(scroll.contentItem, 0, 0).y - 12)
+    }
+
+    // The week-carry question: open tasks dated before this Monday. Reading the
+    // list depends on planner.tasks so a move or undo retires the hint at once.
+    readonly property string currentWeekStart: planner.weekStart(planner.today)
+    // The list itself is refreshed from planner.changed — an invokable alone has
+    // no binding dependencies, so a plain expression would go stale after a move.
+    property var weekCarryIds: []
+    function refreshWeekCarry() { weekCarryIds = planner.openTaskIdsBefore(currentWeekStart) }
+    onCurrentWeekStartChanged: refreshWeekCarry()
+    Connections {
+        target: planner
+        function onChanged() { window.refreshWeekCarry() }
+    }
+    // "Nicht mehr fragen" is a device preference, not schema — no table for it.
+    property bool askWeekCarry: devicePreferences.value("askWeekCarry", true)
+    property string seenWeek: devicePreferences.value("seenWeek", "")
+    readonly property bool weekHintVisible: page === "home" && askWeekCarry
+        && currentWeekStart !== seenWeek && weekCarryIds.length > 0
+
     QtObject {
         id: preferences
         property int weeklyHours: devicePreferences.value("weeklyHours", 20)
@@ -232,6 +272,7 @@ ApplicationWindow {
         planner.refresh()
         planner.setDisplayTimeZone(preferences.displayZone)
         planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
+        refreshWeekCarry()
         window.releaseUpdates?.check(preferences.experimentalUpdates)
     }
     Timer {
@@ -1386,6 +1427,103 @@ ApplicationWindow {
                                 Layout.preferredWidth: 550
                                 spacing: 8
 
+                                // Issue #82: the week-carry question. Open tasks dated before this
+                                // Monday get one banner on Home offering to sweep them forward —
+                                // both sweeps are the existing bulkMoveToDay, one undo each.
+                                Rectangle {
+                                    id: weekCarryHintBanner
+                                    objectName: "weekCarryHint"
+                                    visible: window.weekHintVisible
+                                    Layout.fillWidth: true
+                                    radius: 8
+                                    color: Theme.dangerSoft
+                                    border.width: 1
+                                    border.color: Theme.border
+                                    implicitHeight: weekCarryRow.implicitHeight + 20
+                                    RowLayout {
+                                        id: weekCarryRow
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 14
+                                        anchors.rightMargin: 10
+                                        spacing: 10
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: window.weekCarryIds.length === 1
+                                                ? qsTr("1 task from last week is still open")
+                                                : qsTr("%1 tasks from last week are still open").arg(window.weekCarryIds.length)
+                                            color: Theme.textPrimary
+                                            font.pixelSize: 13
+                                            wrapMode: Text.Wrap
+                                        }
+                                        PlannerButton {
+                                            objectName: "weekCarryAllToday"
+                                            text: qsTr("All to today")
+                                            primary: true
+                                            implicitHeight: 28
+                                            onClicked: planner.bulkMoveToDay(window.weekCarryIds.slice(), planner.today)
+                                        }
+                                        PlannerButton {
+                                            objectName: "weekCarryToInbox"
+                                            text: qsTr("To inbox")
+                                            implicitHeight: 28
+                                            Accessible.name: qsTr("Move the carried tasks to the Inbox")
+                                            onClicked: planner.bulkMoveToDay(window.weekCarryIds.slice(), "")
+                                        }
+                                        PlannerButton {
+                                            objectName: "weekCarryNever"
+                                            text: qsTr("Don't ask again")
+                                            quiet: true
+                                            implicitHeight: 28
+                                            onClicked: {
+                                                window.askWeekCarry = false
+                                                devicePreferences.save("askWeekCarry", false)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Issue #82: the overdue jump marker — count and oldest weekday as
+                                // text, clicking scrolls to the first overdue card.
+                                Rectangle {
+                                    id: overdueJumpLine
+                                    objectName: "overdueLine"
+                                    visible: window.page === "home" && window.overdueCount > 0
+                                    Layout.fillWidth: true
+                                    radius: 6
+                                    color: overdueTap.hovered ? Theme.fillHover : "transparent"
+                                    implicitHeight: overdueRow.implicitHeight + 12
+                                    RowLayout {
+                                        id: overdueRow
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 4
+                                        anchors.rightMargin: 4
+                                        spacing: 7
+                                        LineIcon {
+                                            name: "clock"
+                                            width: 13
+                                            height: 13
+                                            ink: Theme.danger
+                                        }
+                                        Label {
+                                            Layout.fillWidth: true
+                                            text: qsTr("%1 overdue (since %2)").arg(window.overdueCount)
+                                                 .arg(planner.dayLabel(window.overdueSinceDay, "ddd"))
+                                            color: Theme.danger
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                    TapHandler {
+                                        id: overdueTap
+                                        onTapped: window.scrollToOverdue()
+                                    }
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: qsTr("Scroll to the first overdue task")
+                                }
+
                                 Repeater {
                                     model: window.page === "home" ? ["goal", "other"] : ["all"]
                                     delegate: ColumnLayout {
@@ -1394,8 +1532,12 @@ ApplicationWindow {
                                         required property string modelData
                                         Layout.fillWidth: true
                                         spacing: 9
-                                        readonly property var tasks: window.shownTasks.filter(task =>
-                                            modelData === "all" || (modelData === "goal" ? !!task.goal : !task.goal))
+                                        readonly property var tasks: {
+                                            const list = window.shownTasks.filter(task =>
+                                                modelData === "all" || (modelData === "goal" ? !!task.goal : !task.goal))
+                                            // Issue #82: overdue first, stored order kept within each group.
+                                            return list.slice().sort((a, b) => window.overdueRank(a) - window.overdueRank(b))
+                                        }
                                         readonly property var completed: modelData === "all" ? [] : tasks.filter(task => task.done)
                                         property bool completedExpanded: false
 
@@ -2239,6 +2381,46 @@ ApplicationWindow {
                 label: qsTr("Inbox")
                 iconName: "inbox"
                 onClicked: bulkMove.pick("")
+            }
+        }
+    }
+
+    // Issue #82: the card's right-click menu. The two moves are triageTask —
+    // the same moveTask call behind "T", hover and the bulk menu.
+    // The menu acts on the id alone — a map handed across the C++/QML boundary
+    // can arrive undefined, and an id never does.
+    property int taskMenuId: 0
+    property point taskMenuPoint: Qt.point(0, 0)
+    function openTaskMoveMenu(id, scenePoint) {
+        if (!id) return
+        taskMenuId = id
+        taskMenuPoint = scenePoint
+        taskMoveMenu.open()
+    }
+    PlannerPopup {
+        id: taskMoveMenu
+        objectName: "taskMoveMenu"
+        width: 216
+        autoPlace: false
+        onAboutToShow: {
+            const frame = parent
+            x = Math.max(8, Math.min(taskMenuPoint.x, frame.width - width - 8))
+            y = Math.max(8, Math.min(taskMenuPoint.y, frame.height - height - 8))
+        }
+        function pick(daysAhead) {
+            const id = taskMenuId
+            close()
+            window.triageTask(id, daysAhead)
+        }
+        contentItem: ColumnLayout {
+            spacing: 0
+            PlannerMenuItem {
+                label: qsTr("Move to today")
+                onClicked: taskMoveMenu.pick(0)
+            }
+            PlannerMenuItem {
+                label: qsTr("Move to tomorrow")
+                onClicked: taskMoveMenu.pick(1)
             }
         }
     }

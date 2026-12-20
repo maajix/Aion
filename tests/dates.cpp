@@ -166,6 +166,17 @@ private slots:    void initTestCase();
     void bulkRemoveSoftDeletesAndUndoRestoresSessions();
     void bulkRemoveInvalidIdRollsBackEverything();
     void bulkActionsTouchOnlyTheVisibleSeriesOccurrence();
+
+    // Issue #82: overdue recognition ("day < today, open, not a live series"),
+    // the week-carry count, and the batch/undo rules the "Nach heute" actions rely on.
+    void overdueBoundaries_data();
+    void overdueBoundaries();
+    void overdueFixedDateEdgesAndMissingFields();
+    void openTaskIdsBeforeCountsWeekCarryExactly();
+    void openTaskIdsBeforeRejectsInvalidDay();
+    void seriesOccurrencesAreNeverOverdue();
+    void moveToTodayClearsOverdueAndUndoRestoresExactDay();
+    void weekCarryBatchesMoveAllWithOneUndoEach();
 };
 
 void Dates::initTestCase()
@@ -1689,6 +1700,237 @@ void Dates::bulkActionsTouchOnlyTheVisibleSeriesOccurrence()
 
     QVERIFY(planner.undo());
     QVERIFY(!findRow(planner.tasks(), "id", successor).isEmpty());
+}
+
+// ---- Issue #82: overdue recognition, week carry, and the move rules -------
+
+void Dates::overdueBoundaries_data()
+{
+    QTest::addColumn<int>("offset");   // day = planner.today() + offset
+    QTest::addColumn<bool>("done");
+    QTest::addColumn<int>("repeat");   // >0 marks the row as a live-series occurrence
+    QTest::addColumn<bool>("expected");
+
+    // Boundary: yesterday is overdue, today is not — "<" must stay strict.
+    QTest::newRow("yesterday") << -1 << false << 0 << true;
+    QTest::newRow("day before yesterday") << -2 << false << 0 << true;
+    QTest::newRow("today") << 0 << false << 0 << false;
+    QTest::newRow("tomorrow") << 1 << false << 0 << false;
+    // A done task is never overdue, however far back it sits.
+    QTest::newRow("yesterday done") << -1 << true << 0 << false;
+    QTest::newRow("future done") << 5 << true << 0 << false;
+    // Live repeat series are exempt: a missed occurrence shows no marker (#77 note).
+    QTest::newRow("series occurrence yesterday") << -1 << false << 1 << false;
+    QTest::newRow("series occurrence today") << 0 << false << 1 << false;
+}
+
+void Dates::overdueBoundaries()
+{
+    QFETCH(int, offset);
+    QFETCH(bool, done);
+    QFETCH(int, repeat);
+    QFETCH(bool, expected);
+    const auto path = directory.filePath(QStringLiteral("overdue-%1-%2-%3.sqlite3").arg(offset).arg(done).arg(repeat));
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto day = planner.shiftDay(planner.today(), offset);
+    QVERIFY(planner.saveTask(0, {{"title", "Boundary"}, {"day", day}}));
+    const int id = findRow(planner.tasks(), "title", "Boundary").value("id").toInt();
+    if (done || repeat)
+        QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET done=%1,repeat=%2,repeat_unit='day',repeat_anchor='%3' "
+                                             "WHERE id=%4")
+                             .arg(done ? 1 : 0).arg(repeat).arg(day).arg(id)));
+
+    const auto task = findRow(planner.tasks(), "id", id);
+    QVERIFY(!task.isEmpty());
+    QVERIFY2(planner.isOverdue(task) == expected,
+             qPrintable(QStringLiteral("offset %1 done %2 repeat %3 expected %4")
+                            .arg(offset).arg(done).arg(repeat).arg(expected)));
+}
+
+void Dates::overdueFixedDateEdgesAndMissingFields()
+{
+    Planner planner(directory.filePath("overdue-fixed.sqlite3"));
+    QVERIFY(planner.ready());
+
+    // Month- and year-end strings far from "today": pure ISO comparison must
+    // classify them regardless of the run-time date.
+    QVERIFY(planner.isOverdue({{"day", QStringLiteral("2000-01-31")}}));
+    QVERIFY(!planner.isOverdue({{"day", QStringLiteral("2999-12-31")}}));
+    // The day equals today exactly — strict "<" keeps it not overdue.
+    QVERIFY(!planner.isOverdue({{"day", planner.today()}}));
+    // Missing or NULL days are Inbox items, never overdue ("'' < today" would lie).
+    QVERIFY(!planner.isOverdue(QVariantMap{}));
+    QVERIFY(!planner.isOverdue({{"day", QVariant()}}));
+    QVERIFY(!planner.isOverdue({{"day", QStringLiteral("")}}));
+    // A completed task far in the past stays not overdue however old it is.
+    QVERIFY(!planner.isOverdue({{"day", QStringLiteral("2000-01-31")}, {"done", true}}));
+}
+
+void Dates::openTaskIdsBeforeCountsWeekCarryExactly()
+{
+    const auto path = directory.filePath("weekcarry-count.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto weekStart = planner.weekStart(planner.today());
+
+    // Three open tasks before the week begins — last week's carry.
+    QStringList carried;
+    for (int back = 1; back <= 3; ++back) {
+        QVERIFY(planner.saveTask(0, {{"title", QStringLiteral("Carry %1").arg(back)},
+                                     {"day", planner.shiftDay(weekStart, -back)}}));
+        carried << QString::number(findRow(planner.tasks(), "title", QStringLiteral("Carry %1").arg(back)).value("id").toInt());
+    }
+    // None of these may join the count: done before the week start, a task ON
+    // the boundary day itself (strict "<"), today, the future, an undated Inbox
+    // item, and an open live-series occurrence from last week.
+    QVERIFY(planner.saveTask(0, {{"title", "Done old"}, {"day", planner.shiftDay(weekStart, -2)}}));
+    const int doneOld = findRow(planner.tasks(), "title", "Done old").value("id").toInt();
+    QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET done=1 WHERE id=%1").arg(doneOld)));
+    QVERIFY(planner.saveTask(0, {{"title", "On week start"}, {"day", weekStart}}));
+    const int onWeekStart = findRow(planner.tasks(), "title", "On week start").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Today"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Future"}, {"day", planner.shiftDay(planner.today(), 9)}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Series last week"}, {"day", planner.shiftDay(weekStart, -1)},
+                                 {"repeat", 7}, {"repeat_unit", QStringLiteral("week")}}));
+    const int seriesOld = findRow(planner.tasks(), "title", "Series last week").value("id").toInt();
+
+    const auto ids = planner.openTaskIdsBefore(weekStart);
+    QStringList got;
+    for (const auto &entry : ids)
+        got << QString::number(entry.toInt());
+    std::sort(got.begin(), got.end());
+    std::sort(carried.begin(), carried.end());
+    QCOMPARE(got, carried);
+
+    // A soft-deleted carry drops out of the count immediately.
+    QVERIFY(planner.saveTask(0, {{"title", "Deleted carry"}, {"day", planner.shiftDay(weekStart, -1)}}));
+    const int deletedCarry = findRow(planner.tasks(), "title", "Deleted carry").value("id").toInt();
+    QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET deleted=1 WHERE id=%1").arg(deletedCarry)));
+    QCOMPARE(planner.openTaskIdsBefore(weekStart).size(), 3);
+    // Sanity on the fixtures the exclusions above depend on.
+    QVERIFY(!findRow(planner.tasks(), "id", onWeekStart).isEmpty());
+    QVERIFY(!findRow(planner.tasks(), "id", seriesOld).isEmpty());
+}
+
+void Dates::openTaskIdsBeforeRejectsInvalidDay()
+{
+    Planner planner(directory.filePath("weekcarry-invalid.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Long past"}, {"day", QStringLiteral("2001-05-06")}}));
+
+    // Error path: a malformed or empty boundary is a silent empty result, never
+    // a full-table scan and never an exception.
+    QVERIFY(planner.openTaskIdsBefore(QStringLiteral("not-a-date")).isEmpty());
+    QVERIFY(planner.openTaskIdsBefore(QString()).isEmpty());
+    QVERIFY(planner.openTaskIdsBefore(QStringLiteral("2001-13-99")).isEmpty());
+}
+
+void Dates::seriesOccurrencesAreNeverOverdue()
+{
+    const auto path = directory.filePath("overdue-series.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto yesterday = planner.shiftDay(planner.today(), -1);
+
+    // An open occurrence row of a live series sitting in the past: exactly what
+    // the Home filter already hides — the badge must stay off it too.
+    QVERIFY(execute(path, QStringLiteral(
+        "INSERT INTO tasks(id,title,notes,day,estimate,priority,repeat,repeat_anchor,repeat_index) "
+        "VALUES (901,'Missed standup','','%1',0,0,1,'%1',3)").arg(yesterday)));
+    auto occurrence = findRow(planner.tasks(), "id", 901);
+    QVERIFY(!occurrence.isEmpty());
+    QVERIFY(!planner.isOverdue(occurrence));
+    for (const auto &id : planner.openTaskIdsBefore(planner.today()))
+        QVERIFY(id.toInt() != 901);
+
+    // Detaching the same row from its series (repeat back to 0, as editing an
+    // occurrence into a one-off does) makes it a normal task with the badge.
+    QVERIFY(execute(path, "UPDATE tasks SET repeat=0 WHERE id=901"));
+    occurrence = findRow(planner.tasks(), "id", 901);
+    QVERIFY(planner.isOverdue(occurrence));
+    const auto detached = planner.openTaskIdsBefore(planner.today());
+    QCOMPARE(detached.size(), 1);
+    QCOMPARE(detached.first().toInt(), 901);
+}
+
+void Dates::moveToTodayClearsOverdueAndUndoRestoresExactDay()
+{
+    Planner planner(directory.filePath("movetotoday.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto yesterday = planner.shiftDay(planner.today(), -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Carry"}, {"day", yesterday}}));
+    const int id = findRow(planner.tasks(), "title", "Carry").value("id").toInt();
+    QVERIFY(planner.isOverdue(findRow(planner.tasks(), "id", id)));
+
+    // The direct action is ONE moveTask call onto planner.today.
+    QVERIFY(planner.moveTask(id, planner.today()));
+    const auto moved = findRow(planner.tasks(), "id", id);
+    QCOMPARE(moved.value("day").toString(), planner.today());
+    QVERIFY(!moved.value("done").toBool()); // today is not the past: it stays open
+    QVERIFY(!planner.isOverdue(moved));
+
+    // One undo entry restores exactly the old day — and nothing else waits.
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    const auto back = findRow(planner.tasks(), "id", id);
+    QCOMPARE(back.value("day").toString(), yesterday);
+    QVERIFY(!back.value("done").toBool());
+    QVERIFY(planner.isOverdue(back));
+}
+
+void Dates::weekCarryBatchesMoveAllWithOneUndoEach()
+{
+    const auto path = directory.filePath("weekcarry-batch.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(!planner.canUndo());
+    const auto weekStart = planner.weekStart(planner.today());
+
+    QVariantList carried;
+    QStringList days;
+    for (int back = 1; back <= 3; ++back) {
+        const auto title = QStringLiteral("Old %1").arg(back);
+        const auto day = planner.shiftDay(weekStart, -back);
+        QVERIFY(planner.saveTask(0, {{"title", title}, {"day", day}}));
+        carried << findRow(planner.tasks(), "title", title).value("id");
+        days << day;
+    }
+
+    // "Alle nach heute": every named task lands on planner.today in one action.
+    QVERIFY(planner.bulkMoveToDay(carried, planner.today()));
+    for (const auto &id : carried) {
+        const auto row = findRow(planner.tasks(), "id", id);
+        QCOMPARE(row.value("day").toString(), planner.today());
+        QVERIFY(!row.value("done").toBool());
+        QVERIFY(!planner.isOverdue(row));
+    }
+    QCOMPARE(planner.undoLabel(), QStringLiteral("3 tasks moved to %1")
+                                        .arg(QLocale().toString(QDate::fromString(planner.today(), Qt::ISODate), "MMM d")));
+    // Exactly ONE undo entry: one undo restores all three exact prior days, and
+    // the stack is empty again.
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    for (int index = 0; index < carried.size(); ++index) {
+        const auto row = findRow(planner.tasks(), "id", carried.at(index));
+        QCOMPARE(row.value("day").toString(), days.at(index));
+        QVERIFY(planner.isOverdue(row));
+    }
+
+    // "In die Inbox": the same ids, day cleared — still one undo entry.
+    const auto again = planner.openTaskIdsBefore(weekStart);
+    QCOMPARE(again.size(), 3);
+    QVERIFY(planner.bulkMoveToDay(again, QString()));
+    for (const auto &id : carried) {
+        const auto row = findRow(planner.tasks(), "id", id);
+        QVERIFY2(row.value("day").isNull(), "the Inbox move clears the day");
+        QVERIFY(!planner.isOverdue(row)); // undated is never overdue
+    }
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    for (int index = 0; index < carried.size(); ++index)
+        QCOMPARE(findRow(planner.tasks(), "id", carried.at(index)).value("day").toString(), days.at(index));
 }
 
 #include "dates.moc"

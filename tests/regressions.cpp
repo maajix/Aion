@@ -455,6 +455,13 @@ private slots:
     // status line, and the bulk X / Delete / M actions with one undo per action.
     void bulkSelectionFlowUi();
 
+    // Issue #82: overdue chip, Home's "N overdue (since …)" jump line with
+    // overdue-before-today ordering, the hover and right-click "move to today"
+    // actions, and the week-carry hint with its three buttons.
+    void overdueChipAndHomeLineUi();
+    void overdueDirectActionsUi();
+    void weekCarryHintUi();
+
     // Control channel (issue #79)
     void controlChannelSocketPermissionsAndPath();
     void controlChannelParsesCliArguments();
@@ -2131,6 +2138,14 @@ void Regressions::germanTranslationsCoverNewDateString()
     const QStringList sources{
         "Today",
         "Tomorrow",
+        // Issue #82: overdue chip, Home line and the week-carry question.
+        "%1 overdue (since %2)",
+        "Overdue · %1",
+        "%1 tasks from last week are still open",
+        "1 task from last week is still open",
+        "All to today",
+        "To inbox",
+        "Don't ask again",
     };
     for (const auto &source : sources) {
         const auto translation = words.value(source).toString();
@@ -6110,6 +6125,330 @@ void Regressions::controlChannelCliFailsWhenNoAppIsListening()
                               directory.filePath("aion.sock"), &error), 0);
     QVERIFY(error.isEmpty());
     QVERIFY(!findRow(planner.tasks(), "title", "Via the CLI helper").isEmpty());
+}
+
+// ---- Issue #82: overdue recognition in the real window ---------------------
+
+namespace {
+// Count the overdue chips painting right now anywhere under the window root.
+int visibleOverdueChips(QQuickWindow *window)
+{
+    int chips = 0;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (item->property("objectName").toString() == QLatin1String("overdueChip") && item->isVisible())
+            ++chips;
+        for (auto *child : item->childItems())
+            walk(child);
+    };
+    walk(window->contentItem());
+    return chips;
+}
+
+// The task card for one id, as bulkSelectionFlowUi resolves it.
+QQuickItem *cardForId(QQuickWindow *window, const QVariant &id)
+{
+    return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+        if (!QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_"))
+            return false;
+        const auto value = item->property("task");
+        const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+            ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+        return row.value("id") == id && QRect(QPoint(), window->size()).contains(centerOf(item));
+    });
+}
+
+// A named item found by walking the *item* tree. Repeater delegates carry no
+// QObject parent chain to the window, so findChild misses anything inside a
+// card; the item tree is the only route that sees both cards and overlay popups.
+// Container visibility is not a stop condition — an open popup can sit in an
+// overlay whose own visible flag stays false — but the match must be visible.
+QQuickItem *namedInTree(QQuickItem *root, const char *name)
+{
+    if (root->objectName() == QLatin1String(name) && root->isVisible())
+        return root;
+    for (auto *child : root->childItems())
+        if (auto *match = namedInTree(child, name))
+            return match;
+    return nullptr;
+}
+
+QQuickItem *namedItem(QQuickWindow *window, const char *name)
+{
+    if (auto *item = namedInTree(window->contentItem(), name))
+        return item;
+    auto *object = namedObject(window, name);   // dialogs and windows live outside the item tree
+    if (!object || !object->property("visible").toBool())
+        return nullptr;
+    return qobject_cast<QQuickItem *>(object);
+}
+
+// The first PlannerMenuItem row inside the open popup with this objectName whose
+// label matches. Popup rows are QObject children of the popup but not necessarily
+// items below it in the visual tree, so the QObject chain is the reliable route.
+QQuickItem *menuItem(QQuickWindow *window, const char *popupName, const QString &label)
+{
+    auto *popup = namedObject(window, popupName);
+    if (!popup || !popup->property("visible").toBool())
+        return nullptr;
+    for (auto *child : popup->findChildren<QObject *>()) {
+        if (!QByteArrayView(child->metaObject()->className()).startsWith("PlannerMenuItem_"))
+            continue;
+        if (child->property("label").toString() != label)
+            continue;
+        if (auto *item = qobject_cast<QQuickItem *>(child))
+            return item;
+    }
+    return nullptr;
+}
+}
+
+void Regressions::overdueChipAndHomeLineUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    const auto yesterday = planner.shiftDay(planner.today(), -1);
+
+    // Two open past tasks (goal-less, so both sit in OTHER), one done past task,
+    // one undated Inbox item and an open live-series occurrence in the past:
+    // only the two open non-series carries count as overdue.
+    QVERIFY(planner.saveTask(0, {{"title", "Carry A"}, {"day", yesterday}}));
+    const int carryA = findRow(planner.tasks(), "title", "Carry A").value("id").toInt();
+    const auto oldestDay = planner.shiftDay(planner.today(), -3);
+    QVERIFY(planner.saveTask(0, {{"title", "Carry B"}, {"day", oldestDay}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Fresh today"}, {"day", planner.today()}}));
+    const int freshId = findRow(planner.tasks(), "title", "Fresh today").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Old done"}, {"day", yesterday}}));
+    const int oldDone = findRow(planner.tasks(), "title", "Old done").value("id").toInt();
+    QVERIFY(execute(path, QStringLiteral("UPDATE tasks SET done=1 WHERE id=%1").arg(oldDone)));
+    QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+    QVERIFY(execute(path, QStringLiteral(
+        "INSERT INTO tasks(id,title,notes,day,estimate,priority,repeat,repeat_anchor,repeat_index) "
+        "VALUES (911,'Missed standup','','%1',0,0,1,'%1',3)").arg(yesterday)));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    auto *engine = new QQmlApplicationEngine;
+    auto *window = loadMainWindow(*engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // The Home line names the count and the oldest day — text, not just colour.
+    QTRY_COMPARE(window->property("overdueCount").toInt(), 2);
+    QCOMPARE(window->property("overdueSinceDay").toString(), oldestDay);
+    auto *line = namedItem(window, "overdueLine");
+    QVERIFY(line);
+    bool lineNamesTheCount = false;
+    std::function<void(QQuickItem *)> readTexts = [&](QQuickItem *item) {
+        const auto text = item->property("text");
+        if (text.isValid() && text.toString().contains(QStringLiteral("2")))
+            lineNamesTheCount = true;
+        for (auto *child : item->childItems())
+            readTexts(child);
+    };
+    readTexts(line);
+    QVERIFY2(lineNamesTheCount, "the overdue line must state the count as text");
+
+    // Chips sit on exactly the two open past cards — not on today, done,
+    // undated or the live-series occurrence.
+    QTRY_COMPARE(visibleOverdueChips(window), 2);
+
+    // Overdue cards sort before today's card inside their section.
+    auto *carryCard = cardForId(window, carryA);
+    auto *freshCard = cardForId(window, freshId);
+    QVERIFY(carryCard);
+    QVERIFY(freshCard);
+    QVERIFY2(carryCard->mapToScene(QPointF(0, 0)).y() < freshCard->mapToScene(QPointF(0, 0)).y(),
+             "overdue cards must sort before today's cards in the same section");
+}
+
+void Regressions::overdueDirectActionsUi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto yesterday = planner.shiftDay(planner.today(), -1);
+    QVERIFY(planner.saveTask(0, {{"title", "Carry"}, {"day", yesterday}}));
+    const int carry = findRow(planner.tasks(), "title", "Carry").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    auto *engine = new QQmlApplicationEngine;
+    auto *window = loadMainWindow(*engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // Hover action "Move to today": one moveTask call onto planner.today.
+    auto *card = cardForId(window, carry);
+    QVERIFY(card);
+    QTest::mouseMove(window, centerOf(card));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), carry);
+    auto *moveButton = namedItem(window, "moveTodayButton");
+    QVERIFY2(moveButton, "the hovered overdue card offers a direct move-to-today action");
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(moveButton));
+    QTRY_COMPARE(findRow(planner.tasks(), "id", carry).value("day").toString(), planner.today());
+    QVERIFY2(planner.undoLabel().startsWith(QStringLiteral("Moved to")), "the move rides the existing undo log");
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo()); // exactly one entry for the action
+    QTRY_COMPARE(findRow(planner.tasks(), "id", carry).value("day").toString(), yesterday);
+
+    // The existing hover shortcut T moves the hovered card to today in one step —
+    // the same routine, no second key (#77 note).
+    hideUndoToast(window);
+    card = cardForId(window, carry);
+    QVERIFY(card);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, QPoint(8, 8));   // release any grab the menu kept
+    QTest::mouseMove(window, centerOf(card));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), carry);
+    QTest::keyClick(window, Qt::Key_T);
+    QTRY_COMPARE(findRow(planner.tasks(), "id", carry).value("day").toString(), planner.today());
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+
+    // Right-click offers the same actions. Synthetic right-button events never
+    // reach a PointerHandler on this offscreen build (no other suite drives them
+    // either), so the handler's wiring is asserted and the function it calls —
+    // openTaskMoveMenu, the menu's only entry point — is driven directly.
+    card = cardForId(window, carry);
+    QVERIFY(card);
+    auto *menuTap = card->findChild<QObject *>("cardMoveMenuTap");   // handlers are QObjects, not items
+    QVERIFY2(menuTap, "the overdue card wires a right-button handler to the move menu");
+    QCOMPARE(menuTap->property("acceptedButtons").toInt(), int(Qt::RightButton));
+    QMetaObject::invokeMethod(window, "openTaskMoveMenu",
+                              Q_ARG(QVariant, carry), Q_ARG(QVariant, QPointF(420, 320)));
+    QTRY_VERIFY(namedObjectVisible(window, "taskMoveMenu"));
+    auto *tomorrowItem = menuItem(window, "taskMoveMenu", QStringLiteral("Move to tomorrow"));
+    QVERIFY2(tomorrowItem, "the right-click menu carries the move-to-tomorrow action");
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(tomorrowItem));
+    QTRY_COMPARE(findRow(planner.tasks(), "id", carry).value("day").toString(),
+                 planner.shiftDay(planner.today(), 1));
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+}
+
+void Regressions::weekCarryHintUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+
+    // Three open tasks from last week: dated before this Monday, so the hint
+    // fires no matter which weekday today is. A task dated today and an undated
+    // Inbox item must not make it fire on their own (checked in part B).
+    const QDate monday = QDate::fromString(planner.today(), Qt::ISODate)
+                             .addDays(1 - QDate::fromString(planner.today(), Qt::ISODate).dayOfWeek());
+    const auto lastWednesday = monday.addDays(-5).toString(Qt::ISODate);
+    const auto lastFriday = monday.addDays(-3).toString(Qt::ISODate);
+    QVERIFY(planner.saveTask(0, {{"title", "Carry 1"}, {"day", lastWednesday}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Carry 2"}, {"day", lastFriday}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Carry 3"}, {"day", lastFriday}}));
+    const QStringList carriedDays = {lastWednesday, lastFriday, lastFriday};
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    auto *engine = new QQmlApplicationEngine;
+    auto *window = loadMainWindow(*engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // The hint states the count as text and offers all three routes.
+    auto *hint = namedItem(window, "weekCarryHint");
+    QVERIFY2(hint, "open tasks from last week raise the week-carry hint on Home");
+    bool hintNamesTheCount = false;
+    std::function<void(QQuickItem *)> readTexts = [&](QQuickItem *item) {
+        const auto text = item->property("text");
+        if (text.isValid() && text.toString().contains(QStringLiteral("3")))
+            hintNamesTheCount = true;
+        for (auto *child : item->childItems())
+            readTexts(child);
+    };
+    readTexts(hint);
+    QVERIFY2(hintNamesTheCount, "the hint must state the count as text");
+    auto *allToday = namedItem(window, "weekCarryAllToday");
+    auto *toInbox = namedItem(window, "weekCarryToInbox");
+    auto *never = namedItem(window, "weekCarryNever");
+    QVERIFY(allToday);
+    QVERIFY(toInbox);
+    QVERIFY(never);
+
+    // "Alle nach heute" is one bulkMoveToDay call: every carry lands on today,
+    // the hint retires with them, and a single undo restores the exact days —
+    // which brings the hint back.
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(allToday));
+    QTRY_VERIFY(namedObjectVisible(window, "undoToast"));
+    const auto moved = planner.tasks();
+    for (const auto &entry : moved) {
+        const auto row = entry.toMap();
+        if (QStringLiteral("Carry 1 Carry 2 Carry 3").contains(row.value("title").toString()))
+            QCOMPARE(row.value("day").toString(), planner.today());
+    }
+    QTRY_VERIFY(!namedObjectVisible(window, "weekCarryHint"));
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo()); // exactly one undo entry for the whole batch
+    {
+        QStringList days;
+        for (const auto &entry : planner.tasks())
+            if (QStringLiteral("Carry 1 Carry 2 Carry 3").contains(entry.toMap().value("title").toString()))
+                days.append(entry.toMap().value("day").toString());
+        std::sort(days.begin(), days.end());
+        auto expected = carriedDays;
+        std::sort(expected.begin(), expected.end());
+        QCOMPARE(days, expected);
+    }
+    QTRY_VERIFY(namedObjectVisible(window, "weekCarryHint"));
+
+    // "In die Inbox" pulls every carry back to unplanned — again one undo.
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(namedItem(window, "weekCarryToInbox")));
+    QTRY_VERIFY(!namedObjectVisible(window, "weekCarryHint"));
+    for (const auto &entry : planner.tasks()) {
+        const auto row = entry.toMap();
+        if (QStringLiteral("Carry 1 Carry 2 Carry 3").contains(row.value("title").toString()))
+            QVERIFY(row.value("day").toString().isEmpty());
+    }
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+
+    delete engine;
+
+    // Part B: fresh fixture — one carry again, but "Don't ask again" was clicked
+    // before. The hint stays hidden across reloads while the per-card chip and
+    // its direct action survive.
+    QVERIFY(execute(path, QStringLiteral("DELETE FROM tasks WHERE deleted=0")));
+    QVERIFY(planner.saveTask(0, {{"title", "Carry 4"}, {"day", lastWednesday}}));
+    const int carry4 = findRow(planner.tasks(), "title", "Carry 4").value("id").toInt();
+    preferences.save(QStringLiteral("askWeekCarry"), false);
+
+    auto *engine2 = new QQmlApplicationEngine;
+    auto *window2 = loadMainWindow(*engine2, planner, preferences);
+    QVERIFY(window2);
+    QVERIFY(QTest::qWaitForWindowActive(window2));
+    QVERIFY(!namedObjectVisible(window2, "weekCarryHint"));
+    QTRY_COMPARE(visibleOverdueChips(window2), 1);
+
+    // The direct hover action still works for a carried task.
+    auto *card = cardForId(window2, carry4);
+    QVERIFY(card);
+    QTest::mouseMove(window2, centerOf(card));
+    QTRY_COMPARE(window2->property("hoveredTask").toInt(), carry4);
+    auto *moveButton = namedItem(window2, "moveTodayButton");
+    QVERIFY(moveButton);
+    QTest::mouseClick(window2, Qt::LeftButton, Qt::NoModifier, centerOf(moveButton));
+    QTRY_COMPARE(findRow(planner.tasks(), "id", carry4).value("day").toString(), planner.today());
+
+    // Part C: with the question still allowed but nothing carried (only today's
+    // task and an undated Inbox item), the hint must not appear.
+    delete engine2;
+    QVERIFY(execute(path, QStringLiteral("DELETE FROM tasks WHERE deleted=0")));
+    QVERIFY(planner.saveTask(0, {{"title", "Only today"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Inbox only"}}));
+    preferences.save(QStringLiteral("askWeekCarry"), true);
+
+    auto *engine3 = new QQmlApplicationEngine;
+    auto *window3 = loadMainWindow(*engine3, planner, preferences);
+    QVERIFY(window3);
+    QVERIFY(QTest::qWaitForWindowActive(window3));
+    QTest::mouseMove(window3, QPoint(5, 5)); // park the pointer off any card
+    QTRY_VERIFY(!namedObjectVisible(window3, "weekCarryHint"));
+    delete engine3;
 }
 
 QTEST_MAIN(Regressions)
