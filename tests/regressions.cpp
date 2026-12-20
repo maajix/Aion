@@ -5764,6 +5764,15 @@ void Regressions::controlChannelStatusAndTodayRoundtrip()
         if (entry.toObject().value("title").toString() == QStringLiteral("Finished"))
             sawFinished = entry.toObject().value("done").toBool();
     QVERIFY(sawFinished);
+
+    // The CLI prints the `result` value, and an array must render as an array:
+    // an earlier round collapsed to {} because QJsonValue::toObject() was used.
+    const auto printed = controlReplyOutput(today);
+    QCOMPARE(printed.count('\n'), 1);
+    QVERIFY(printed.endsWith('\n'));
+    QVERIFY(printed.startsWith('['));
+    QVERIFY(printed.contains("Open one"));
+    QVERIFY(!printed.contains("\n\n"));   // exactly one record, no blank lines
 }
 
 void Regressions::controlChannelAddRoundtrip()

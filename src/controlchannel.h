@@ -38,6 +38,12 @@ QJsonObject controlChannelReply(Planner &planner, const QJsonObject &request);
 // when the reply is ok.
 int printControlReply(const QJsonObject &reply);
 
+// The exact stdout bytes printControlReply emits for an ok reply — one compact
+// JSON line (the `result` value, or the whole reply when there is none). Split
+// out so tests can pin the format: array answers like `today` must not render
+// as {}.
+QByteArray controlReplyOutput(const QJsonObject &reply);
+
 // CLI client side. Connects to the running app, sends one request line and
 // prints its reply. When no app is listening, `error` gets a clear message and
 // nothing else happens — the CLI must never open a second write path while
