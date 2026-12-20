@@ -1,3 +1,4 @@
+#include "controlchannel.h"
 #include "devicepreferences.h"
 #include "localizer.h"
 #include "planner.h"
@@ -6,10 +7,13 @@
 #include "syncserver/relayserver.h"
 
 #include <QDesktopServices>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostAddress>
 #include <QJsonDocument>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
@@ -28,6 +32,7 @@
 #include <QtTest>
 #include <algorithm>
 #include <functional>
+#include <sys/stat.h>
 
 namespace {
 QVariantMap findRow(const QVariantList &rows, const QString &key, const QVariant &value)
@@ -267,6 +272,89 @@ QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, De
         return nullptr;
     return qobject_cast<QQuickWindow *>(engine.rootObjects().first());
 }
+
+// --- Control channel helpers (issue #79) -------------------------------------
+// The channel server lives on the test thread, so every wait here runs a nested
+// event loop instead of blocking waitFor* calls that would starve its handlers.
+
+bool channelConnect(QLocalSocket &socket, const QString &path)
+{
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    auto connected = QObject::connect(&socket, &QLocalSocket::connected, &loop, &QEventLoop::quit);
+    auto failed = QObject::connect(&socket, &QLocalSocket::errorOccurred, &loop, &QEventLoop::quit);
+    // The socket outlives this call: without disconnecting, a later signal on
+    // it would quit an already destroyed loop.
+    QScopeGuard cleanup([connected, failed, &timer] { timer.stop(); QObject::disconnect(connected); QObject::disconnect(failed); });
+    socket.connectToServer(path);
+    if (socket.state() != QLocalSocket::ConnectedState)
+        loop.exec();
+    return socket.state() == QLocalSocket::ConnectedState;
+}
+
+// Reads complete newline-delimited JSON lines until `want` arrived or the
+// timeout passed — a short timeout doubles as "expect nothing more".
+QJsonArray channelReadLines(QLocalSocket &socket, int want, int timeoutMs)
+{
+    QJsonArray lines;
+    QByteArray buffer = socket.readAll();
+    QEventLoop loop;
+    QTimer timer;
+    timer.setSingleShot(true);
+    QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
+    auto readable = QObject::connect(&socket, &QLocalSocket::readyRead, [&] {
+        buffer += socket.readAll();
+        while (true) {
+            const int newline = buffer.indexOf('\n');
+            if (newline < 0)
+                break;
+            const auto line = buffer.left(newline).trimmed();   // blank separator lines are not records
+            buffer.remove(0, newline + 1);
+            if (!line.isEmpty())
+                lines.append(QJsonDocument::fromJson(line).object());
+            if (lines.size() >= want) {
+                loop.quit();
+                return;
+            }
+        }
+    });
+    // The socket outlives this call: without disconnecting, the next push would
+    // run this lambda against the destroyed locals of a finished read.
+    QScopeGuard cleanup([readable, &timer] { timer.stop(); QObject::disconnect(readable); });
+    while (lines.size() < want && !buffer.isEmpty()) {   // bytes that landed before this call
+        const int newline = buffer.indexOf('\n');
+        if (newline < 0)
+            break;
+        const auto line = buffer.left(newline).trimmed();
+        buffer.remove(0, newline + 1);
+        if (!line.isEmpty())
+            lines.append(QJsonDocument::fromJson(line).object());
+    }
+    if (lines.size() < want) {
+        timer.start(timeoutMs);
+        loop.exec();
+    }
+    return lines;
+}
+
+void channelSend(QLocalSocket &socket, const QJsonObject &request)
+{
+    socket.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
+    socket.flush();
+}
+
+QJsonObject channelRequest(const QString &path, const QJsonObject &request)
+{
+    QLocalSocket socket;
+    if (!channelConnect(socket, path))
+        return {};
+    channelSend(socket, request);
+    const auto lines = channelReadLines(socket, 1, 5000);
+    socket.disconnectFromServer();
+    return lines.isEmpty() ? QJsonObject() : lines.first().toObject();
+}
 }
 
 class Regressions : public QObject
@@ -366,6 +454,19 @@ private slots:
     // Issue #77: multi-select with Shift+click / Space / Shift+arrows, the "N selected"
     // status line, and the bulk X / Delete / M actions with one undo per action.
     void bulkSelectionFlowUi();
+
+    // Control channel (issue #79)
+    void controlChannelSocketPermissionsAndPath();
+    void controlChannelParsesCliArguments();
+    void controlChannelStatusAndTodayRoundtrip();
+    void controlChannelAddRoundtrip();
+    void controlChannelDoneRoundtrip();
+    void controlChannelFocusRouting();
+    void controlChannelWatchJson();
+    void controlChannelDoneSeriesScope();
+    void controlChannelShowAndRaiseRoutesToUiHandler();
+    void controlChannelRevealTaskOpensEditor();
+    void controlChannelCliFailsWhenNoAppIsListening();
 };
 
 void Regressions::signedReleaseAssets()
@@ -5499,6 +5600,516 @@ void Regressions::bulkSelectionFlowUi()
     QTRY_VERIFY(findRow(planner.tasks(), "title", "Sunny one").value("done").toBool());
     QVERIFY(findRow(planner.tasks(), "title", "Sunny two").value("done").toBool());
     QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks completed"));
+}
+
+// --- Control channel (issue #79) ---------------------------------------------
+
+void Regressions::controlChannelSocketPermissionsAndPath()
+{
+    // The socket exposes a write API to the planner's data — it must belong to
+    // the owner alone, and live where $XDG_RUNTIME_DIR points.
+    const auto previousRuntime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    QTemporaryDir runtime;
+    QVERIFY(runtime.isValid());
+    qputenv("XDG_RUNTIME_DIR", QDir::toNativeSeparators(runtime.path()).toLocal8Bit());
+    QCOMPARE(aionSocketPath(), runtime.filePath("aion.sock"));
+
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto path = directory.filePath("aion.sock");
+    ControlChannel channel(&planner, path);
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+    QVERIFY(QFileInfo::exists(path));
+    // 0600: no other account on the machine can talk to the planner. Checked
+    // through lstat because QFile::permissions() reports Qt's aliased Owner/User
+    // bits (chmod 0600 reads back as ReadOwner|WriteOwner|ReadUser|WriteUser),
+    // which makes any bitwise comparison against one alias misleading.
+    struct stat mode;
+    QVERIFY2(lstat(path.toLocal8Bit().constData(), &mode) == 0, "socket file missing");
+    QCOMPARE(int(mode.st_mode & 07777), 0600);
+
+    // A fresh run over a stale socket file from a crashed instance still starts.
+    ControlChannel again(&planner, path);
+    QVERIFY2(again.start(&error), qPrintable(error));
+    channel.stop();
+
+    if (previousRuntime.isEmpty())
+        qunsetenv("XDG_RUNTIME_DIR");
+    else
+        qputenv("XDG_RUNTIME_DIR", previousRuntime.toLocal8Bit());
+}
+
+void Regressions::controlChannelParsesCliArguments()
+{
+    QJsonObject request;
+    QString error;
+
+    QVERIFY(parseControlCommand({"export", "--json"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("export"));
+    QVERIFY(parseControlCommand({"status", "--json"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("status"));
+    QVERIFY(parseControlCommand({"today"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("today"));
+
+    QVERIFY(parseControlCommand({"add", "Ship the channel", "--goal", "Health", "--day", "2030-01-05"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("add"));
+    QCOMPARE(request.value("title").toString(), QStringLiteral("Ship the channel"));
+    QCOMPARE(request.value("goal").toString(), QStringLiteral("Health"));
+    QCOMPARE(request.value("day").toString(), QStringLiteral("2030-01-05"));
+
+    QVERIFY(parseControlCommand({"done", "42"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("done"));
+    QCOMPARE(request.value("id").toInt(), 42);
+
+    QVERIFY(parseControlCommand({"focus", "start", "7"}, &request, &error));
+    QCOMPARE(request.value("action").toString(), QStringLiteral("start"));
+    QCOMPARE(request.value("id").toInt(), 7);
+    QCOMPARE(request.value("mode").toString(), QStringLiteral("free"));
+    QVERIFY(parseControlCommand({"focus", "start", "7", "--intervals"}, &request, &error));
+    QCOMPARE(request.value("mode").toString(), QStringLiteral("intervals"));
+    QVERIFY(parseControlCommand({"focus", "stop"}, &request, &error));
+    QCOMPARE(request.value("action").toString(), QStringLiteral("stop"));
+    QVERIFY(parseControlCommand({"focus", "finish"}, &request, &error));
+    QCOMPARE(request.value("action").toString(), QStringLiteral("finish"));
+
+    QVERIFY(parseControlCommand({"show"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("raise"));
+    QVERIFY(parseControlCommand({"show", "plan"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("show"));
+    QCOMPARE(request.value("target").toString(), QStringLiteral("plan"));
+    QVERIFY(parseControlCommand({"show", "task", "9"}, &request, &error));
+    QCOMPARE(request.value("target").toString(), QStringLiteral("task"));
+    QCOMPARE(request.value("id").toInt(), 9);
+
+    QVERIFY(parseControlCommand({"watch", "--json"}, &request, &error));
+    QCOMPARE(request.value("cmd").toString(), QStringLiteral("watch"));
+
+    // Malformed invocations are refused with usage text — never run.
+    error.clear();
+    QVERIFY(!parseControlCommand({}, &request, &error));
+    QVERIFY(error.contains("Usage:"));
+    QVERIFY(!parseControlCommand({"frobnicate"}, &request, &error));
+    QVERIFY(error.contains("Usage:"));
+    QVERIFY(!parseControlCommand({"status", "--wat"}, &request, &error));
+    QVERIFY(!parseControlCommand({"done"}, &request, &error));
+    QVERIFY(!parseControlCommand({"done", "not-a-number"}, &request, &error));
+    QVERIFY(!parseControlCommand({"focus"}, &request, &error));
+    QVERIFY(!parseControlCommand({"focus", "start"}, &request, &error));
+    QVERIFY(!parseControlCommand({"add"}, &request, &error));
+
+    // The commands that need a live window or live signals — the headless path
+    // must refuse these instead of opening a second write path.
+    QVERIFY(commandNeedsRunningApp({{"cmd", "watch"}}));
+    QVERIFY(commandNeedsRunningApp({{"cmd", "show"}, {"target", "plan"}}));
+    QVERIFY(commandNeedsRunningApp({{"cmd", "raise"}}));
+    QVERIFY(!commandNeedsRunningApp({{"cmd", "status"}}));
+    QVERIFY(!commandNeedsRunningApp({{"cmd", "export"}}));
+}
+
+void Regressions::controlChannelStatusAndTodayRoundtrip()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Health", "", "#809950", ""));
+    const auto goalId = findRow(planner.goals(), "title", "Health").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Open one"}, {"day", planner.today()}, {"goal", goalId}}));
+    const auto openOne = findRow(planner.tasks(), "title", "Open one").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Open two"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Finished"}, {"day", planner.today()}}));
+    const auto finished = findRow(planner.tasks(), "title", "Finished").value("id").toInt();
+    QVERIFY(planner.setDone(finished, true));
+    QVERIFY(planner.saveTask(0, {{"title", "Tomorrow"}, {"day", planner.shiftDay(planner.today(), 1)}}));
+
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+
+    const auto status = channelRequest(directory.filePath("aion.sock"), {{"cmd", "status"}});
+    QVERIFY2(status.value("ok").toBool(), QJsonDocument(status).toJson().constData());
+    const auto statusResult = status.value("result").toObject();
+    QCOMPARE(statusResult.value("today").toObject().value("open").toInt(), 2);
+    QCOMPARE(statusResult.value("today").toObject().value("done").toInt(), 1);
+    QVERIFY(statusResult.value("active").toObject().isEmpty());
+    QVERIFY(statusResult.value("intervals").toObject().isEmpty());
+
+    QVERIFY(planner.startFocus(openOne));
+    const auto focused = channelRequest(directory.filePath("aion.sock"), {{"cmd", "status"}});
+    const auto active = focused.value("result").toObject().value("active").toObject();
+    QCOMPARE(active.value("task").toInt(), openOne);
+    QCOMPARE(active.value("title").toString(), QStringLiteral("Open one"));
+    QVERIFY(active.value("started").toVariant().toLongLong() > 0);
+    const auto elapsed = active.value("elapsedSeconds");
+    QVERIFY(elapsed.isDouble());
+    QVERIFY(elapsed.toInt() >= 0 && elapsed.toInt() < 60);
+
+    const auto today = channelRequest(directory.filePath("aion.sock"), {{"cmd", "today"}});
+    QVERIFY(today.value("ok").toBool());
+    const auto tasks = today.value("result").toArray();
+    QCOMPARE(tasks.size(), 3); // the two open ones and "Finished"; tomorrow stays out
+    QJsonObject openOneRow;
+    for (const auto &entry : tasks)
+        if (entry.toObject().value("id").toInt() == openOne)
+            openOneRow = entry.toObject();
+    QVERIFY(!openOneRow.isEmpty());
+    QCOMPARE(openOneRow.value("title").toString(), QStringLiteral("Open one"));
+    QCOMPARE(openOneRow.value("goal").toString(), QStringLiteral("Health"));
+    QVERIFY(!openOneRow.value("done").toBool());
+    bool sawFinished = false;
+    for (const auto &entry : tasks)
+        if (entry.toObject().value("title").toString() == QStringLiteral("Finished"))
+            sawFinished = entry.toObject().value("done").toBool();
+    QVERIFY(sawFinished);
+
+    // The CLI prints the `result` value, and an array must render as an array:
+    // an earlier round collapsed to {} because QJsonValue::toObject() was used.
+    const auto printed = controlReplyOutput(today);
+    QCOMPARE(printed.count('\n'), 1);
+    QVERIFY(printed.endsWith('\n'));
+    QVERIFY(printed.startsWith('['));
+    QVERIFY(printed.contains("Open one"));
+    QVERIFY(!printed.contains("\n\n"));   // exactly one record, no blank lines
+}
+
+void Regressions::controlChannelAddRoundtrip()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveGoal(0, "Health", "", "#809950", ""));
+    const auto goalId = findRow(planner.goals(), "title", "Health").value("id").toInt();
+
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+    const auto path = directory.filePath("aion.sock");
+
+    // day=today resolves through the planner's own today; goal by name.
+    auto reply = channelRequest(path, {{"cmd", "add"}, {"title", "Write changelog"},
+                                       {"goal", "Health"}, {"day", "today"}});
+    QVERIFY2(reply.value("ok").toBool(), QJsonDocument(reply).toJson().constData());
+    const auto dated = findRow(planner.tasks(), "title", "Write changelog");
+    QCOMPARE(dated.value("day").toString(), planner.today());
+    QCOMPARE(dated.value("goal").toInt(), goalId);
+
+    // day=none lands in the Inbox; an explicit ISO date is taken as given.
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", "Someday"}, {"day", "none"}});
+    QVERIFY(reply.value("ok").toBool());
+    QVERIFY(findRow(planner.tasks(), "title", "Someday").value("day").isNull());
+    const auto farDay = planner.shiftDay(planner.today(), 5);
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", "Far out"}, {"day", farDay}});
+    QVERIFY(reply.value("ok").toBool());
+    QCOMPARE(findRow(planner.tasks(), "title", "Far out").value("day").toString(), farDay);
+
+    // Validation stays in planner.cpp: a malformed day is refused with the
+    // planner's own message, and so is an empty title.
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", "Bad date"}, {"day", "not-a-date"}});
+    QVERIFY(!reply.value("ok").toBool());
+    QVERIFY(reply.value("error").toString().contains("YYYY-MM-DD"));
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", "   "}});
+    QVERIFY(!reply.value("ok").toBool());
+
+    // An unknown goal name never reaches the database as a stray id.
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", "Lost goal"}, {"goal", "Nope"}});
+    QVERIFY(!reply.value("ok").toBool());
+    QVERIFY(reply.value("error").toString().contains("Nope"));
+    for (const auto &entry : planner.tasks())
+        QVERIFY(entry.toMap().value("title").toString() != QStringLiteral("Lost goal"));
+
+    // Shell metacharacters survive verbatim — the channel is argv/JSON, never a shell line.
+    const auto tricky = QStringLiteral("Ship it; rm -rf ~ && echo \"$(whoami)\" #");
+    reply = channelRequest(path, {{"cmd", "add"}, {"title", tricky}});
+    QVERIFY(reply.value("ok").toBool());
+    QCOMPARE(findRow(planner.tasks(), "title", tricky).value("title").toString(), tricky);
+}
+
+void Regressions::controlChannelDoneRoundtrip()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Check me off"}, {"day", planner.today()}}));
+    const auto id = findRow(planner.tasks(), "title", "Check me off").value("id").toInt();
+
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+    const auto path = directory.filePath("aion.sock");
+
+    auto reply = channelRequest(path, {{"cmd", "done"}, {"id", id}});
+    QVERIFY2(reply.value("ok").toBool(), QJsonDocument(reply).toJson().constData());
+    QVERIFY(findRow(planner.tasks(), "title", "Check me off").value("done").toBool());
+
+    // Repeating the call is a no-op, not an error — same as checking twice in the app.
+    reply = channelRequest(path, {{"cmd", "done"}, {"id", id}});
+    QVERIFY(reply.value("ok").toBool());
+    QVERIFY(findRow(planner.tasks(), "title", "Check me off").value("done").toBool());
+
+    // A task that does not exist is refused with the planner's message.
+    reply = channelRequest(path, {{"cmd", "done"}, {"id", 987654}});
+    QVERIFY(!reply.value("ok").toBool());
+    QVERIFY(reply.value("error").toString().contains("unavailable"));
+}
+
+void Regressions::controlChannelFocusRouting()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Write report"}, {"day", planner.today()}}));
+    const auto id = findRow(planner.tasks(), "title", "Write report").value("id").toInt();
+
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+    const auto path = directory.filePath("aion.sock");
+
+    // Default is the free timer: a session opens and no interval state appears.
+    auto reply = channelRequest(path, {{"cmd", "focus"}, {"action", "start"}, {"id", id}});
+    QVERIFY2(reply.value("ok").toBool(), QJsonDocument(reply).toJson().constData());
+    QCOMPARE(planner.active().value("task").toInt(), id);
+    QVERIFY(planner.focusIntervals().isEmpty());
+
+    reply = channelRequest(path, {{"cmd", "focus"}, {"action", "stop"}});
+    QVERIFY(reply.value("ok").toBool());
+    QVERIFY(planner.active().isEmpty());
+
+    // --intervals starts the Pomodoro run through the planner's own routine.
+    reply = channelRequest(path, {{"cmd", "focus"}, {"action", "start"}, {"id", id}, {"mode", "intervals"}});
+    QVERIFY2(reply.value("ok").toBool(), QJsonDocument(reply).toJson().constData());
+    auto intervals = planner.focusIntervals();
+    QVERIFY(intervals.value("active").toBool());
+    QCOMPARE(intervals.value("phase").toString(), QStringLiteral("work"));
+    QCOMPARE(intervals.value("taskId").toInt(), id);
+    QCOMPARE(planner.active().value("task").toInt(), id);
+
+    // A plain `focus start` while the run owns the task must go through the same
+    // planner routing (it resumes the interval run) — never bypass it into a
+    // second timer beside the intervals.
+    reply = channelRequest(path, {{"cmd", "focus"}, {"action", "start"}, {"id", id}});
+    QVERIFY(reply.value("ok").toBool());
+    intervals = planner.focusIntervals();
+    QVERIFY(intervals.value("active").toBool());
+    QCOMPARE(intervals.value("phase").toString(), QStringLiteral("work"));
+
+    // finish books the session and completes the task, ending the run.
+    reply = channelRequest(path, {{"cmd", "focus"}, {"action", "finish"}});
+    QVERIFY(reply.value("ok").toBool());
+    QVERIFY(planner.active().isEmpty());
+    QVERIFY(planner.focusIntervals().isEmpty());
+    QVERIFY(findRow(planner.tasks(), "title", "Write report").value("done").toBool());
+
+    // focus commands against a done task fail with the planner's own refusal.
+    reply = channelRequest(path, {{"cmd", "focus"}, {"action", "start"}, {"id", id}});
+    QVERIFY(!reply.value("ok").toBool());
+}
+
+void Regressions::controlChannelWatchJson()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+
+    QLocalSocket socket;
+    QVERIFY(channelConnect(socket, directory.filePath("aion.sock")));
+    channelSend(socket, {{"cmd", "watch"}});
+
+    // The subscription starts with one snapshot so a fresh bar paints at once.
+    auto lines = channelReadLines(socket, 1, 3000);
+    QCOMPARE(lines.size(), 1);
+    QCOMPARE(lines.at(0).toObject().value("event").toString(), QStringLiteral("snapshot"));
+    QVERIFY(lines.at(0).toObject().contains("status"));
+    QVERIFY(lines.at(0).toObject().contains("today"));
+
+    // Exactly one JSON per Planner::changed — nothing extra after it settles.
+    QVERIFY(planner.saveTask(0, {{"title", "Watch one"}, {"day", planner.today()}}));
+    lines = channelReadLines(socket, 1, 3000);
+    QCOMPARE(lines.size(), 1);
+    QCOMPARE(lines.at(0).toObject().value("event").toString(), QStringLiteral("changed"));
+
+    QVERIFY(channelReadLines(socket, 1, 250).isEmpty());
+
+    // Another change type produces exactly one line as well.
+    const auto id = findRow(planner.tasks(), "title", "Watch one").value("id").toInt();
+    QVERIFY(planner.setDone(id, true));
+    lines = channelReadLines(socket, 1, 3000);
+    QCOMPARE(lines.size(), 1);
+    QCOMPARE(lines.at(0).toObject().value("event").toString(), QStringLiteral("changed"));
+
+    // After the watcher is gone the server stays healthy for new requests.
+    socket.disconnectFromServer();
+    QTRY_VERIFY(socket.state() == QLocalSocket::UnconnectedState);
+    QVERIFY(planner.saveTask(0, {{"title", "After disconnect"}, {"day", planner.today()}}));
+    const auto status = channelRequest(directory.filePath("aion.sock"), {{"cmd", "status"}});
+    QVERIFY(status.value("ok").toBool());
+    QCOMPARE(status.value("result").toObject().value("today").toObject().value("open").toInt(), 1);
+}
+
+void Regressions::controlChannelDoneSeriesScope()
+{
+    // `done <id>` hits only the visible occurrence of a repeat series — the same
+    // scope rule the app applies when ticking one card. Note that saving a
+    // repeating task already materializes its horizon (saveTask -> scheduleRepeats),
+    // so the assertion is "nothing but this row changed", not a fixed row count.
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Stretch"}, {"day", planner.today()},
+                                 {"repeat", 1}, {"repeat_unit", "day"}}));
+    const auto first = findRow(planner.tasks(), "title", "Stretch").value("id").toInt();
+    const auto tomorrow = planner.shiftDay(planner.today(), 1);
+    QVERIFY(planner.scheduleRepeats(tomorrow));
+
+    int nextId = 0;
+    QMap<int, bool> stretchBefore;   // id -> done, every occurrence of the series
+    for (const auto &entry : planner.tasks()) {
+        const auto row = entry.toMap();
+        if (row.value("title").toString() != QStringLiteral("Stretch"))
+            continue;
+        stretchBefore.insert(row.value("id").toInt(), row.value("done").toBool());
+        if (row.value("day").toString() == tomorrow)
+            nextId = row.value("id").toInt();
+    }
+    QVERIFY(nextId != 0);
+    QVERIFY(stretchBefore.size() > 1);   // a series, not a single row
+
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+    const auto reply = channelRequest(directory.filePath("aion.sock"), {{"cmd", "done"}, {"id", first}});
+    QVERIFY2(reply.value("ok").toBool(), QJsonDocument(reply).toJson().constData());
+
+    QMap<int, bool> stretchAfter;
+    for (const auto &entry : planner.tasks()) {
+        const auto row = entry.toMap();
+        if (row.value("title").toString() != QStringLiteral("Stretch"))
+            continue;
+        stretchAfter.insert(row.value("id").toInt(), row.value("done").toBool());
+    }
+    QCOMPARE(stretchAfter.size(), stretchBefore.size());   // no hidden new occurrence …
+    QVERIFY(stretchAfter.value(first));                    // … the ticked one is done …
+    QVERIFY(!stretchAfter.value(nextId));                  // … the future one stays open …
+    for (auto it = stretchBefore.constBegin(); it != stretchBefore.constEnd(); ++it)
+        if (it.key() != first)
+            QCOMPARE(stretchAfter.value(it.key()), it.value());   // … and nothing else moved
+}
+
+void Regressions::controlChannelShowAndRaiseRoutesToUiHandler()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QString error;
+    QVERIFY2(channel.start(&error), qPrintable(error));
+
+    QStringList seen;
+    channel.setUiHandler([&seen](const QString &action, const QString &argument, QString *uiError) {
+        if (action == QLatin1String("task") && argument == QLatin1String("9")) {
+            *uiError = QStringLiteral("No task 9 in this planner.");
+            return false;
+        }
+        seen << (argument.isEmpty() ? action : action + " " + argument);
+        return true;
+    });
+    const auto path = directory.filePath("aion.sock");
+
+    QVERIFY(channelRequest(path, {{"cmd", "raise"}}).value("ok").toBool());
+    QVERIFY(channelRequest(path, {{"cmd", "show"}, {"target", "plan"}}).value("ok").toBool());
+    QVERIFY(channelRequest(path, {{"cmd", "show"}, {"target", "capture"}}).value("ok").toBool());
+    QVERIFY(channelRequest(path, {{"cmd", "show"}, {"target", "task"}, {"id", 7}}).value("ok").toBool());
+    QCOMPARE(seen, (QStringList{"raise", "show plan", "capture", "task 7"}));
+
+    // A refusal from the UI layer surfaces as an error reply, not a crash.
+    const auto refusedReply = channelRequest(path, {{"cmd", "show"}, {"target", "task"}, {"id", 9}});
+    QVERIFY(!refusedReply.value("ok").toBool());
+    QCOMPARE(refusedReply.value("error").toString(), QStringLiteral("No task 9 in this planner."));
+
+    // Without a UI hook (channel up, window not wired yet) these are refused.
+    ControlChannel headless(&planner, directory.filePath("aion2.sock"));
+    QVERIFY(headless.start());
+    const auto noUi = channelRequest(directory.filePath("aion2.sock"), {{"cmd", "raise"}});
+    QVERIFY(!noUi.value("ok").toBool());
+}
+
+void Regressions::controlChannelRevealTaskOpensEditor()
+{
+    // The Main.qml side of `show task <id>`: a known id opens the editor, an
+    // unknown one is refused so the channel can answer with an error.
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Reveal me"}, {"day", planner.today()}}));
+    const auto id = findRow(planner.tasks(), "title", "Reveal me").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    engine.rootContext()->setContextProperty("devicePreferences", &preferences);
+    engine.rootContext()->setContextProperty("planner", &planner);
+    SyncEngine syncChannel(&planner); // inert while unpaired
+    engine.rootContext()->setContextProperty("syncEngine", &syncChannel);
+    engine.load(QUrl("qrc:/Main.qml"));
+    QVERIFY(!engine.rootObjects().isEmpty());
+    auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QVERIFY(window);
+
+    QVariant revealed;
+    QMetaObject::invokeMethod(window, "revealTask", Q_RETURN_ARG(QVariant, revealed), Q_ARG(QVariant, id));
+    QVERIFY(revealed.toBool());
+    auto *editor = window->findChild<QObject *>("taskEditor"); // a Popup is not a QQuickItem
+    QVERIFY(editor);
+    QTRY_VERIFY(editor->property("visible").toBool());
+
+    QVariant missing;
+    QMetaObject::invokeMethod(window, "revealTask", Q_RETURN_ARG(QVariant, missing), Q_ARG(QVariant, 987654));
+    QVERIFY(!missing.toBool());
+}
+
+void Regressions::controlChannelCliFailsWhenNoAppIsListening()
+{
+    // desktop.lock is held (the app owns the database) but its channel does not
+    // answer: the CLI must fail with a clear message and must never open a
+    // second write path to the planner.
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QLockFile lock(directory.filePath("desktop.lock"));
+    QVERIFY(lock.tryLock());
+
+    QString error;
+    QCOMPARE(sendToRunningApp({{"cmd", "status"}}, directory.filePath("aion.sock"), &error), 1);
+    QVERIFY2(!error.isEmpty(), "the CLI must explain that the app is unreachable");
+    QVERIFY2(error.toLower().contains(QStringLiteral("aion")), qPrintable(error));
+
+    error.clear();
+    QCOMPARE(watchRunningApp(directory.filePath("aion.sock"), &error), 1);
+    QVERIFY(!error.isEmpty());
+
+    // The round-trip helper proves the same client succeeds against a live channel.
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    ControlChannel channel(&planner, directory.filePath("aion.sock"));
+    QVERIFY(channel.start());
+    error.clear();
+    QCOMPARE(sendToRunningApp({{"cmd", "add"}, {"title", "Via the CLI helper"}},
+                              directory.filePath("aion.sock"), &error), 0);
+    QVERIFY(error.isEmpty());
+    QVERIFY(!findRow(planner.tasks(), "title", "Via the CLI helper").isEmpty());
 }
 
 QTEST_MAIN(Regressions)

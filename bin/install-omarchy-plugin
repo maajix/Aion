@@ -1,0 +1,34 @@
+#!/bin/sh
+# Install the Aion Omarchy pieces (issue #79): link the shell plugin into
+# ~/.config/omarchy/plugins so omarchy-shell picks it up, and point at the menu
+# and key-binding snippets. Nothing under /usr/share/omarchy changes; user files
+# are never overwritten — an existing folder is moved aside with a timestamp.
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+src="$root/omarchy/plugin/aion.focus"
+dst="$HOME/.config/omarchy/plugins/aion.focus"
+
+[ -d "$src" ] || { echo "error: $src not found" >&2; exit 1; }
+
+if [ -e "$dst" ] && [ ! -L "$dst" ]; then
+    backup="$dst.bak.$(date +%s)"
+    mv "$dst" "$backup"
+    echo "moved existing plugin folder aside: $backup"
+fi
+
+mkdir -p "$HOME/.config/omarchy/plugins"
+ln -sfn "$src" "$dst"
+echo "linked $dst -> $src"
+
+if command -v omarchy-shell >/dev/null 2>&1; then
+    omarchy-shell shell reloadPlugins >/dev/null 2>&1 || true
+fi
+
+echo
+echo "Next steps:"
+echo "  omarchy bar put aion.focus --section right     # or Omarchy Settings -> Bar"
+echo "  menu entries:  merge $root/omarchy/menu/aion.jsonc"
+echo "                   into ~/.config/omarchy/extensions/omarchy-menu.jsonc"
+echo "  key bindings:  append the lines from $root/omarchy/hypr/aion-focus.lua"
+echo "                   to ~/.config/hypr/bindings.lua"

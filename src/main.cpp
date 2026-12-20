@@ -1,3 +1,4 @@
+#include "controlchannel.h"
 #include "localizer.h"
 #include "planner.h"
 #include "devicepreferences.h"
@@ -13,6 +14,7 @@
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickItem>
 #include <QQuickStyle>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
@@ -21,7 +23,7 @@
 #include <memory>
 
 namespace {
-int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &restart);
+int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const QString &directory, bool &restart);
 
 int startupError(QCoreApplication &app, bool cli, const QString &message)
 {
@@ -47,9 +49,13 @@ int main(int argc, char **argv)
         ? new QCoreApplication(argc, argv) : new QApplication(argc, argv));
     app->setApplicationName("aion");
     app->setApplicationVersion(QStringLiteral(AION_VERSION));
-    if (cli && app->arguments().mid(1) != QStringList{"export", "--json"}) {
-        QTextStream(stderr) << "Usage: aion [export --json]\n";
-        return 1;
+    QJsonObject request;
+    if (cli) {
+        QString usageError;
+        if (!parseControlCommand(app->arguments().mid(1), &request, &usageError)) {
+            QTextStream(stderr) << usageError << '\n';
+            return 1;
+        }
     }
     if (!cli) {
         QGuiApplication::setApplicationDisplayName("Aion");
@@ -62,11 +68,23 @@ int main(int argc, char **argv)
     if (!QDir().mkpath(directory))
         return startupError(*app, cli, QObject::tr("Could not create %1.").arg(directory));
     QLockFile lock(directory + "/desktop.lock");
-    if (!lock.tryLock())
-        return startupError(*app, cli, QObject::tr("Close the other Aion process and try again."));
+    if (!lock.tryLock()) {
+        // Another instance owns the database. Never open a second write path:
+        // forward over its control channel instead — with arguments that is the
+        // command, without them a plain raise of the running window (issue #79).
+        const auto path = aionSocketPath();
+        QString channelError;
+        const bool watching = cli && request.value("cmd").toString() == QLatin1String("watch");
+        const int result = watching ? watchRunningApp(path, &channelError)
+                                    : sendToRunningApp(cli ? request : QJsonObject{{"cmd", "raise"}},
+                                                      path, &channelError);
+        if (!channelError.isEmpty())
+            QTextStream(stderr) << channelError << '\n';
+        return result;
+    }
     const auto executable = app->applicationFilePath();
     bool restart = false;
-    const int result = runAion(*app, cli, directory, restart);
+    const int result = runAion(*app, cli, request, directory, restart);
     if (result != 0 || !restart)
         return result;
 
@@ -78,14 +96,24 @@ int main(int argc, char **argv)
 }
 
 namespace {
-int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &restart)
+int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const QString &directory, bool &restart)
 {
     Planner planner(directory + "/planner.sqlite3");
     if (!planner.ready())
         return startupError(app, cli, planner.error());
     if (cli) {
-        QTextStream(stdout) << QJsonDocument::fromVariant(planner.exportData()).toJson();
-        return 0;
+        // Commands that need a live window or the live change stream: a clear
+        // refusal — headless mode never pretends to serve them.
+        if (commandNeedsRunningApp(request)) {
+            QTextStream(stderr) << QObject::tr("Aion is not running — start it first.") << '\n';
+            return 1;
+        }
+        if (request.value("cmd").toString() == QLatin1String("export")) {
+            // The exact output `aion export --json` has always produced.
+            QTextStream(stdout) << QJsonDocument::fromVariant(planner.exportData()).toJson();
+            return 0;
+        }
+        return printControlReply(controlChannelReply(planner, request));
     }
 
     DevicePreferences preferences(directory + "/preferences.ini");
@@ -119,6 +147,45 @@ int runAion(QCoreApplication &app, bool cli, const QString &directory, bool &res
     });
     QObject::connect(focusTimer, &QWindow::visibleChanged, &tray, &QSystemTrayIcon::setVisible);
     tray.setVisible(focusTimer->isVisible());
+
+    // Control channel for `aion <command>` while this instance holds the lock.
+    // Declared after the window so it is torn down before the QML engine; a
+    // failure to listen only costs the channel, never the app itself.
+    ControlChannel channel(&planner, aionSocketPath());
+    channel.setUiHandler([window](const QString &action, const QString &argument, QString *error) {
+        if (action == QLatin1String("raise")) {
+            QMetaObject::invokeMethod(window, "restoreMainWindow");
+            return true;
+        }
+        if (action == QLatin1String("capture")) {
+            QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("home")));
+            auto *field = qvariant_cast<QQuickItem *>(window->property("goalCaptureField"));
+            if (field)
+                QMetaObject::invokeMethod(field, "forceActiveFocus");
+            return true;
+        }
+        if (action == QLatin1String("task")) {
+            QVariant revealed;
+            // The QML comparison is strict (`===`), so hand over a number, not the string.
+            QMetaObject::invokeMethod(window, "revealTask", Q_RETURN_ARG(QVariant, revealed), Q_ARG(QVariant, argument.toInt()));
+            if (!revealed.toBool()) {
+                *error = QObject::tr("No task %1.").arg(argument);
+                return false;
+            }
+            return true;
+        }
+        static const QStringList pages{"home", "backlog", "plan", "focus", "calendar", "settings"};
+        if (!pages.contains(argument)) {
+            *error = QObject::tr("Unknown page \"%1\".").arg(argument);
+            return false;
+        }
+        QMetaObject::invokeMethod(window, "navigate", QVariant(argument));
+        return true;
+    });
+    QString channelError;
+    if (!channel.start(&channelError))
+        qWarning("Aion control channel unavailable: %s", qPrintable(channelError));
+
     const int result = app.exec();
     restart = window->property("restartingForUpdate").toBool();
     return result;

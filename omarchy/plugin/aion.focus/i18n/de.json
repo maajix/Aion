@@ -1,0 +1,11 @@
+{
+  "bar.tooltip.open": "%1 offen heute",
+  "bar.tooltip.offline": "Aion läuft nicht",
+  "panel.title": "Aion",
+  "panel.counts": "%1 offen · %2 erledigt",
+  "panel.add.placeholder": "Aufgabe für heute anlegen…",
+  "panel.empty": "Heute nichts geplant.",
+  "panel.stop": "Stopp",
+  "panel.finish": "Beenden",
+  "panel.open": "Aion öffnen"
+}

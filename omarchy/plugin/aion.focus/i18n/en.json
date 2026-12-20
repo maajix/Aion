@@ -1,0 +1,11 @@
+{
+  "bar.tooltip.open": "%1 open today",
+  "bar.tooltip.offline": "Aion is not running",
+  "panel.title": "Aion",
+  "panel.counts": "%1 open · %2 done",
+  "panel.add.placeholder": "Add a task for today…",
+  "panel.empty": "Nothing scheduled for today.",
+  "panel.stop": "Stop",
+  "panel.finish": "Finish",
+  "panel.open": "Open Aion"
+}

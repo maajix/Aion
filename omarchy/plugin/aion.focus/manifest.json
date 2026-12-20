@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "aion.focus",
+  "name": "Aion Focus",
+  "version": "0.1.0",
+  "author": "maajix",
+  "description": "Today's tasks and the running Aion focus timer in the bar",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Aion Focus",
+    "description": "Focus timer and today's tasks from the running Aion app",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}
