@@ -27,7 +27,12 @@ Rectangle {
     radius: 6
     opacity: 0
     transform: Translate { id: rise; y: Motion.riseOffset }
-    Component.onCompleted: riseIn.start()
+    Component.onCompleted: {
+        riseIn.start()
+        // Issue #82: the overdue jump line finds its target through this map.
+        card.shell.registerCard(card.task.id, card)
+    }
+    Component.onDestruction: card.shell.unregisterCard(card.task.id, card)
     ParallelAnimation {
         id: riseIn
         NumberAnimation { target: card; property: "opacity"; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
@@ -193,6 +198,15 @@ Rectangle {
         onTapped: card.shell.handleShiftSelect(card.task.id)
     }
 
+    // Issue #82: right-click offers the same two moves as the hover buttons —
+    // on overdue cards only, so the gate matches the hover actions exactly.
+    TapHandler {
+        objectName: "cardMoveMenuTap"
+        acceptedButtons: Qt.RightButton
+        enabled: !card.compact && planner.isOverdue(card.task)
+        onTapped: (point) => card.shell.openTaskMoveMenu(card.task.id, card.mapToItem(null, point.position))
+    }
+
     ColumnLayout {
         id: body
         anchors.left: parent.left
@@ -291,6 +305,28 @@ Rectangle {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: card.editRequested(card)
                 }
+            }
+        }
+
+        // Issue #82: the overdue marker — text, not just colour. Compact WeekBoard
+        // columns are too narrow for it; Home carries the requirement and its own
+        // count line.
+        Rectangle {
+            objectName: "overdueChip"
+            visible: !card.compact && planner.isOverdue(card.task)
+            Layout.alignment: Qt.AlignLeft
+            radius: 4
+            color: Theme.dangerSoft
+            implicitWidth: overdueChipLabel.implicitWidth + 12
+            implicitHeight: overdueChipLabel.implicitHeight + 6
+            Label {
+                id: overdueChipLabel
+                anchors.centerIn: parent
+                text: qsTr("Overdue · %1").arg(planner.dayLabel(card.task.day, "ddd"))
+                color: Theme.danger
+                font.pixelSize: 10
+                font.weight: Font.Medium
+                font.letterSpacing: 0.4
             }
         }
 
@@ -481,6 +517,30 @@ Rectangle {
             }
             PlannerButton {
                 visible: card.triage && !card.done && (hover.hovered || activeFocus)
+                text: qsTr("Tomorrow")
+                quiet: true
+                implicitHeight: 22
+                padding: 4
+                font.pixelSize: 12
+                Accessible.name: qsTr("Move to tomorrow")
+                onClicked: card.shell.triageTask(card.task.id, 1)
+            }
+            PlannerButton {
+                objectName: "moveTodayButton"
+                // Issue #82: a direct step out of the overdue state — same moveTask
+                // routine as the "T" shortcut and the bulk menu, no second path.
+                visible: !card.compact && planner.isOverdue(card.task) && (hover.hovered || activeFocus)
+                text: qsTr("Today")
+                quiet: true
+                implicitHeight: 22
+                padding: 4
+                font.pixelSize: 12
+                Accessible.name: qsTr("Move to today")
+                onClicked: card.shell.triageTask(card.task.id, 0)
+            }
+            PlannerButton {
+                objectName: "moveTomorrowButton"
+                visible: !card.compact && planner.isOverdue(card.task) && (hover.hovered || activeFocus)
                 text: qsTr("Tomorrow")
                 quiet: true
                 implicitHeight: 22

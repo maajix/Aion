@@ -118,6 +118,17 @@ public:
     Q_INVOKABLE bool undo();
     Q_INVOKABLE bool moveTask(int id, const QString &day, int anchor = 0, bool after = false);
     Q_INVOKABLE bool applyOrderScope(int id, int scope, bool unpin);
+    // Issue #82: overdue recognition. An unfinished task dated before today is
+    // overdue; live repeat-series occurrences are exempt (the Home filter has
+    // always hidden them in the past), while a detached single occurrence —
+    // repeat back to 0 — counts as a normal task and carries the marker. The
+    // predicate takes the task map so every caller (card chip, Home line, week
+    // hint) answers from one source of truth.
+    Q_INVOKABLE bool isOverdue(const QVariantMap &task) const;
+    // Ids of open, dated, non-series tasks before `day`, oldest first — exactly
+    // the list the week-carry hint names and its batch actions move. A malformed
+    // or empty boundary yields an empty list instead of guessing.
+    Q_INVOKABLE QVariantList openTaskIdsBefore(const QString &day) const;
     // Issue #77: bulk actions for a multi-selection. Each call runs all single
     // operations in one transaction and pushes exactly one undo entry whose
     // label carries the count; an empty list is a silent no-op.

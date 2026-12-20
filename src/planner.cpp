@@ -1341,6 +1341,31 @@ bool Planner::moveTask(int id, const QString &day, int anchor, bool after)
     return moved;
 }
 
+// Issue #82: an unfinished task dated before today is overdue. The comparison is
+// pure ISO-string ordering (the day column stores ISO dates), "today" itself is
+// never overdue, and undated Inbox items cannot be — "" compares below every
+// real date, so the empty guard is load-bearing. Live series occurrences
+// (repeat > 0) stay exempt exactly like the Home filter already hides them; a
+// detached occurrence has repeat 0 and reads as a normal task.
+bool Planner::isOverdue(const QVariantMap &task) const
+{
+    if (task.value("done").toBool() || task.value("repeat").toInt() > 0)
+        return false;
+    const QString day = task.value("day").toString();
+    return !day.isEmpty() && day < currentDay.toString(Qt::ISODate);
+}
+
+QVariantList Planner::openTaskIdsBefore(const QString &day) const
+{
+    if (QDate::fromString(day, Qt::ISODate).toString(Qt::ISODate) != day)
+        return {};
+    QVariantList ids;
+    for (const auto &entry : rows("SELECT id FROM tasks WHERE deleted=0 AND done=0 AND repeat<=0 "
+                                  "AND day IS NOT NULL AND day<>'' AND day<? ORDER BY day, sort_key", {day}))
+        ids.append(entry.toMap().value("id"));
+    return ids;
+}
+
 // Issue #77: check off or reopen a whole multi-selection. Every single operation is the
 // same updateDone the card checkbox uses — repeat successors and booked windows included —
 // but all of them share one transaction and one undo entry that restores each task's exact
