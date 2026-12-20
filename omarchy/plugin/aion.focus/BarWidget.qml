@@ -56,13 +56,16 @@ BarWidget {
     const started = Number(focusActive.started ?? 0)
     const secs = Math.max(0, started > 0 ? nowSeconds - started : Number(focusActive.elapsedSeconds ?? 0))
     const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60
-    return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
-                 : `${m}:${String(s).padStart(2, "0")}`
+    return h > 0 ? h + ":" + pad2(m) + ":" + pad2(s) : m + ":" + pad2(s)
   }
+
+  // QV4 in Qt 6.8 has no String.prototype.padStart / trimEnd, and values arriving
+  // from C++ are QString-backed, so keep to plain string building and regexes.
+  function pad2(n) { return (n < 10 ? "0" : "") + n }
 
   function shortTitle(value, limit) {
     const t = plain(value)
-    return t.length > limit ? t.slice(0, Math.max(1, limit - 1)).trimEnd() + "\u2026" : t
+    return t.length > limit ? t.slice(0, Math.max(1, limit - 1)).replace(/\s+$/, "") + "\u2026" : t
   }
 
   // Planner::changed fires per data change, not per second — tick locally so the
@@ -122,7 +125,7 @@ BarWidget {
     tooltipText: root.focusing
       ? root.plain(root.focusActive.title ?? "") + " \u00b7 " + root.elapsedText()
       : (root.connected
-        ? strings.t("bar.tooltip.open").arg(Commons.I18n.formatNumber(root.openCount))
+        ? root.format(strings.t("bar.tooltip.open"), Commons.I18n.formatNumber(root.openCount))
         : strings.t("bar.tooltip.offline"))
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {
@@ -150,9 +153,11 @@ BarWidget {
 
       // ---- header ------------------------------------------------------------
       Row {
+        id: headerRow
         width: parent.width
         spacing: Style.space(8)
         Text {
+          id: headerTitle
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
           text: strings.t("panel.title")
@@ -161,15 +166,22 @@ BarWidget {
           font.pixelSize: Style.font.subtitle
           font.bold: true
         }
-        Item { width: parent.width - childrenRect.width; height: 1 }
+        // Spacer sized from the two labels' own widths: childrenRect here would be
+        // the spacer's (empty) rect, so the counts label was pushed outside the card.
+        Item {
+          width: Math.max(0, headerRow.width - headerTitle.implicitWidth
+                                     - headerCounts.implicitWidth - headerRow.spacing * 2)
+          height: 1
+        }
         Text {
+          id: headerCounts
           anchors.verticalCenter: parent.verticalCenter
           textFormat: Text.PlainText
           opacity: 0.65
           text: root.connected
-            ? strings.t("panel.counts")
-                .arg(Commons.I18n.formatNumber(root.openCount))
-                .arg(Commons.I18n.formatNumber(root.doneCount))
+            ? root.format(strings.t("panel.counts"),
+                Commons.I18n.formatNumber(root.openCount),
+                Commons.I18n.formatNumber(root.doneCount))
             : strings.t("bar.tooltip.offline")
           color: Commons.Color.popups.text
           font.family: Style.font.family
@@ -196,14 +208,112 @@ BarWidget {
       }
 
       // ---- today's tasks -------------------------------------------------------
-      ListView {
-        id: taskList
+      // The empty-state label sits in a wrapper, not inside the ListView: an item
+      // declared inline joins the content model, so a height measured from
+      // contentItem feeds back into itself.
+      Item {
+        id: listArea
         width: parent.width
-        height: Math.min(Style.space(240), Math.max(Style.space(48),
-                      contentItem.height + (count > 0 ? 0 : Style.space(48))))
-        clip: true
-        spacing: Style.space(2)
-        model: root.todayTasks
+        height: Math.min(Style.space(240), Math.max(Style.space(48), taskList.contentHeight))
+
+        ListView {
+          id: taskList
+          anchors.fill: parent
+          clip: true
+          spacing: Style.space(2)
+          model: root.todayTasks
+
+          delegate: Rectangle {
+            required property var modelData
+            width: taskList.width
+            height: rowLayout.implicitHeight + Style.space(8)
+            radius: 6
+            color: rowMouse.containsMouse
+              ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g,
+                        Commons.Color.popups.text.b, 0.07)
+              : "transparent"
+
+            Row {
+              id: rowLayout
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(8)
+
+              Text {
+                id: checkGlyph
+                anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
+                width: implicitWidth
+                text: modelData.done ? "\u{F0133}" : "\u{F0130}"   // checkbox marked / blank circle
+                color: Commons.Color.popups.text
+                opacity: modelData.done ? 0.5 : 0.8
+                font.family: Style.font.family
+                font.pixelSize: Style.font.subtitle
+
+                MouseArea {
+                  anchors.fill: parent
+                  anchors.margins: -Style.space(4)
+                  onClicked: root.run(["aion", "done", String(modelData.id)])
+                }
+              }
+
+              Column {
+                anchors.verticalCenter: parent.verticalCenter
+                width: taskList.width - checkGlyph.width - focusGlyph.width - rowLayout.spacing * 2 - Style.space(16)
+                spacing: 0
+
+                Text {
+                  width: parent.width
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  text: modelData.title ?? ""
+                  color: Commons.Color.popups.text
+                  opacity: modelData.done ? 0.45 : 1
+                  font.strikeout: modelData.done === true
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.body
+                }
+                Text {
+                  width: parent.width
+                  visible: (modelData.goal ?? "") !== ""
+                  textFormat: Text.PlainText
+                  elide: Text.ElideRight
+                  text: modelData.goal ?? ""
+                  color: Commons.Color.popups.text
+                  opacity: 0.5
+                  font.family: Style.font.family
+                  font.pixelSize: Style.font.caption
+                }
+              }
+
+              Text {
+                id: focusGlyph
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !modelData.done
+                textFormat: Text.PlainText
+                width: implicitWidth
+                text: "\u{F040D}"                                  // md-play_circle_outline
+                color: Commons.Color.popups.text
+                opacity: rowMouse.containsMouse ? 1 : 0.75
+                font.family: Style.font.family
+                font.pixelSize: Style.font.subtitle
+
+                MouseArea {
+                  anchors.fill: parent
+                  anchors.margins: -Style.space(4)
+                  onClicked: root.run(["aion", "focus", "start", String(modelData.id)])
+                }
+              }
+            }
+
+            MouseArea {
+              id: rowMouse
+              anchors.fill: parent
+              acceptedButtons: Qt.LeftButton
+              hoverEnabled: true
+              onClicked: if (!modelData.done) root.run(["aion", "focus", "start", String(modelData.id)])
+            }
+          }
+        }
 
         Text {
           anchors.centerIn: parent
@@ -214,97 +324,6 @@ BarWidget {
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.body
-        }
-
-        delegate: Rectangle {
-          required property var modelData
-          width: taskList.width
-          height: rowLayout.implicitHeight + Style.space(8)
-          radius: 6
-          color: rowMouse.containsMouse
-            ? Qt.rgba(Commons.Color.popups.text.r, Commons.Color.popups.text.g,
-                      Commons.Color.popups.text.b, 0.07)
-            : "transparent"
-
-          Row {
-            id: rowLayout
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: Style.space(8)
-
-            Text {
-              id: checkGlyph
-              anchors.verticalCenter: parent.verticalCenter
-              textFormat: Text.PlainText
-              width: implicitWidth
-              text: modelData.done ? "\u{F0133}" : "\u{F0130}"   // checkbox marked / blank circle
-              color: Commons.Color.popups.text
-              opacity: modelData.done ? 0.5 : 0.8
-              font.family: Style.font.family
-              font.pixelSize: Style.font.subtitle
-
-              MouseArea {
-                anchors.fill: parent
-                anchors.margins: -Style.space(4)
-                onClicked: root.run(["aion", "done", String(modelData.id)])
-              }
-            }
-
-            Column {
-              anchors.verticalCenter: parent.verticalCenter
-              width: taskList.width - checkGlyph.width - focusGlyph.width - rowLayout.spacing * 2 - Style.space(16)
-              spacing: 0
-
-              Text {
-                width: parent.width
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: modelData.title ?? ""
-                color: Commons.Color.popups.text
-                opacity: modelData.done ? 0.45 : 1
-                font.strikeout: modelData.done === true
-                font.family: Style.font.family
-                font.pixelSize: Style.font.body
-              }
-              Text {
-                width: parent.width
-                visible: (modelData.goal ?? "") !== ""
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                text: modelData.goal ?? ""
-                color: Commons.Color.popups.text
-                opacity: 0.5
-                font.family: Style.font.family
-                font.pixelSize: Style.font.caption
-              }
-            }
-
-            Text {
-              id: focusGlyph
-              anchors.verticalCenter: parent.verticalCenter
-              visible: !modelData.done
-              textFormat: Text.PlainText
-              width: implicitWidth
-              text: "\u{F040D}"                                  // md-play_circle_outline
-              color: Commons.Color.popups.text
-              opacity: rowMouse.containsMouse ? 1 : 0.75
-              font.family: Style.font.family
-              font.pixelSize: Style.font.subtitle
-
-              MouseArea {
-                anchors.fill: parent
-                anchors.margins: -Style.space(4)
-                onClicked: root.run(["aion", "focus", "start", String(modelData.id)])
-              }
-            }
-          }
-
-          MouseArea {
-            id: rowMouse
-            anchors.fill: parent
-            acceptedButtons: Qt.LeftButton
-            hoverEnabled: true
-            onClicked: if (!modelData.done) root.run(["aion", "focus", "start", String(modelData.id)])
-          }
         }
       }
 

@@ -466,6 +466,28 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   copies agree, but JSON keeps only the last, so the next edit to one copy diverges unnoticed. After
   touching `de.json`, check: `grep -oE '"[^"]*"[[:space:]]*:' src/de.json | sort | uniq -d`.
 
+## The Omarchy shell plugin (`omarchy/plugin/`)
+
+The bar widget runs inside omarchy-shell, so it is reviewed through a stub harness rather than the
+app's own screens — and it fails in ways the app does not:
+
+- **A `Row` spacer must be sized from named siblings, not `childrenRect`.**
+  `Item { width: parent.width - childrenRect.width }` reads the *spacer's own* rect, which is empty,
+  so the item after it starts at the row's full width and paints outside the popup card — visible as
+  text floating beside the card, not inside it. Give both labels ids and subtract their
+  `implicitWidth`s plus the row spacing (issue #79 header).
+- **Anything declared inline in a `ListView` joins its content model.** The empty-state label placed
+  beside the delegate became a content item, so the view's own `height`, measured from
+  `contentItem.height`, fed back into itself: `Binding loop detected for property "height"` and an
+  unstable list. Put such overlays in a wrapper `Item` around the view and measure
+  `contentHeight`, not `contentItem`.
+- **Do not call `.arg()` on a translated string in the plugin.** It only works while the value is a
+  QString-backed wrapper, and it silently mis-renders when the catalog misses the key (`t()` falls
+  back to the bare key, which has no `%1`). Fill `%1`/`%2` with a small local helper instead.
+- **QV4 in Qt 6.8 has no `String.prototype.trimEnd` / `padStart`.** Task titles arriving from C++ or
+  JSON hit that immediately (`Property 'trimEnd' of object … is not a function`, and the binding
+  stops). Use `replace(/\s+$/, "")` and build zero padding by hand.
+
 ## Verifying a UI change
 
 - Screenshot every screen touched at **560×530, 1150×780 and 1600×1000**, in **en and de**, in
@@ -492,6 +514,14 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   count grows across ticks — while deliberately quiet phases (paused, awaiting an answer) are
   asserted *not* to churn. Any derived on-screen value needs both halves: emit-per-change source,
   assert-movement test.
+
+- **Pointer-hover states cannot be captured on the offscreen platform.** Neither `QTest::mouseMove`
+  nor posted `QHoverEvent`s reach `MouseArea.containsMouse` there — grabs are pixel-identical with and
+  without, verified by diffing them. Say so on the issue instead of attaching an unchanged “hover” shot.
+- **A stub module has to reproduce the real one's contract, not just its names.** The plugin card's
+  stand-in could not be a Controls `Pane` (`open` is final there, and the widget drives `open`), so it
+  forwards its children through `default property alias` to an inner padded item; a stub that skips
+  the padding shows content glued to the border and hides real overflow.
 
 ## Working rules
 
