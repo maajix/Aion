@@ -1,0 +1,14 @@
+{
+  // Aion planner menu (https://github.com/maajix/Aion, issue #79).
+  // Merge these entries into ~/.config/omarchy/extensions/omarchy-menu.jsonc.
+  // Every entry talks to the running Aion through `aion <command>`; a second
+  // instance never opens the database twice.
+
+  "aion": {"icon":"󰔛","label":"Aion"},
+  "aion.capture": {"icon":"󰃳","label":"Quick add","description":"Raise Aion with the cursor in the capture field","action":"aion show capture"},
+  "aion.today": {"icon":"󰃶","label":"Today","action":"aion show home"},
+  "aion.plan": {"icon":"󰕪","label":"Plan","action":"aion show plan"},
+  "aion.focus-open": {"icon":"󰐍","label":"Focus","when":"! aion status | grep -q sessionId","action":"aion show focus"},
+  "aion.focus-stop": {"icon":"󰙦","label":"Stop focus","when":"aion status | grep -q sessionId","action":"aion focus stop"},
+  "aion.open": {"icon":"󰏌","label":"Open Aion","action":"aion"}
+}

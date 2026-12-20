@@ -45,3 +45,23 @@ One blocker sits in the app: `src/main.cpp` takes an exclusive `desktop.lock` fo
 2. Bar widget that shows status and stops focus.
 3. Panel with quick add and today's list.
 4. Menu entries and key bindings.
+
+## As implemented (#79)
+
+All four steps shipped on the `experimental` branch:
+
+- **Layer 1** — `src/controlchannel.{h,cpp}` plus the forwarding logic in `src/main.cpp`.
+  Socket `$XDG_RUNTIME_DIR/aion.sock`, owner-only `0600`; commands exactly as tabled above.
+  Tests live in `tests/regressions.cpp` (`controlChannel*`).
+- **Layer 2** — the plugin lives at `omarchy/plugin/aion.focus/` (manifest, `BarWidget.qml`,
+  `i18n/en.json|de.json`). Install with `bin/install-omarchy-plugin`, put it on the bar with
+  `omarchy bar put aion.focus --section right`. The click card carries quick add, today's list,
+  Stop/Finish and Open Aion; right-clicking the bar widget stops a running session.
+- **Layer 3** — snippets to merge into user config: `omarchy/menu/aion.jsonc` (Aion submenu)
+  and `omarchy/hypr/aion-focus.lua` (`SUPER+SHIFT+A` quick capture, `SUPER+ALT+A` focus toggle).
+  The optional stop notification is not implemented.
+
+Deliberate deviations from the concept: the panel opens as a `PopupCard` anchored to the bar
+widget (Omarchy's click-card pattern) rather than a hotkey-summoned `KeyboardPanel`; elapsed
+time ticks locally in the widget between watch events, since `Planner::changed` fires per data
+change, not per second.
