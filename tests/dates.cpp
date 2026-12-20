@@ -3,8 +3,11 @@
 // anchors that land on different days depending on the month length.
 #include "planner.h"
 
+#include <algorithm>
+
 #include <QDate>
 #include <QDateTime>
+#include <QLocale>
 #include <QSignalSpy>
 #include <QSqlQuery>
 #include <QSqlRecord>
@@ -148,6 +151,21 @@ private slots:    void initTestCase();
     void focusIntervalsSettingsApplyNextIntervalOnly();
     void focusIntervalsDstBerlinSpringClock();
     void focusIntervalsDstBerlinAutumnClock();
+
+    // Bulk actions on a multi-selection (issue #77). Every bulk call must bundle its
+    // single operations into ONE transaction and ONE undo entry carrying the count.
+    void bulkSetDoneMixedSelectionUndoesToExactMix();
+    void bulkSetDoneLabelsCarryCount();
+    void bulkSetDoneEmptyListIsNoOp();
+    void bulkSetDoneInvalidIdRollsBackEverything();
+    void bulkSetDoneRehomesPastTasksAndUndoRestoresDay();
+    void bulkMoveToDayAppendsAtEndOfTargetDay();
+    void bulkMoveToDayUnplannedMovesBehindInboxPeers();
+    void bulkMoveToDayRejectsInvalidDateAndEmptyListStaysNoOp();
+    void bulkMoveToDayPastTargetChecksOffAndUndoRestoresState();
+    void bulkRemoveSoftDeletesAndUndoRestoresSessions();
+    void bulkRemoveInvalidIdRollsBackEverything();
+    void bulkActionsTouchOnlyTheVisibleSeriesOccurrence();
 };
 
 void Dates::initTestCase()
@@ -1344,6 +1362,333 @@ void Dates::focusIntervalsDstBerlinAutumnClock()
 
     planner.clearClockOverride();
     QVERIFY(planner.stopFocus(false));
+}
+
+// ---- bulk actions on a multi-selection (issue #77) -------------------------
+//
+// Every bulk call bundles its single operations into one transaction and exactly
+// ONE undo entry whose label carries the count. Undo restores each task's exact
+// prior state — including the mixed done/open mix of the selection itself.
+
+void Dates::bulkSetDoneMixedSelectionUndoesToExactMix()
+{
+    Planner planner(directory.filePath("bulkmix.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Open one"}}));
+    const int openOne = findRow(planner.tasks(), "title", "Open one").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Already done"}, {"day", planner.today()}}));
+    const int alreadyDone = findRow(planner.tasks(), "title", "Already done").value("id").toInt();
+    QVERIFY(planner.setDone(alreadyDone, true));
+    const QString originalStamp = rawRows(directory.filePath("bulkmix.sqlite3"),
+        QStringLiteral("SELECT completed_at AS v FROM tasks WHERE id=%1").arg(alreadyDone))
+        .value(0).toMap().value("v").toString();
+    QVERIFY(!originalStamp.isEmpty());
+    QVERIFY(planner.saveTask(0, {{"title", "Open two"}, {"day", planner.today()}}));
+    const int openTwo = findRow(planner.tasks(), "title", "Open two").value("id").toInt();
+
+    QVERIFY(planner.bulkSetDone({openOne, alreadyDone, openTwo}, true));
+    for (const int id : {openOne, alreadyDone, openTwo})
+        QVERIFY2(findRow(planner.tasks(), "id", id).value("done").toBool(),
+                 qPrintable(QStringLiteral("task %1 should be done").arg(id)));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("3 tasks completed"));
+
+    // One undo step reverts the whole action to the exact prior mix.
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    const auto backOpenOne = findRow(planner.tasks(), "id", openOne);
+    QVERIFY(!backOpenOne.value("done").toBool());
+    QVERIFY(backOpenOne.value("completed_at").isNull());
+    const auto backDone = findRow(planner.tasks(), "id", alreadyDone);
+    QVERIFY2(backDone.value("done").toBool(), "the task that was done before stays done");
+    QCOMPARE(rawRows(directory.filePath("bulkmix.sqlite3"),
+                     QStringLiteral("SELECT completed_at AS v FROM tasks WHERE id=%1").arg(alreadyDone))
+                 .value(0).toMap().value("v").toString(), originalStamp);
+    QVERIFY(!findRow(planner.tasks(), "id", openTwo).value("done").toBool());
+}
+
+void Dates::bulkSetDoneLabelsCarryCount()
+{
+    Planner planner(directory.filePath("bulklabel.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "One"}, {"day", planner.today()}}));
+    const int one = findRow(planner.tasks(), "title", "One").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Two"}, {"day", planner.today()}}));
+    const int two = findRow(planner.tasks(), "title", "Two").value("id").toInt();
+
+    QVERIFY(planner.bulkSetDone({one}, true));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("1 task completed"));
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+
+    QVERIFY(planner.bulkSetDone({one, two}, true));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks completed"));
+    QVERIFY(planner.bulkSetDone({one, two}, false));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks reopened"));
+    QVERIFY(!findRow(planner.tasks(), "id", one).value("done").toBool());
+    QVERIFY(!findRow(planner.tasks(), "id", two).value("done").toBool());
+
+    // Undoing the reopen brings both back done, with their completion stamps.
+    QVERIFY(planner.undo());
+    QVERIFY(findRow(planner.tasks(), "id", one).value("done").toBool());
+    QVERIFY(findRow(planner.tasks(), "id", two).value("done").toBool());
+    QVERIFY(!rawRows(directory.filePath("bulklabel.sqlite3"),
+                     QStringLiteral("SELECT completed_at AS v FROM tasks WHERE id=%1").arg(one))
+                 .value(0).toMap().value("v").isNull());
+}
+
+void Dates::bulkSetDoneEmptyListIsNoOp()
+{
+    Planner planner(directory.filePath("bulkempty.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Untouched"}, {"day", planner.today()}}));
+    const int id = findRow(planner.tasks(), "title", "Untouched").value("id").toInt();
+    QVERIFY(planner.bulkSetDone({}, true));
+    QVERIFY(!planner.canUndo());
+    QVERIFY(!findRow(planner.tasks(), "id", id).value("done").toBool());
+}
+
+void Dates::bulkSetDoneInvalidIdRollsBackEverything()
+{
+    Planner planner(directory.filePath("bulkrollback.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Valid"}, {"day", planner.today()}}));
+    const int valid = findRow(planner.tasks(), "title", "Valid").value("id").toInt();
+
+    QVERIFY(!planner.bulkSetDone({valid, 9999}, true));
+    QVERIFY2(!findRow(planner.tasks(), "id", valid).value("done").toBool(),
+             "the valid task must not have been touched");
+    QVERIFY(!planner.canUndo());
+    QVERIFY(!planner.error().isEmpty());
+}
+
+void Dates::bulkSetDoneRehomesPastTasksAndUndoRestoresDay()
+{
+    Planner planner(directory.filePath("bulkrehome.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto past1 = planner.shiftDay(planner.today(), -3);
+    const auto past2 = planner.shiftDay(planner.today(), -2);
+    QVERIFY(planner.saveTask(0, {{"title", "Late one"}, {"day", past1}, {"clock", "09:00"}, {"estimate", 30}}));
+    const int lateOne = findRow(planner.tasks(), "title", "Late one").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Late two"}, {"day", past2}}));
+    const int lateTwo = findRow(planner.tasks(), "title", "Late two").value("id").toInt();
+
+    QVERIFY(planner.bulkSetDone({lateOne, lateTwo}, true));
+    // Same rehome rule as setDone: checking off a task that lives on another day
+    // lands it today, so the completed list and the undo stay honest.
+    QCOMPARE(findRow(planner.tasks(), "id", lateOne).value("day").toString(), planner.today());
+    QCOMPARE(findRow(planner.tasks(), "id", lateTwo).value("day").toString(), planner.today());
+
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    QCOMPARE(findRow(planner.tasks(), "id", lateOne).value("day").toString(), past1);
+    QCOMPARE(findRow(planner.tasks(), "id", lateTwo).value("day").toString(), past2);
+    QVERIFY(!findRow(planner.tasks(), "id", lateOne).value("done").toBool());
+}
+
+void Dates::bulkMoveToDayAppendsAtEndOfTargetDay()
+{
+    Planner planner(directory.filePath("bulkmove.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto target = planner.shiftDay(planner.today(), 2);
+    QVERIFY(planner.saveTask(0, {{"title", "Anchor"}, {"day", target}}));
+    const int anchor = findRow(planner.tasks(), "title", "Anchor").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Mover one"}}));
+    const int moverOne = findRow(planner.tasks(), "title", "Mover one").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Mover two"}}));
+    const int moverTwo = findRow(planner.tasks(), "title", "Mover two").value("id").toInt();
+    auto sortKeys = [this] {
+        QVariantMap keys;
+        for (const auto &row : rawRows(directory.filePath("bulkmove.sqlite3"),
+                                       "SELECT id,sort_key FROM tasks WHERE title LIKE 'Mover%'"))
+            keys.insert(row.toMap().value("id").toString(), row.toMap().value("sort_key"));
+        return keys;
+    };
+    const auto keysBefore = sortKeys();
+
+    QVERIFY(planner.bulkMoveToDay({moverOne, moverTwo}, target));
+    QCOMPARE(findRow(planner.tasks(), "id", moverOne).value("day").toString(), target);
+    QCOMPARE(findRow(planner.tasks(), "id", moverTwo).value("day").toString(), target);
+    // Both land behind the anchor: the order on the target day is anchor, one, two.
+    const auto rows = rawRows(directory.filePath("bulkmove.sqlite3"),
+        QStringLiteral("SELECT title FROM tasks WHERE day='%1' AND done=0 ORDER BY sort_key")
+            .arg(target));
+    QStringList titles;
+    for (const auto &row : rows)
+        titles << row.toMap().value("title").toString();
+    QCOMPARE(titles, QStringList({"Anchor", "Mover one", "Mover two"}));
+    // The label follows the single move's style: a localized date with the count.
+    QCOMPARE(planner.undoLabel(),
+             QStringLiteral("%1 tasks moved to %2").arg(2)
+                 .arg(QLocale().toString(QDate::fromString(target, Qt::ISODate), "MMM d")));
+
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    QVERIFY(findRow(planner.tasks(), "id", moverOne).value("day").isNull());
+    QVERIFY(findRow(planner.tasks(), "id", moverTwo).value("day").isNull());
+    // Undo restores the original unplanned ordering, not just the day.
+    QCOMPARE(sortKeys(), keysBefore);
+}
+
+void Dates::bulkMoveToDayUnplannedMovesBehindInboxPeers()
+{
+    Planner planner(directory.filePath("bulkunplan.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto day = planner.shiftDay(planner.today(), 1);
+    QVERIFY(planner.saveTask(0, {{"title", "Inbox peer"}}));
+    const int peer = findRow(planner.tasks(), "title", "Inbox peer").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Scheduled"}, {"day", day}}));
+    const int scheduled = findRow(planner.tasks(), "title", "Scheduled").value("id").toInt();
+
+    // An empty day means "back to the Inbox"; the task lands behind its unplanned peers.
+    QVERIFY(planner.bulkMoveToDay({scheduled}, QString()));
+    const auto moved = findRow(planner.tasks(), "id", scheduled);
+    QVERIFY2(moved.value("day").isNull(), "moving to '' must clear the day");
+    const auto rows = rawRows(directory.filePath("bulkunplan.sqlite3"),
+        "SELECT title FROM tasks WHERE day IS NULL AND done=0 ORDER BY sort_key");
+    QStringList titles;
+    for (const auto &row : rows)
+        titles << row.toMap().value("title").toString();
+    QCOMPARE(titles, QStringList({"Inbox peer", "Scheduled"}));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("1 task moved to Inbox"));
+
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "id", scheduled).value("day").toString(), day);
+}
+
+void Dates::bulkMoveToDayRejectsInvalidDateAndEmptyListStaysNoOp()
+{
+    Planner planner(directory.filePath("bulkmovebad.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Keep"}, {"day", planner.today()}}));
+    const int keep = findRow(planner.tasks(), "title", "Keep").value("id").toInt();
+
+    QVERIFY(!planner.bulkMoveToDay({keep}, QStringLiteral("not-a-date")));
+    QCOMPARE(findRow(planner.tasks(), "id", keep).value("day").toString(), planner.today());
+    QVERIFY(!planner.canUndo());
+    QVERIFY(!planner.error().isEmpty());
+
+    planner.clearError();
+    QVERIFY(planner.bulkMoveToDay({}, planner.shiftDay(planner.today(), 5)));
+    QVERIFY(!planner.canUndo());
+    QVERIFY(planner.error().isEmpty());
+}
+
+void Dates::bulkMoveToDayPastTargetChecksOffAndUndoRestoresState()
+{
+    Planner planner(directory.filePath("bulkmovepast.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto past = planner.shiftDay(planner.today(), -2);
+    QVERIFY(planner.saveTask(0, {{"title", "Future task"}, {"day", planner.shiftDay(planner.today(), 4)}}));
+    const int task = findRow(planner.tasks(), "title", "Future task").value("id").toInt();
+
+    // Same rule as the single move: dragging a task into the past counts it done.
+    QVERIFY(planner.bulkMoveToDay({task}, past));
+    const auto moved = findRow(planner.tasks(), "id", task);
+    QCOMPARE(moved.value("day").toString(), past);
+    QVERIFY2(moved.value("done").toBool(), "a task moved into the past is completed");
+
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    const auto back = findRow(planner.tasks(), "id", task);
+    QCOMPARE(back.value("day").toString(), planner.shiftDay(planner.today(), 4));
+    QVERIFY(!back.value("done").toBool());
+}
+
+void Dates::bulkRemoveSoftDeletesAndUndoRestoresSessions()
+{
+    const auto path = directory.filePath("bulkremove.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Drop one"}, {"day", planner.today()}}));
+    const int dropOne = findRow(planner.tasks(), "title", "Drop one").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Drop two"}, {"day", planner.today()}}));
+    const int dropTwo = findRow(planner.tasks(), "title", "Drop two").value("id").toInt();
+    QVERIFY(execute(path, QStringLiteral("INSERT INTO sessions(id,task,started,ended) VALUES "
+                                         "(501,%1,100,200)").arg(dropOne)));
+
+    QVERIFY(planner.bulkRemove({dropOne, dropTwo}));
+    QVERIFY(findRow(planner.tasks(), "id", dropOne).isEmpty());
+    QVERIFY(findRow(planner.tasks(), "id", dropTwo).isEmpty());
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks deleted"));
+    // The session is gone from the table but tombstoned, mirroring removeTask.
+    QCOMPARE(rawRows(path, "SELECT id FROM sessions WHERE id=501").size(), 0);
+    QCOMPARE(rawRows(path, "SELECT id FROM tombstones WHERE tbl='sessions' AND id='501'").size(), 1);
+
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    QVERIFY(!findRow(planner.tasks(), "id", dropOne).isEmpty());
+    QVERIFY(!findRow(planner.tasks(), "id", dropTwo).isEmpty());
+    const auto restored = rawRows(path, "SELECT task,started,ended FROM sessions WHERE id=501");
+    QCOMPARE(restored.size(), 1);
+    QCOMPARE(restored.value(0).toMap().value("task").toInt(), dropOne);
+    QCOMPARE(restored.value(0).toMap().value("started").toInt(), 100);
+    QVERIFY(rawRows(path, "SELECT id FROM tombstones WHERE tbl='sessions' AND id='501'").isEmpty());
+}
+
+void Dates::bulkRemoveInvalidIdRollsBackEverything()
+{
+    Planner planner(directory.filePath("bulkremovebad.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Keep me"}, {"day", planner.today()}}));
+    const int keep = findRow(planner.tasks(), "title", "Keep me").value("id").toInt();
+
+    QVERIFY(!planner.bulkRemove({keep, 9999}));
+    QVERIFY2(!findRow(planner.tasks(), "id", keep).isEmpty(), "the valid task must survive");
+    QVERIFY(!planner.canUndo());
+    QVERIFY(!planner.error().isEmpty());
+}
+
+void Dates::bulkActionsTouchOnlyTheVisibleSeriesOccurrence()
+{
+    Planner planner(directory.filePath("bulkseries.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Standup"}, {"day", planner.today()}, {"repeat", 1}}));
+    const int today = findRow(planner.tasks(), "title", "Standup").value("id").toInt();
+    QVERIFY(planner.scheduleRepeats(planner.shiftDay(planner.today(), 3)));
+
+    QStringList chain;
+    for (const auto &task : planner.tasks()) {
+        const auto row = task.toMap();
+        if (row.value("title").toString() == QStringLiteral("Standup"))
+            chain << QString::number(row.value("id").toInt());
+    }
+    QVERIFY2(chain.size() >= 3, QByteArray("expected a materialised chain, got ") +
+                                       QByteArray::number(chain.size()));
+
+    // Check off only the visible occurrence: its successors stay open and no new
+    // row is appended (the successor already exists), so the chain size holds.
+    // tasks() orders done last, so compare membership independent of position.
+    QVERIFY(planner.bulkSetDone({today}, true));
+    QVERIFY(findRow(planner.tasks(), "id", today).value("done").toBool());
+    QStringList after;
+    for (const auto &task : planner.tasks()) {
+        const auto row = task.toMap();
+        if (row.value("title").toString() == QStringLiteral("Standup"))
+            after << QString::number(row.value("id").toInt());
+    }
+    std::sort(chain.begin(), chain.end());
+    std::sort(after.begin(), after.end());
+    QCOMPARE(after, chain);
+
+    QVERIFY(planner.undo());
+    QVERIFY(!findRow(planner.tasks(), "id", today).value("done").toBool());
+
+    // Deleting one occurrence likewise leaves the rest of the series alone.
+    const int successor = after.value(1).toInt();
+    QVERIFY(planner.bulkRemove({successor}));
+    QCOMPARE(planner.undoLabel(), QStringLiteral("1 task deleted"));
+    QStringList remaining;
+    for (const auto &task : planner.tasks()) {
+        const auto row = task.toMap();
+        if (row.value("title").toString() == QStringLiteral("Standup"))
+            remaining << QString::number(row.value("id").toInt());
+    }
+    after.removeOne(QString::number(successor));
+    std::sort(remaining.begin(), remaining.end());
+    QCOMPARE(remaining, after);
+
+    QVERIFY(planner.undo());
+    QVERIFY(!findRow(planner.tasks(), "id", successor).isEmpty());
 }
 
 #include "dates.moc"

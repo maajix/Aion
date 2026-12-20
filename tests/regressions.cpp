@@ -362,6 +362,10 @@ private slots:
     void focusIntervalsUiModeChoiceAndAskDialog();
     void focusIntervalsRefreshesCountdownEachTick();
     void focusIntervalsStartTaskIgnoresDoneTask();
+
+    // Issue #77: multi-select with Shift+click / Space / Shift+arrows, the "N selected"
+    // status line, and the bulk X / Delete / M actions with one undo per action.
+    void bulkSelectionFlowUi();
 };
 
 void Regressions::signedReleaseAssets()
@@ -5339,6 +5343,162 @@ void Regressions::focusIntervalsStartTaskIgnoresDoneTask()
     QVERIFY(!namedObjectVisible(window, "focusModeDialog"));
     QVERIFY(planner.active().isEmpty());
     QVERIFY(!planner.focusIntervals().value("active").toBool());
+}
+
+void Regressions::bulkSelectionFlowUi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Alpha"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Bravo"}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Charlie"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("backlog"))));
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    const auto idOf = [&planner](const QString &title) {
+        return findRow(planner.tasks(), "title", title).value("id").toInt();
+    };
+    const auto cardOf = [window, &planner](const QString &title) {
+        const int id = findRow(planner.tasks(), "title", title).value("id").toInt();
+        return visibleItem(window->contentItem(), [id, window](QQuickItem *item) {
+            if (!QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_"))
+                return false;
+            const auto value = item->property("task");
+            const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+                ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+            return row.value("id").toInt() == id && QRect(QPoint(), window->size()).contains(centerOf(item));
+        });
+    };
+    const auto selectedIds = [window] {
+        return window->property("selectedIds").toList();
+    };
+
+    // Shift+click toggles cards into the selection and the status line counts them.
+    QCOMPARE(window->property("selectionCount").toInt(), 0);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Alpha")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 1);
+    QTRY_VERIFY(namedObjectVisible(window, "selectionStatus"));
+    QVERIFY(selectedIds().contains(idOf("Alpha")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Bravo")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 2);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Alpha")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 1);
+
+    // Escape clears the selection again.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 0);
+    QVERIFY(!namedObjectVisible(window, "selectionStatus"));
+
+    // Shift+Down extends from the hovered card one row per press; Shift+Up shrinks.
+    auto *alphaCard = cardOf("Alpha");
+    QVERIFY(alphaCard);
+    QTest::mouseMove(window, centerOf(alphaCard));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), idOf("Alpha"));
+    QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 2);
+    QVERIFY(selectedIds().contains(idOf("Bravo")));
+    QTest::keyClick(window, Qt::Key_Down, Qt::ShiftModifier);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 3);
+    QTest::keyClick(window, Qt::Key_Up, Qt::ShiftModifier);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 2);
+
+    // Space on the hovered card toggles it into the selection — without starting focus.
+    auto *charlieCard = cardOf("Charlie");
+    QVERIFY(charlieCard);
+    QTest::mouseMove(window, centerOf(charlieCard));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), idOf("Charlie"));
+    QTest::keyClick(window, Qt::Key_Space);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 3);
+    QVERIFY(planner.active().isEmpty());
+
+    // X completes the whole selection with one undo entry carrying the count.
+    QTest::keyClick(window, Qt::Key_X);
+    for (const auto &title : {QStringLiteral("Alpha"), QStringLiteral("Bravo"), QStringLiteral("Charlie")})
+        QTRY_VERIFY(findRow(planner.tasks(), "title", title).value("done").toBool());
+    QCOMPARE(planner.undoLabel(), QStringLiteral("3 tasks completed"));
+    QVERIFY(planner.undo());
+    QVERIFY(!planner.canUndo());
+    for (const auto &title : {QStringLiteral("Alpha"), QStringLiteral("Bravo"), QStringLiteral("Charlie")})
+        QVERIFY(!findRow(planner.tasks(), "title", title).value("done").toBool());
+
+    // Delete removes the selection; the vanished tasks clear it, undo restores them.
+    QCOMPARE(window->property("selectionCount").toInt(), 3);
+    QTest::keyClick(window, Qt::Key_Delete);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 0);
+    QVERIFY(planner.tasks().isEmpty());
+    QVERIFY(planner.canUndo());
+    QCOMPARE(planner.undoLabel(), QStringLiteral("3 tasks deleted"));
+    QVERIFY(planner.undo());
+    QCOMPARE(planner.tasks().size(), 3);
+    QCOMPARE(window->property("selectionCount").toInt(), 0);
+
+    // M opens the move popup; picking "Tomorrow" moves every selected task at once.
+    QTest::mouseMove(window, centerOf(cardOf("Alpha")));
+    QTRY_COMPARE(window->property("hoveredTask").toInt(), idOf("Alpha"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Alpha")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Bravo")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 2);
+    QTest::keyClick(window, Qt::Key_M);
+    QTRY_VERIFY(namedObjectVisible(window, "bulkMovePopup"));
+    auto *tomorrowRow = visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return QByteArrayView(item->metaObject()->className()).startsWith("PlannerMenuItem_")
+            && item->property("label").toString() == QStringLiteral("Tomorrow")
+            && item->isVisible();
+    });
+    QVERIFY(tomorrowRow);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(tomorrowRow));
+    const auto tomorrow = planner.shiftDay(planner.today(), 1);
+    QTRY_VERIFY(findRow(planner.tasks(), "title", "Alpha").value("day").toString() == tomorrow);
+    QVERIFY(findRow(planner.tasks(), "title", "Bravo").value("day").toString() == tomorrow);
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks moved to %1")
+                                        .arg(QLocale().toString(QDate::fromString(tomorrow, Qt::ISODate), "MMM d")));
+    QTRY_VERIFY(!namedObjectVisible(window, "bulkMovePopup"));
+
+    // Changing the page drops the selection.
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 0);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Charlie")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 1);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant(QStringLiteral("plan"))));
+    QCOMPARE(window->property("selectionCount").toInt(), 0);
+
+    // The WeekBoard takes selections across day columns; M pulls a multi-day selection
+    // back into the Inbox in one step, and X completes everything at once.
+    QVERIFY(planner.saveTask(0, {{"title", "Sunny one"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Sunny two"}, {"day", planner.shiftDay(planner.today(), 1)}}));
+    QTRY_VERIFY(cardOf("Sunny one"));
+    QTRY_VERIFY(cardOf("Sunny two"));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Sunny one")));
+    QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, centerOf(cardOf("Sunny two")));
+    QTRY_COMPARE(window->property("selectionCount").toInt(), 2);
+
+    QTest::keyClick(window, Qt::Key_M);
+    QTRY_VERIFY(namedObjectVisible(window, "bulkMovePopup"));
+    auto *inboxRow = visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return QByteArrayView(item->metaObject()->className()).startsWith("PlannerMenuItem_")
+            && item->property("label").toString() == QStringLiteral("Inbox")
+            && item->isVisible();
+    });
+    QVERIFY(inboxRow);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(inboxRow));
+    QTRY_VERIFY(!namedObjectVisible(window, "bulkMovePopup"));
+    QTRY_VERIFY(findRow(planner.tasks(), "title", "Sunny one").value("day").isNull());
+    QVERIFY(findRow(planner.tasks(), "title", "Sunny two").value("day").isNull());
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks moved to Inbox"));
+    QVERIFY(planner.undo());
+    QTRY_VERIFY(!findRow(planner.tasks(), "title", "Sunny one").value("day").isNull());
+    QVERIFY(!findRow(planner.tasks(), "title", "Sunny two").value("day").isNull());
+
+    QTest::keyClick(window, Qt::Key_X);
+    QTRY_VERIFY(findRow(planner.tasks(), "title", "Sunny one").value("done").toBool());
+    QVERIFY(findRow(planner.tasks(), "title", "Sunny two").value("done").toBool());
+    QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks completed"));
 }
 
 QTEST_MAIN(Regressions)

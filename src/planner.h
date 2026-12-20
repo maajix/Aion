@@ -118,6 +118,12 @@ public:
     Q_INVOKABLE bool undo();
     Q_INVOKABLE bool moveTask(int id, const QString &day, int anchor = 0, bool after = false);
     Q_INVOKABLE bool applyOrderScope(int id, int scope, bool unpin);
+    // Issue #77: bulk actions for a multi-selection. Each call runs all single
+    // operations in one transaction and pushes exactly one undo entry whose
+    // label carries the count; an empty list is a silent no-op.
+    Q_INVOKABLE bool bulkSetDone(const QVariantList &ids, bool done);
+    Q_INVOKABLE bool bulkMoveToDay(const QVariantList &ids, const QString &day);
+    Q_INVOKABLE bool bulkRemove(const QVariantList &ids);
     Q_INVOKABLE bool updateTaskDetails(int id, const QVariantMap &details, int scope = 0);
     Q_INVOKABLE bool setRepeatPin(int id, int pin);
     Q_INVOKABLE void clearError();
