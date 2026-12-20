@@ -6323,6 +6323,72 @@ void Regressions::overdueDirectActionsUi()
                  planner.shiftDay(planner.today(), 1));
     QVERIFY(planner.undo());
     QVERIFY(!planner.canUndo());
+
+    // Review follow-up (#83): the move menu belongs on overdue open cards only —
+    // the same gate as the hover buttons. Today's card and a future card must not
+    // raise it, neither through the handler nor through its entry point, and
+    // neither does a done one (hidden on Home, so only the function can be probed).
+    auto *carryCard = cardForId(window, carry);   // refetch: delegates were rebuilt since
+    QVERIFY(carryCard);
+    auto *carryTap = carryCard->findChild<QObject *>("cardMoveMenuTap");
+    QVERIFY(carryTap);
+    QTRY_VERIFY(carryTap->property("enabled").toBool());
+
+    const auto futureDay = planner.shiftDay(planner.today(), 1);
+    QVERIFY(planner.saveTask(0, {{"title", "Today task"}, {"day", planner.today()}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Future task"}, {"day", futureDay}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Done carry"}, {"day", yesterday}}));
+    const int todayId = findRow(planner.tasks(), "title", "Today task").value("id").toInt();
+    const int futureId = findRow(planner.tasks(), "title", "Future task").value("id").toInt();
+    const int doneId = findRow(planner.tasks(), "title", "Done carry").value("id").toInt();
+    QVERIFY(planner.setDone(doneId, true));
+
+    // Handler gating does not care about scroll position — walk the item tree
+    // for the card itself, viewport check included in cardForId would miss
+    // rows rendered below the fold.
+    auto cardItemAnywhere = [window](int id) {
+        QQuickItem *found = nullptr;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (found)
+                return;
+            if (QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_")) {
+                const auto value = item->property("task");
+                const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+                    ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+                if (row.value("id").toInt() == id) {
+                    found = item;
+                    return;
+                }
+            }
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(window->contentItem());
+        return found;
+    };
+
+    // Home renders today, overdue and (shown-completed) rows; a future task has
+    // no card here at all, so its gate is only probed through the entry point.
+    QTest::qWait(300);   // one layout pass for the freshly saved rows
+    for (const int id : {todayId, doneId}) {
+        auto *otherCard = cardItemAnywhere(id);
+        QVERIFY2(otherCard, "the saved row has a card in the section tree");
+        auto *otherTap = otherCard->findChild<QObject *>("cardMoveMenuTap");
+        QVERIFY2(otherTap, "every card wires the handler; it must simply be disabled here");
+        QTRY_VERIFY(!otherTap->property("enabled").toBool());
+    }
+    for (const int id : {todayId, futureId, doneId}) {
+        QMetaObject::invokeMethod(window, "openTaskMoveMenu",
+                                  Q_ARG(QVariant, id), Q_ARG(QVariant, QPointF(420, 320)));
+        QTest::qWait(150);
+        QVERIFY2(!namedObjectVisible(window, "taskMoveMenu"),
+                 "the move menu must not open for a card that is not overdue and open");
+    }
+
+    // The overdue card still gets its menu.
+    QMetaObject::invokeMethod(window, "openTaskMoveMenu",
+                              Q_ARG(QVariant, carry), Q_ARG(QVariant, QPointF(420, 320)));
+    QTRY_VERIFY(namedObjectVisible(window, "taskMoveMenu"));
 }
 
 void Regressions::weekCarryHintUi()
@@ -6449,6 +6515,48 @@ void Regressions::weekCarryHintUi()
     QTest::mouseMove(window3, QPoint(5, 5)); // park the pointer off any card
     QTRY_VERIFY(!namedObjectVisible(window3, "weekCarryHint"));
     delete engine3;
+
+    // Part D (review follow-up #83): once per week, not on every start. Showing
+    // the hint stamps the current week in devicePreferences, so a second window
+    // in the same week stays quiet while the carries are still open — and a
+    // seenWeek stamped in an earlier week means this is the first look at the
+    // new one, so it asks again.
+    QVERIFY(execute(path, QStringLiteral("DELETE FROM tasks WHERE deleted=0")));
+    QVERIFY(planner.saveTask(0, {{"title", "Carry 5"}, {"day", lastWednesday}}));
+    preferences.save(QStringLiteral("askWeekCarry"), true);
+    // Earlier windows in this test already asked about this week once; rewind the
+    // stamp so Part D starts from "new week, never asked".
+    preferences.save(QStringLiteral("seenWeek"),
+                     planner.weekStart(planner.shiftDay(planner.today(), -7)));
+
+    auto *engine4 = new QQmlApplicationEngine;
+    auto *window4 = loadMainWindow(*engine4, planner, preferences);
+    QVERIFY(window4);
+    QVERIFY(QTest::qWaitForWindowActive(window4));
+    QTRY_VERIFY(namedObjectVisible(window4, "weekCarryHint"));   // first open this week asks
+    delete engine4;
+
+    auto *engine5 = new QQmlApplicationEngine;
+    auto *window5 = loadMainWindow(*engine5, planner, preferences);
+    QVERIFY(window5);
+    QVERIFY(QTest::qWaitForWindowActive(window5));
+    QTest::mouseMove(window5, QPoint(5, 5));
+    QTRY_VERIFY(!namedObjectVisible(window5, "weekCarryHint"));  // same week again: quiet
+    delete engine5;
+
+    // The stamp is the current Monday and it lives in devicePreferences only.
+    QCOMPARE(preferences.value(QStringLiteral("seenWeek"), QString()).toString(),
+             planner.weekStart(planner.today()));
+
+    // A stale stamp from last week asks again this week.
+    preferences.save(QStringLiteral("seenWeek"),
+                     planner.weekStart(planner.shiftDay(planner.today(), -7)));
+    auto *engine6 = new QQmlApplicationEngine;
+    auto *window6 = loadMainWindow(*engine6, planner, preferences);
+    QVERIFY(window6);
+    QVERIFY(QTest::qWaitForWindowActive(window6));
+    QTRY_VERIFY(namedObjectVisible(window6, "weekCarryHint"));
+    delete engine6;
 }
 
 QTEST_MAIN(Regressions)

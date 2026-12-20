@@ -198,10 +198,12 @@ Rectangle {
         onTapped: card.shell.handleShiftSelect(card.task.id)
     }
 
-    // Issue #82: right-click offers the same two moves as the hover buttons.
+    // Issue #82: right-click offers the same two moves as the hover buttons —
+    // on overdue cards only, so the gate matches the hover actions exactly.
     TapHandler {
         objectName: "cardMoveMenuTap"
         acceptedButtons: Qt.RightButton
+        enabled: !card.compact && planner.isOverdue(card.task)
         onTapped: (point) => card.shell.openTaskMoveMenu(card.task.id, card.mapToItem(null, point.position))
     }
 

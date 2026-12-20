@@ -217,9 +217,17 @@ ApplicationWindow {
     }
     // "Nicht mehr fragen" is a device preference, not schema — no table for it.
     property bool askWeekCarry: devicePreferences.value("askWeekCarry", true)
-    property string seenWeek: devicePreferences.value("seenWeek", "")
+    // The question is asked on the first start of a new week and stays answered
+    // for the rest of it. Visibility therefore reads the value as it stood at
+    // launch — stamping while shown must not hide the banner mid-session.
+    readonly property string seenWeekAtLaunch: devicePreferences.value("seenWeek", "")
     readonly property bool weekHintVisible: page === "home" && askWeekCarry
-        && currentWeekStart !== seenWeek && weekCarryIds.length > 0
+        && currentWeekStart !== seenWeekAtLaunch && weekCarryIds.length > 0
+    // Showing the hint marks this week as asked — device preference only, the
+    // schema stays at version 8.
+    onWeekHintVisibleChanged: if (weekHintVisible) {
+        devicePreferences.save("seenWeek", currentWeekStart)
+    }
 
     QtObject {
         id: preferences
@@ -2393,6 +2401,10 @@ ApplicationWindow {
     property point taskMenuPoint: Qt.point(0, 0)
     function openTaskMoveMenu(id, scenePoint) {
         if (!id) return
+        // The menu is for overdue cards only — the same gate as the hover
+        // buttons and the right-click handler, so no route can bypass it.
+        const task = allTasks.find(t => t.id === id)
+        if (!task || !planner.isOverdue(task)) return
         taskMenuId = id
         taskMenuPoint = scenePoint
         taskMoveMenu.open()
