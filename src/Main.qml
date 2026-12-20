@@ -296,6 +296,20 @@ ApplicationWindow {
         page = destination
         content.forceActiveFocus()
     }
+
+    // Channel command `show task <id>` (issue #79): open the editor for one
+    // known task. False lets the channel answer with an error instead of a
+    // silent no-op.
+    function revealTask(id) {
+        const tasks = planner.tasks
+        for (let i = 0; i < tasks.length; ++i) {
+            if (tasks[i].id === id) {
+                taskEditor.showTask(tasks[i], "")
+                return true
+            }
+        }
+        return false
+    }
     property bool openedPlan: false
 
     function newTask() {
@@ -2288,6 +2302,7 @@ ApplicationWindow {
 
     TaskEditor {
         id: taskEditor
+        objectName: "taskEditor" // test hook (#79)
         shell: window
         onFocusRequested: taskId => window.startTask(taskId)
         onLogRequested: task => timeEditor.edit({task: task.id, goal: task.goal}, planner.today)
