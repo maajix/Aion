@@ -231,7 +231,8 @@ Rectangle {
             // Issue #84: the priority marker — a filled dot before the title in the theme accent.
             // Its slot is reserved on every card (the title always starts behind it), so toggling
             // priority fades the dot and never moves text or changes the card's height. Compact
-            // cards dim it; completed priorities hide it through card.priorityShown.
+            // cards render it quiet in text ink (see below); completed priorities hide it through
+            // card.priorityShown.
             readonly property real markerSize: 6
             readonly property real leading: markerSize + 6
             // One-line height of the title's own font and wrapping — the dot centres on it.
@@ -254,8 +255,13 @@ Rectangle {
                 width: titleBox.markerSize
                 height: titleBox.markerSize
                 radius: titleBox.markerSize / 2
-                color: Theme.accent
-                opacity: card.priorityShown ? (card.compact ? 0.45 : 1) : 0
+                // Compact columns dim the marker — but a dimmed non-text signal must still reach
+                // WCAG 3:1 against the card surface, and opacity blends toward that surface: the
+                // accent at 0.45 measured only 2.23:1 light / 2.58:1 dark (issue #84 review).
+                // So the quiet state is text ink at half strength — 3.4:1 light / 5.0:1 dark,
+                // and still 3.2:1 / 4.7:1 on the hover fill — while full size keeps the accent.
+                color: card.compact ? Theme.textPrimary : Theme.accent
+                opacity: card.priorityShown ? (card.compact ? 0.5 : 1) : 0
                 Behavior on opacity { NumberAnimation { duration: Motion.fast } }
                 // Not colour alone: the dot names itself to screen readers and explains itself on hover.
                 Accessible.role: Accessible.StaticText

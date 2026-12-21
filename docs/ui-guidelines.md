@@ -39,6 +39,16 @@ it is a list of the ways this interface specifically fails.
   `placeholderText` at its decided floor (the PR #53 review lifted it above the ~2.74:1 the old
   alpha derivation rendered, so unifying on the role could not quietly regress dark) — which keeps
   those values a deliberate decision, not drift.
+- **Dimming a state marker must not dim it under the 3:1 non-text floor.** An opacity fade is still
+  an icon under WCAG 1.4.11 once it carries meaning, and opacity blends toward the surface instead of
+  preserving strength: the compact priority dot at `Theme.accent` / `0.45` rendered **2.23:1 on white
+  and 2.58:1 on the dark card** — a silent fail in both themes (issue #84 review). Measure the quiet
+  state on rendered pixels — core colour at the marker centre against a panel sample, on hover fills
+  too. Where the accent cannot reach 3:1 at a quiet opacity and a regression test pins that opacity
+  ceiling (`≤ 0.5` for "dimmed"), switch role instead of raising alpha: the compact dot is now
+  `Theme.textPrimary` at `0.5` (**3.4:1 light / 5.0:1 dark**, still ≥ 3:1 on both hover fills), while
+  full-size markers keep the accent (8.2:1 / 7.9:1).
+
 - **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
   `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
   hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
