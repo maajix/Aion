@@ -372,6 +372,13 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   a suite grepped to `^FAIL|Totals` shows dozens of unexplained `rootObjects().isEmpty()` failures —
   check the QWARN output first.
 
+- **A standalone `ToolTip` positioned by `mapToItem` needs a trigger that actually fires.** A binding
+  like `origin: dot.mapToItem(Overlay.overlay, …)` cannot observe position — `mapToItem` tracks nothing,
+  so it evaluates once at instantiation and freezes there. GoalChip's hint survives only because
+  `chip.visible` toggles on scroll; a Home card never hides, and its priority-marker tooltip parked in
+  the overlay corner at pre-layout coordinates until the hover state itself (`markerHover.hovered`) was
+  added to the binding (issue #84). Assert the popup lands near its source, not merely that it exists.
+
 ## Icons
 
 - **Sibling glyphs share their rendering logic.** `LineIcon` filled `play` but stroked `pause`, so
@@ -393,6 +400,10 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   titles wrap instead of colliding with it.
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
+- **An inline glyph before wrapping text aligns to the first line, never to the block.** The 6 px
+  priority dot anchored `verticalCenter` to the title centred itself on the whole wrapped block, so in
+  compact week columns it read as prefixing a middle line. Centre it on a hidden one-line ruler `Text`
+  that inherits the title's font and `lineHeight` instead (issue #84).
 - **Two delegates sharing chrome get a component, not a copy.** The agenda's session and plan blocks
   each carried their own label column, bottom resize handle and adjusting-time pill; over three issues
   the copies drifted — different ids, and one variant clamped the adjusting label to the block so a
@@ -518,6 +529,9 @@ app's own screens — and it fails in ways the app does not:
 - **Pointer-hover states cannot be captured on the offscreen platform.** Neither `QTest::mouseMove`
   nor posted `QHoverEvent`s reach `MouseArea.containsMouse` there — grabs are pixel-identical with and
   without, verified by diffing them. Say so on the issue instead of attaching an unchanged “hover” shot.
+  This is about `MouseArea`: a `HoverHandler` (and anything driven off it, like the priority-marker
+  tooltip) does receive `QTest::mouseMove` offscreen and its state captures — set
+  `QT_QUICK_CONTROLS_HOVER_ENABLED=1` in the harness environment as well (issue #84).
 - **A stub module has to reproduce the real one's contract, not just its names.** The plugin card's
   stand-in could not be a Controls `Pane` (`open` is final there, and the widget drives `open`), so it
   forwards its children through `default property alias` to an inner padded item; a stub that skips
