@@ -14,8 +14,14 @@ PlannerDialog {
     property bool expanded: false
     readonly property bool compact: anchored && !expanded
     readonly property bool modalMode: !compact && !!task.id
+    // Issue #90: steps ("Schritte") are edited only for top-level, non-repeating
+    // tasks. Drafts keep the stored ids so a kept row survives its done state; an
+    // empty title is dropped on save. Edits never autosave — one save, one undo.
+    property var stepDrafts: []
+    property bool stepsDirty: false
+    readonly property bool stepsAvailable: modalMode && !task.parent && !(repeatRule.repeat || task.repeat)
     readonly property bool taskDetailsChanged: !!task.id
-        && (taskName.text.trim() !== task.title || (goal.currentValue || 0) !== (task.goal || 0))
+        && (taskName.text.trim() !== task.title || (goal.currentValue || 0) !== (task.goal || 0) || stepsDirty)
     readonly property bool editingRecurringTitle: !!task.id && (!!task.repeat || !!task.previous)
         && (modalMode ? titleM.activeFocus : taskName.activeFocus) && taskName.text.trim() !== task.title
     property bool loading: false
@@ -109,8 +115,28 @@ PlannerDialog {
             repeat_until: task.repeat_until || "", repeat_limit: task.repeat_limit || 0,
             repeat_pin: task.repeat_pin || 0
         }
+        loadSteps()
         open()
         Qt.callLater(() => editor.loading = false)
+    }
+
+    function addStep() {
+        stepDrafts = stepDrafts.concat([{id: 0, title: ""}])
+        stepsDirty = true
+    }
+    function removeStep(index) {
+        const next = stepDrafts.slice()
+        next.splice(index, 1)
+        stepDrafts = next
+        stepsDirty = true
+    }
+    // Reads the stored children back into drafts, ordered as the planner lists them.
+    function loadSteps() {
+        const parent = task.id || 0
+        stepDrafts = planner.tasks.filter(item => item.parent === parent)
+            .sort((a, b) => (a.sort_key || 0) - (b.sort_key || 0) || a.id - b.id)
+            .map(item => ({id: item.id, title: item.title}))
+        stepsDirty = false
     }
 
     function save(closeEditor = true, resolveToken = true, afterSave = null) {
@@ -129,6 +155,11 @@ PlannerDialog {
             day: day.text, clock: day.text ? time.text : "", estimate: estimate.value,
             priority: priority.checked, first: !!task.first
         })
+        // Issue #90: only an edited step list rides along — untouched tasks keep the
+        // payload (and the undo log) exactly as before.
+        if (stepsAvailable && stepsDirty)
+            data.steps = stepDrafts.filter(step => step.title.trim())
+                .map(step => (step.id ? {id: step.id, title: step.title} : {title: step.title}))
         const commit = scope => {
             data.detail_scope = scope
             if (!planner.saveTask(task.id || 0, data)) return false
@@ -136,6 +167,7 @@ PlannerDialog {
             if (task.id) {
                 delete repeatRule.repeat_schedule
                 task = planner.tasks.find(item => item.id === task.id) || task
+                loadSteps()
             }
             if (closeEditor) close()
             if (afterSave) afterSave()
@@ -707,6 +739,58 @@ PlannerDialog {
                                 font.pixelSize: 12
                             }
                         }
+                    }
+                }
+                // Issue #90: "Schritte" — one row per step, editable in place. The
+                // section is absent for series and child rows (stepsAvailable).
+                ColumnLayout {
+                    id: stepsSection
+                    objectName: "stepsSection"
+                    visible: editor.stepsAvailable
+                    Layout.fillWidth: true
+                    Layout.topMargin: 12
+                    spacing: 4
+                    Label { text: qsTr("STEPS"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                    Repeater {
+                        model: editor.modalMode ? editor.stepDrafts : []
+                        delegate: RowLayout {
+                            objectName: "stepEditorRow"
+                            required property var modelData
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: 6
+                            TextField {
+                                id: stepField
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                placeholderText: qsTr("Step")
+                                Accessible.name: qsTr("Step title")
+                                font.pixelSize: 13
+                                color: editor.palette.windowText
+                                onTextChanged: {
+                                    if (editor.loading) return
+                                    editor.stepDrafts[index].title = text
+                                    editor.stepsDirty = true
+                                }
+                            }
+                            AbstractButton {
+                                Layout.preferredWidth: 24
+                                Layout.preferredHeight: 24
+                                Accessible.name: qsTr("Remove step")
+                                onClicked: editor.removeStep(index)
+                                background: Rectangle { radius: 5; color: parent.hovered ? Theme.fillSelected : "transparent" }
+                                LineIcon { anchors.centerIn: parent; width: 13; height: 13; name: "close"; ink: editor.palette.midlight }
+                            }
+                        }
+                    }
+                    PlannerButton {
+                        objectName: "addStepButton"
+                        Layout.alignment: Qt.AlignLeft
+                        quiet: true
+                        iconName: "plus"
+                        text: qsTr("Add step")
+                        font.pixelSize: 13
+                        onClicked: editor.addStep()
                     }
                 }
                 Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: Theme.borderHairline }

@@ -162,8 +162,10 @@ ApplicationWindow {
         {page: "settings", label: qsTr("Settings")}
     ]
     readonly property var allTasks: planner.tasks
-    // Everything without a day is waiting in the Inbox; the nav badge counts exactly those.
-    readonly property int inboxCount: allTasks.filter(task => !task.day).length
+    // Everything without a day is waiting in the Inbox; the nav badge counts exactly
+    // those. Issue #90: step rows are plan-less children that render inside their
+    // parent's card — they never appear as their own row or badge entry on any page.
+    readonly property int inboxCount: allTasks.filter(task => !task.day && !task.parent).length
     readonly property string inboxBadgeText: inboxCount === 0 ? "" : (inboxCount > 99 ? qsTr("99+") : String(inboxCount))
     readonly property real todaySeconds: {
         if (page !== "home") return 0
@@ -180,6 +182,7 @@ ApplicationWindow {
         return planner.review(date).reduce((sum, item) => sum + (item.goal ? item.seconds : 0), 0)
     }
     readonly property var shownTasks: allTasks.filter(task => {
+        if (task.parent) return false   // issue #90: step rows live inside the parent card
         if (page === "backlog") return !task.day
         if (page === "goals") return task.goal === goalFilter
         return includesTask(task) &&
