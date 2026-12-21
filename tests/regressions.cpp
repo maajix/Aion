@@ -30,6 +30,7 @@
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
+#include <QAccessible>
 #include <algorithm>
 #include <functional>
 #include <sys/stat.h>
@@ -461,6 +462,11 @@ private slots:
     void overdueChipAndHomeLineUi();
     void overdueDirectActionsUi();
     void weekCarryHintUi();
+
+    // Issue #84: the priority marker — a filled dot before the title on every
+    // card that carries one, quiet in compact and done views, announced to
+    // screen readers in de and en, never changing the card's height.
+    void priorityMarkerUi();
 
     // Control channel (issue #79)
     void controlChannelSocketPermissionsAndPath();
@@ -6557,6 +6563,144 @@ void Regressions::weekCarryHintUi()
     QVERIFY(QTest::qWaitForWindowActive(window6));
     QTRY_VERIFY(namedObjectVisible(window6, "weekCarryHint"));
     delete engine6;
+}
+
+// ---- Issue #84: the priority marker on the task card -----------------------
+
+namespace {
+// The marker dot inside a card's item subtree, or null.
+QQuickItem *priorityDotIn(QQuickItem *card)
+{
+    QQuickItem *found = nullptr;
+    std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+        if (found)
+            return;
+        if (item->property("objectName").toString() == QLatin1String("priorityDot"))
+            found = item;
+        for (auto *child : item->childItems())
+            walk(child);
+    };
+    walk(card);
+    return found;
+}
+
+// The marker's effective opacity on the visible card of a task: -1 when no
+// marker paints at all. Resolved fresh on every call because saving a task
+// rebuilds the delegates and any held pointer would dangle.
+double priorityMarkerOpacity(QQuickWindow *window, const QVariant &id)
+{
+    auto *card = cardForId(window, id);
+    auto *dot = card ? priorityDotIn(card) : nullptr;
+    if (!dot || !dot->isVisible())
+        return -1.0;
+    return dot->opacity();
+}
+
+// The name a screen reader reads for the marker, empty when there is none.
+QString priorityMarkerName(QQuickWindow *window, const QVariant &id)
+{
+    auto *card = cardForId(window, id);
+    auto *dot = card ? priorityDotIn(card) : nullptr;
+    if (!dot || !dot->isVisible())
+        return {};
+    auto *iface = QAccessible::queryAccessibleInterface(dot);
+    return iface ? iface->text(QAccessible::Name) : QString();
+}
+}
+
+void Regressions::priorityMarkerUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+
+    // One prioritised and one ordinary task for today (both goal-less, so both
+    // sit in the same Home section), plus a prioritised Inbox item.
+    QVERIFY(planner.saveTask(0, {{"title", "Ship the marker"}, {"day", planner.today()}, {"priority", true}}));
+    const int priorityId = findRow(planner.tasks(), "title", "Ship the marker").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Ordinary work"}, {"day", planner.today()}}));
+    const int ordinaryId = findRow(planner.tasks(), "title", "Ordinary work").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Inbox priority"}, {"priority", true}}));
+    const int inboxId = findRow(planner.tasks(), "title", "Inbox priority").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    auto *engine = new QQmlApplicationEngine;
+    auto *window = loadMainWindow(*engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    // (a) Home: the prioritised card carries a named marker; the ordinary one does not.
+    QTRY_VERIFY2(priorityMarkerOpacity(window, priorityId) > 0.5,
+                 "a prioritised card shows no marker (priorityDot)");
+    QVERIFY2(!priorityMarkerName(window, priorityId).isEmpty(),
+             "the marker must announce itself, not speak through colour alone");
+    QVERIFY2(priorityMarkerOpacity(window, ordinaryId) < 0.05,
+             "a card without priority must show no marker");
+
+    // The marker explains itself on hover — signal only, no click action. (Note: QML delegates
+    // are scope objects detached from the window's QObject tree, so everything here must walk
+    // the item tree; findChildren by objectName would never see anything inside a card.)
+    auto *markerCard = cardForId(window, priorityId);
+    QVERIFY(markerCard);
+    const QPointF dotScene = markerCard->mapToScene(QPointF(17.0, 19.0));   // body margin + half the dot
+    QTest::mouseMove(window, dotScene.toPoint());
+    QQuickItem *tipContent = nullptr;
+    QTRY_VERIFY2_WITH_TIMEOUT((tipContent = visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("text").toString() == QStringLiteral("Priority") && item->isVisible();
+    })) != nullptr, "hovering the marker shows no explanation tooltip", 2000);
+    // It must sit at the dot — a mapToItem binding that never re-evaluates parks it in the
+    // overlay corner with stale pre-layout coordinates (regression seen during development).
+    auto *popup = tipContent->parentItem();   // the ToolTip's surface inside Overlay.overlay
+    QVERIFY(popup);
+    auto *dot = priorityDotIn(markerCard);
+    QVERIFY(dot);
+    const QPointF dotBottom = dot->mapToScene(QPointF(0, dot->height()));
+    QVERIFY2(qAbs(popup->x() - dotBottom.x()) < 80.0 && popup->y() > dotBottom.y() - 5.0
+                 && popup->y() < dotBottom.y() + 140.0,
+             "the explanation tooltip must anchor to the marker, not to stale coordinates");
+    QTest::mouseMove(window, QPoint(5, 5));
+
+    // (d) Same height with and without priority — the marker never adds a line…
+    auto *priorityCard = cardForId(window, priorityId);
+    auto *ordinaryCard = cardForId(window, ordinaryId);
+    QVERIFY(priorityCard);
+    QVERIFY(ordinaryCard);
+    QCOMPARE(priorityCard->implicitHeight(), ordinaryCard->implicitHeight());
+    // …and switching priority on a live card leaves that height untouched.
+    const qreal heightBefore = ordinaryCard->implicitHeight();
+    QVERIFY(planner.saveTask(ordinaryId, {{"title", "Ordinary work"}, {"day", planner.today()}, {"priority", true}}));
+    QTRY_VERIFY(priorityMarkerOpacity(window, ordinaryId) > 0.5);
+    auto *refetched = cardForId(window, ordinaryId);
+    QVERIFY(refetched);
+    QCOMPARE(refetched->implicitHeight(), heightBefore);
+
+    // (b) The Inbox page renders the marker on its cards too — one TaskCard, every page.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("backlog")));
+    QTRY_VERIFY(cardForId(window, inboxId));
+    QTRY_VERIFY(priorityMarkerOpacity(window, inboxId) > 0.5);
+
+    // (c) Week board: the compact columns keep the signal quiet — hidden or dimmed.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("plan")));
+    QTRY_VERIFY(cardForId(window, priorityId));
+    QVERIFY2(priorityMarkerOpacity(window, priorityId) <= 0.5,
+             "compact cards must hide or dim the priority marker");
+
+    // (c) Completed: a finished priority must not call out any more.
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("home")));
+    QTRY_VERIFY(cardForId(window, priorityId));
+    QVERIFY(planner.setDone(priorityId, true));
+    QTRY_VERIFY(cardForId(window, priorityId));
+    QVERIFY2(priorityMarkerOpacity(window, priorityId) <= 0.5,
+             "completed priorities must be hidden or dimmed");
+
+    // (e) German: the same marker announces itself as "Priorität".
+    auto *localizer = engine->findChild<Localizer *>();
+    QVERIFY(localizer);
+    localizer->setLanguage(QStringLiteral("de"));
+    QTRY_COMPARE(priorityMarkerName(window, ordinaryId), QString::fromUtf8("Priorität"));
+
+    delete engine;
 }
 
 QTEST_MAIN(Regressions)

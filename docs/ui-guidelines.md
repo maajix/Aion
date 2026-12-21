@@ -39,6 +39,16 @@ it is a list of the ways this interface specifically fails.
   `placeholderText` at its decided floor (the PR #53 review lifted it above the ~2.74:1 the old
   alpha derivation rendered, so unifying on the role could not quietly regress dark) — which keeps
   those values a deliberate decision, not drift.
+- **Dimming a state marker must not dim it under the 3:1 non-text floor.** An opacity fade is still
+  an icon under WCAG 1.4.11 once it carries meaning, and opacity blends toward the surface instead of
+  preserving strength: the compact priority dot at `Theme.accent` / `0.45` rendered **2.23:1 on white
+  and 2.58:1 on the dark card** — a silent fail in both themes (issue #84 review). Measure the quiet
+  state on rendered pixels — core colour at the marker centre against a panel sample, on hover fills
+  too. Where the accent cannot reach 3:1 at a quiet opacity and a regression test pins that opacity
+  ceiling (`≤ 0.5` for "dimmed"), switch role instead of raising alpha: the compact dot is now
+  `Theme.textPrimary` at `0.5` (**3.4:1 light / 5.0:1 dark**, still ≥ 3:1 on both hover fills), while
+  full-size markers keep the accent (8.2:1 / 7.9:1).
+
 - **Destructive colour comes from one place**: `Theme.danger`, and call sites never write it — they pick a
   `PlannerButton` tone. `tone: "danger"` (text and icon only, no fill or border at rest, `dangerSoft` on
   hover/press) for every destructive entry point; `tone: "dangerSolid"` (solid `Theme.dangerFill`,
@@ -399,6 +409,13 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   a suite grepped to `^FAIL|Totals` shows dozens of unexplained `rootObjects().isEmpty()` failures —
   check the QWARN output first.
 
+- **A standalone `ToolTip` positioned by `mapToItem` needs a trigger that actually fires.** A binding
+  like `origin: dot.mapToItem(Overlay.overlay, …)` cannot observe position — `mapToItem` tracks nothing,
+  so it evaluates once at instantiation and freezes there. GoalChip's hint survives only because
+  `chip.visible` toggles on scroll; a Home card never hides, and its priority-marker tooltip parked in
+  the overlay corner at pre-layout coordinates until the hover state itself (`markerHover.hovered`) was
+  added to the binding (issue #84). Assert the popup lands near its source, not merely that it exists.
+
 ## Icons
 
 - **Sibling glyphs share their rendering logic.** `LineIcon` filled `play` but stroked `pause`, so
@@ -420,6 +437,10 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   titles wrap instead of colliding with it.
 - **Reserve space for hover-only controls.** The task card's overflow menu bleeds in from the card's
   padding; anything anchored to the trailing edge has to leave it that room or it is covered on hover.
+- **An inline glyph before wrapping text aligns to the first line, never to the block.** The 6 px
+  priority dot anchored `verticalCenter` to the title centred itself on the whole wrapped block, so in
+  compact week columns it read as prefixing a middle line. Centre it on a hidden one-line ruler `Text`
+  that inherits the title's font and `lineHeight` instead (issue #84).
 - **Two delegates sharing chrome get a component, not a copy.** The agenda's session and plan blocks
   each carried their own label column, bottom resize handle and adjusting-time pill; over three issues
   the copies drifted — different ids, and one variant clamped the adjusting label to the block so a
@@ -545,6 +566,9 @@ app's own screens — and it fails in ways the app does not:
 - **Pointer-hover states cannot be captured on the offscreen platform.** Neither `QTest::mouseMove`
   nor posted `QHoverEvent`s reach `MouseArea.containsMouse` there — grabs are pixel-identical with and
   without, verified by diffing them. Say so on the issue instead of attaching an unchanged “hover” shot.
+  This is about `MouseArea`: a `HoverHandler` (and anything driven off it, like the priority-marker
+  tooltip) does receive `QTest::mouseMove` offscreen and its state captures — set
+  `QT_QUICK_CONTROLS_HOVER_ENABLED=1` in the harness environment as well (issue #84).
 - **A stub module has to reproduce the real one's contract, not just its names.** The plugin card's
   stand-in could not be a Controls `Pane` (`open` is final there, and the widget drives `open`), so it
   forwards its children through `default property alias` to an inner padded item; a stub that skips

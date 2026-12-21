@@ -21,6 +21,8 @@ Rectangle {
     property bool editing: false
     readonly property bool done: !!card.task.done
     readonly property color goalInk: card.task.goalColor || Theme.textTertiary
+    // Issue #84: the priority signal shows on open cards only — a finished priority goes quiet.
+    readonly property bool priorityShown: !!card.task.priority && !card.done
     implicitHeight: body.implicitHeight + 20
     color: hover.hovered ? shell.palette.button : shell.panel
     border.color: shell.active.task === task.id ? Theme.taskActiveBorder : shell.edge
@@ -226,10 +228,88 @@ Rectangle {
             // recurring cards are as tall as every other card. Reserve room for it (plus the hover
             // menu that bleeds in from the padding) so neither overlaps the title.
             readonly property real trailing: timeText.visible ? Math.min(timeText.implicitWidth + 28, parent.width * 0.45) : 24
+            // Issue #84: the priority marker — a filled dot before the title in the theme accent.
+            // Its slot is reserved on every card (the title always starts behind it), so toggling
+            // priority fades the dot and never moves text or changes the card's height. Compact
+            // cards render it quiet in text ink (see below); completed priorities hide it through
+            // card.priorityShown.
+            readonly property real markerSize: 6
+            readonly property real leading: markerSize + 6
+            // One-line height of the title's own font and wrapping — the dot centres on it.
+            Text {
+                id: markerRuler
+                visible: false
+                font: titleText.font
+                lineHeight: titleText.lineHeight
+                lineHeightMode: titleText.lineHeightMode
+                text: "M"
+            }
+            Rectangle {
+                id: priorityDot
+                objectName: "priorityDot"
+                x: 0
+                // Aligned to the FIRST line, not the block centre: compact columns wrap long
+                // titles, and a block-centred dot would read as prefixing some middle line.
+                // The ruler measures one wrapped-height-free line of the title's own font.
+                y: (markerRuler.height - height) / 2
+                width: titleBox.markerSize
+                height: titleBox.markerSize
+                radius: titleBox.markerSize / 2
+                // Compact columns dim the marker — but a dimmed non-text signal must still reach
+                // WCAG 3:1 against the card surface, and opacity blends toward that surface: the
+                // accent at 0.45 measured only 2.23:1 light / 2.58:1 dark (issue #84 review).
+                // So the quiet state is text ink at half strength — 3.4:1 light / 5.0:1 dark,
+                // and still 3.2:1 / 4.7:1 on the hover fill — while full size keeps the accent.
+                color: card.compact ? Theme.textPrimary : Theme.accent
+                opacity: card.priorityShown ? (card.compact ? 0.5 : 1) : 0
+                Behavior on opacity { NumberAnimation { duration: Motion.fast } }
+                // Not colour alone: the dot names itself to screen readers and explains itself on hover.
+                Accessible.role: Accessible.StaticText
+                Accessible.name: card.priorityShown ? qsTr("Priority") : ""
+            }
+            // Hover surface for the marker — wider than the 6 px dot so the explanation is
+            // reachable; it takes no click, which keeps falling through to the card's edit tap.
+            Item {
+                id: markerSlot
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: titleBox.leading
+                HoverHandler { id: markerHover }
+            }
+            // Cards sit inside clipped flickables, so the tooltip lives in the overlay and is
+            // positioned from the dot — the same route as GoalChip's truncation hint.
+            ToolTip {
+                id: priorityTip
+                parent: Overlay.overlay
+                visible: card.priorityShown && markerHover.hovered
+                delay: 350
+                padding: 8
+                text: qsTr("Priority")
+                // markerHover.hovered is in this binding on purpose: mapToItem tracks nothing,
+                // so without it the origin would stay frozen at pre-layout coordinates (the
+                // GoalChip pattern self-heals via chip.visible toggling; a Home card never hides).
+                readonly property point origin: card.visible && markerHover.hovered
+                    ? priorityDot.mapToItem(Overlay.overlay, 0, priorityDot.height + 6) : Qt.point(0, 0)
+                x: origin.x
+                y: origin.y
+                background: Rectangle {
+                    radius: 6
+                    color: Theme.surfaceRaised
+                    border.color: Theme.border
+                }
+                contentItem: Label {
+                    text: priorityTip.text
+                    textFormat: Text.PlainText
+                    color: Theme.textPrimary
+                    font.pixelSize: 12
+                }
+            }
             Label {
                 id: titleText
                 visible: !card.editing
-                width: Math.max(40, parent.width - parent.trailing)
+                x: titleBox.leading
+                width: Math.max(40, parent.width - titleBox.leading - parent.trailing)
                 color: card.done ? card.shell.faint : card.shell.ink
                 font.pixelSize: 13
                 lineHeight: 1.3
@@ -248,7 +328,8 @@ Rectangle {
             TextField {
                 id: titleEdit
                 visible: card.editing
-                width: Math.max(40, parent.width - titleBox.trailing)
+                x: titleBox.leading
+                width: Math.max(40, parent.width - titleBox.leading - titleBox.trailing)
                 padding: 0
                 topPadding: 0
                 bottomPadding: 0
