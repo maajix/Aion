@@ -20,6 +20,19 @@ Rectangle {
     signal toggleCompleted()
     property bool editing: false
     readonly property bool done: !!card.task.done
+    // Issue #90: step rows render as a checklist inside this card — they are never
+    // standalone cards. The progress chip reads "done/total" beside the title; the
+    // list is open by default up to four rows, longer trees fold behind the chip.
+    // `rank` order is used deliberately: planner.tasks() sinks done rows, and a step
+    // that jumped to the bottom on every tick would make the list unreadable.
+    readonly property var steps: (card.shell.allTasks || [])
+        .filter(step => step.parent === card.task.id)
+        .sort((a, b) => (a.rank || 0) - (b.rank || 0) || a.id - b.id)
+    readonly property int stepsDone: card.steps.filter(step => !!step.done).length
+    readonly property bool hasSteps: card.steps.length > 0
+    readonly property bool stepsOverflow: card.steps.length > 4
+    property bool stepsExpanded: false
+    readonly property bool stepsShown: card.hasSteps && !card.compact && (card.stepsExpanded || !card.stepsOverflow)
     readonly property color goalInk: card.task.goalColor || Theme.textTertiary
     // Issue #84: the priority signal shows on open cards only — a finished priority goes quiet.
     readonly property bool priorityShown: !!card.task.priority && !card.done
@@ -227,7 +240,8 @@ Rectangle {
             // The scheduled time sits in the top-right corner instead of on a line of its own, so
             // recurring cards are as tall as every other card. Reserve room for it (plus the hover
             // menu that bleeds in from the padding) so neither overlaps the title.
-            readonly property real trailing: timeText.visible ? Math.min(timeText.implicitWidth + 28, parent.width * 0.45) : 24
+            readonly property real trailing: (timeText.visible ? Math.min(timeText.implicitWidth + 28, parent.width * 0.45) : 24)
+                + (stepProgressChip.visible ? stepProgressChip.width + 10 : 0)
             // Issue #84: the priority marker — a filled dot before the title in the theme accent.
             // Its slot is reserved on every card (the title always starts behind it), so toggling
             // priority fades the dot and never moves text or changes the card's height. Compact
@@ -360,6 +374,40 @@ Rectangle {
                     return minutes ? qsTr("%1 · %2").arg(start).arg(minutes) : start
                 }
             }
+            // Issue #90: the parent's progress chip sits left of the scheduled time and
+            // doubles as the toggle for longer checklists — clicking it folds or opens
+            // the list, so overflow trees stay short on screen.
+            Rectangle {
+                id: stepProgressChip
+                objectName: "stepProgressChip"
+                anchors.right: timeText.visible ? timeText.left : parent.right
+                anchors.rightMargin: timeText.visible ? 10 : 20
+                // Centred on the title's FIRST line — the same ruler the priority dot uses.
+                y: (markerRuler.height - height) / 2
+                visible: card.hasSteps && !card.editing
+                readonly property string text: card.stepsDone + "/" + card.steps.length
+                width: stepProgressLabel.implicitWidth + 12
+                height: 17
+                radius: 8
+                color: Theme.surfaceRaised
+                border.color: Theme.border
+                Label {
+                    id: stepProgressLabel
+                    anchors.centerIn: parent
+                    text: stepProgressChip.text
+                    color: card.stepsDone === card.steps.length ? card.goalInk : card.shell.muted
+                    font.pixelSize: 10
+                    font.weight: Font.Medium
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    enabled: card.stepsOverflow
+                    cursorShape: card.stepsOverflow ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    onClicked: card.stepsExpanded = !card.stepsExpanded
+                }
+                Accessible.role: Accessible.StaticText
+                Accessible.name: qsTr("%1 of %2 steps done").arg(card.stepsDone).arg(card.steps.length)
+            }
             Rectangle {
                 id: moreButton
                 x: parent.width - width + 8
@@ -408,6 +456,60 @@ Rectangle {
                 font.pixelSize: 10
                 font.weight: Font.Medium
                 font.letterSpacing: 0.4
+            }
+        }
+
+        // Issue #90: the checklist. Step rows render only here — never as standalone
+        // cards — with their own checkbox; ticking one is a single Done step (one
+        // undo, no time booked). Trees longer than four rows fold behind the chip.
+        Repeater {
+            objectName: "subtaskSteps"
+            model: card.stepsShown ? card.steps : []
+            delegate: Item {
+                id: stepRow
+                objectName: "subtaskStepRow"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.max(stepLabel.implicitHeight, 16)
+                required property var modelData
+                readonly property bool stepDone: !!modelData.done
+                AbstractButton {
+                    id: stepCheck
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 15
+                    height: 15
+                    checked: stepRow.stepDone
+                    Accessible.name: stepRow.stepDone ? qsTr("Mark step not done") : qsTr("Mark step done")
+                    onClicked: planner.setDone(stepRow.modelData.id, !stepRow.stepDone)
+                    background: Rectangle {
+                        radius: 8
+                        color: stepCheck.checked ? card.goalInk : "transparent"
+                        border.width: 1.5
+                        border.color: stepCheck.checked ? card.goalInk
+                            : (stepCheck.hovered ? Theme.checkBorderHover : Theme.borderStrong)
+                    }
+                    LineIcon {
+                        anchors.centerIn: parent
+                        width: 9
+                        height: 9
+                        visible: stepCheck.checked
+                        name: "check"
+                        ink: Theme.textPrimary
+                    }
+                }
+                Label {
+                    id: stepLabel
+                    anchors.left: stepCheck.right
+                    anchors.leftMargin: 8
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: stepRow.modelData.title
+                    textFormat: Text.PlainText
+                    color: stepRow.stepDone ? card.shell.faint : card.shell.muted
+                    font.pixelSize: 12
+                    font.strikeout: stepRow.stepDone
+                    elide: Text.ElideRight
+                }
             }
         }
 

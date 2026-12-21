@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
+#include <QSet>
 #include <algorithm>
 #include <QDateTime>
 #include <QLocale>
@@ -32,7 +33,7 @@
 
 namespace {
 // The schema this build migrates to; also stamped into every backup name.
-constexpr int kSchemaVersion = 9;
+constexpr int kSchemaVersion = 10;
 
 // Focus interval defaults (issue #74). QML reads them through
 // focusIntervalSettings(), so no minute value is written into the interface,
@@ -322,11 +323,32 @@ Planner::Planner(const QString &path)
     // Issue #88: notification de-duplication. One row per kind and task, so a
     // start reminder or a focus report can never be sent twice for the same
     // event; `day` lets the service forget yesterday's start reminders while a
-    // focus run keeps its claim until the next phase re-arms it.
-    initialized = finish(tagReady && (version >= kSchemaVersion ||
+    // focus run keeps its claim until the next phase re-arms it. Version 9 is
+    // that table — its target version stays a literal so the step below can
+    // build on it: a database arriving here at 8 or lower always passes
+    // through 9 before moving on.
+    const bool notifiedReady = tagReady && (version >= 9 ||
         (write("CREATE TABLE IF NOT EXISTS notified (kind TEXT NOT NULL, task INTEGER NOT NULL, "
                "day TEXT NOT NULL, PRIMARY KEY (kind, task))") &&
-         write("PRAGMA user_version = 9"))));
+         write("PRAGMA user_version = 9")));
+    // Issue #90: subtasks — one level of parent/child rows. `parent` is a plain
+    // self-reference; NULL means top-level, so no backfill is needed and every
+    // pre-existing row keeps its meaning. The named index keeps child lookups
+    // and cascade deletes cheap as the task table grows. The ALTER is guarded like
+    // the colour-tag stamp above: a rewind or a downgrade-then-upgrade may leave
+    // the column in place while user_version sits lower.
+    bool parentStamped = false;
+    for (const QVariant &column : rows("PRAGMA table_info(tasks)")) {
+        if (column.toMap().value("name").toString() == QLatin1String("parent")) {
+            parentStamped = true;
+            break;
+        }
+    }
+    const bool parentReady = notifiedReady && (version >= kSchemaVersion ||
+        ((parentStamped || write("ALTER TABLE tasks ADD COLUMN parent INTEGER REFERENCES tasks(id)")) &&
+         write("CREATE INDEX IF NOT EXISTS task_parent ON tasks(parent)") &&
+         write("PRAGMA user_version = 10")));
+    initialized = finish(parentReady);
     if (initialized)
         lastHlc = rows("SELECT value AS v FROM sync_meta WHERE key='hlc'").value(0).toMap().value("v").toLongLong();
     if (initialized) // first start of a day: back up when the newest snapshot aged out
@@ -837,6 +859,21 @@ bool Planner::saveTask(int id, const QVariantMap &task)
     const auto schedule = QJsonDocument::fromJson(rawSchedule).object();
     if (editSchedule && !validRepeatSchedule(schedule, repeatUnit))
         return fail(tr("Choose a valid repeat schedule."));
+    // Issue #90: "steps" replaces the task's child rows inside this very
+    // transaction. Entries are titles only — planned values on a step would strand
+    // invisible in the calendar — and steps belong to non-repeating rows alone.
+    const bool hasSteps = task.contains("steps");
+    const QVariantList rawSteps = hasSteps ? task.value("steps").toList() : QVariantList();
+    if (hasSteps && repeat)
+        return fail(tr("Steps are only possible on tasks without repetition."));
+    for (const auto &item : rawSteps) {
+        const auto step = item.toMap();
+        if (step.value("title").toString().trimmed().isEmpty())
+            return fail(tr("Enter a title for every step."));
+        if (!step.value("day").toString().trimmed().isEmpty() || !step.value("clock").toString().trimmed().isEmpty()
+            || step.value("estimate").toInt() > 0 || step.value("priority").toBool())
+            return fail(tr("A step carries no date, time, estimate or priority."));
+    }
 
     if (!write("BEGIN IMMEDIATE"))
         return false;
@@ -844,6 +881,21 @@ bool Planner::saveTask(int id, const QVariantMap &task)
                                  : QVariantMap();
     if (id > 0 && original.isEmpty())
         return finish(fail(tr("This task is unavailable.")));
+    // Issue #90: children are one level deep — a step row is a leaf. The target of a
+    // steps save must be top-level itself, and editing a step directly cannot give
+    // it a plan (day/clock/estimate/priority stay NULL on step rows).
+    const bool stepRow = !original.value("parent").isNull();
+    if (hasSteps && id > 0 && stepRow)
+        return finish(fail(tr("Steps are only possible on tasks that have no steps themselves.")));
+    if (hasSteps && original.value("repeat").toInt() > 0)
+        return finish(fail(tr("Steps are only possible on tasks without repetition.")));
+    if (id > 0 && stepRow && (!day.isEmpty() || !clock.isEmpty() || estimate > 0 || task.value("priority").toBool()))
+        return finish(fail(tr("A step carries no date, time, estimate or priority.")));
+    // Turning a task with live steps into a series would strand the rows inside the
+    // series machinery — refuse until the steps are gone.
+    if (id > 0 && repeat > 0 && original.value("repeat").toInt() == 0
+        && !rows("SELECT id FROM tasks WHERE parent=? AND deleted=0", {id}).isEmpty())
+        return finish(fail(tr("Remove the steps before turning this task into a series.")));
     const bool startsSeries = !original.value("repeat").toInt() || replaceFuture;
     const auto savedSchedule = !repeat ? QStringLiteral("") : editSchedule
         ? QString::fromUtf8(QJsonDocument(schedule).toJson(QJsonDocument::Compact))
@@ -874,18 +926,42 @@ bool Planner::saveTask(int id, const QVariantMap &task)
         values.prepend(newId);
         values << anchor << scheduledDay << (first ? -1 : 1)
                << scheduledDay << (first ? -1 : 1) << bumpHlc();
-        const bool saved = finish(write(QString(
+        bool saved = write(QString(
             "INSERT INTO tasks (id,title,notes,goal,day,clock,estimate,priority,repeat,repeat_unit,repeat_until,"
             "repeat_limit,repeat_pin,repeat_schedule,repeat_anchor,rank,sort_key,updated_at) "
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, (SELECT COALESCE(%1(rank),0) FROM tasks WHERE day IS ?) + ?, "
             "(SELECT COALESCE(%1(sort_key),0) FROM tasks WHERE day IS ?) + ?, ?)")
-            .arg(first ? "MIN" : "MAX"), values));
+            .arg(first ? "MIN" : "MAX"), values);
+        // Issue #90: the children are written in this same transaction, so a failed
+        // step insert rolls the parent back too — never half a tree.
+        QVariantList createdSteps;
+        if (saved && hasSteps) {
+            saved = applySteps(newId, rawSteps);
+            if (saved)
+                for (const auto &entry : rows("SELECT id FROM tasks WHERE parent=? AND deleted=0", {newId}))
+                    createdSteps << entry.toMap().value("id");
+        }
+        saved = finish(saved);
         if (saved && repeat)
             scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
         // Quick capture passes "undo": the new task lands in the existing undo log so
         // the feedback toast's "Undo" removes it without a trace. The full editor omits
-        // the flag and keeps its old behaviour.
-        if (saved && !repeat && task.value("undo").toBool()) {
+        // the flag and keeps its old behaviour — except with steps, where one undo
+        // step has to cover the whole tree (issue #90).
+        if (saved && hasSteps) {
+            pushUndo(tr("Task added"), [this, newId, createdSteps] {
+                if (!write("BEGIN IMMEDIATE"))
+                    return false;
+                bool removed = write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), newId});
+                for (const QVariant &child : createdSteps) {
+                    const int childId = child.toInt();
+                    removed = removed && write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?",
+                                                {bumpHlc(), childId})
+                        && removeSessionsOf(childId);
+                }
+                return finish(removed);
+            });
+        } else if (saved && !repeat && task.value("undo").toBool()) {
             pushUndo(tr("Task added"), [this, newId] {
                 if (!write("BEGIN IMMEDIATE"))
                     return false;
@@ -961,10 +1037,97 @@ bool Planner::saveTask(int id, const QVariantMap &task)
                 return finish(false);
         }
     }
+    // Issue #90: replace the child rows inside this same transaction, remembering
+    // the previous set so one undo can restore titles, order and ids exactly.
+    QVariantList previousSteps;
+    bool stepsChanged = false;
+    if (hasSteps) {
+        previousSteps = rows("SELECT id,title,rank,sort_key FROM tasks WHERE parent=? AND deleted=0 "
+                             "ORDER BY sort_key,id", {id});
+        QStringList beforeTitles, afterTitles;
+        QSet<int> previousIds;
+        for (const auto &entry : previousSteps) {
+            beforeTitles << entry.toMap().value("title").toString();
+            previousIds.insert(entry.toMap().value("id").toInt());
+        }
+        for (const auto &item : rawSteps) {
+            const auto step = item.toMap();
+            afterTitles << step.value("title").toString().trimmed();
+            if (!previousIds.contains(step.value("id").toInt()))
+                stepsChanged = true;
+        }
+        if (beforeTitles != afterTitles)
+            stepsChanged = true;
+        if (stepsChanged && !applySteps(id, rawSteps))
+            return finish(false);
+    }
     const bool saved = finish(details.isEmpty() || writeTaskDetails(scopedTasks(id, detailScope), details));
     if (saved && repeat)
         scheduleRepeats(currentDay.addDays(14).toString(Qt::ISODate));
+    if (saved && hasSteps && stepsChanged)
+        pushUndo(tr("Steps updated"), [this, id, previousSteps] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            // The children this edit added go away again; everything that was there
+            // before comes back with its title, order and existence.
+            QSet<int> previousIds;
+            for (const auto &entry : previousSteps)
+                previousIds.insert(entry.toMap().value("id").toInt());
+            const auto hlc = bumpHlc();
+            bool ok = true;
+            for (const auto &entry : rows("SELECT id FROM tasks WHERE parent=?", {id})) {
+                const int childId = entry.toMap().value("id").toInt();
+                if (!previousIds.contains(childId))
+                    ok = ok && write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {hlc, childId});
+            }
+            for (const auto &entry : previousSteps) {
+                const auto step = entry.toMap();
+                ok = ok && write("UPDATE tasks SET title=?,rank=?,sort_key=?,deleted=0,updated_at=? WHERE id=?",
+                                 {step.value("title"), step.value("rank"), step.value("sort_key"), hlc,
+                                  step.value("id")});
+            }
+            return finish(ok);
+        });
     return saved;
+}
+
+// Issue #90: replace the live child rows of `parentId` with `steps`, in list order.
+// Entries were validated by saveTask; a kept id keeps its row (and its done state),
+// new titles are inserted as plan-less rows, and children that dropped out of the
+// list go with it — a step has no life outside its parent. Runs inside the caller's
+// transaction so a failure rolls back the whole save.
+bool Planner::applySteps(int parentId, const QVariantList &steps)
+{
+    QSet<int> keep;
+    int position = 0;
+    for (const auto &item : steps) {
+        const auto step = item.toMap();
+        const QString title = step.value("title").toString().trimmed();
+        const int childId = step.value("id").toInt();
+        ++position;
+        if (childId > 0) {
+            keep.insert(childId);
+            if (!write("UPDATE tasks SET title=?,rank=?,sort_key=?,updated_at=? WHERE id=? AND parent=?",
+                       {title, position, static_cast<double>(position), bumpHlc(), childId, parentId}))
+                return false;
+        } else {
+            const int newChild = allocateId("tasks");
+            keep.insert(newChild);   // freshly written rows must survive the sweep below
+            if (!write("INSERT INTO tasks (id,title,notes,estimate,priority,repeat,parent,rank,sort_key,updated_at) "
+                       "VALUES (?,?,'',0,0,0,?,?,?,?)",
+                       {newChild, title, parentId, position, static_cast<double>(position), bumpHlc()}))
+                return false;
+        }
+    }
+    for (const auto &entry : rows("SELECT id FROM tasks WHERE parent=? AND deleted=0", {parentId})) {
+        const int childId = entry.toMap().value("id").toInt();
+        if (keep.contains(childId))
+            continue;
+        if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), childId})
+                || !removeSessionsOf(childId))
+            return false;
+    }
+    return true;
 }
 
 // Issue #68: dragging a planned block in the calendar writes the plan's start time and
@@ -1057,9 +1220,24 @@ bool Planner::setDone(int id, bool done)
         return false;
     bookedSessionId = 0;
     appendedOccurrenceId = 0;
+    // Issue #90: a step row toggles as its own small Done action — unlike an undated
+    // top-level task it always lands exactly one undo entry, and it never books time.
+    const auto row = rows("SELECT parent,done,completed_at FROM tasks WHERE id=? AND deleted=0",
+                          {id}).value(0).toMap();
+    const bool stepRow = !row.isEmpty() && !row.value("parent").isNull();
+    const QVariant previousDone = row.value("done");
+    const QVariant previousCompletedAt = row.value("completed_at");
     const bool saved = finish(updateDone(id, done));
     if (saved && bookedSessionId > 0)
         pushBookingUndo(id);
+    else if (saved && stepRow && previousDone.toBool() != done)
+        pushUndo(tr("Step updated"), [this, id, previousDone, previousCompletedAt] {
+            if (!write("BEGIN IMMEDIATE"))
+                return false;
+            const bool restored = write("UPDATE tasks SET done=?,completed_at=?,updated_at=? WHERE id=?",
+                                        {previousDone, previousCompletedAt, bumpHlc(), id});
+            return finish(restored);
+        });
     return saved;
 }
 
@@ -1175,25 +1353,38 @@ bool Planner::removeTask(int id, int scope)
         return finish(fail(tr("This task is unavailable.")));
     const auto activeId = active().value("task").toInt();
     QVariantList removedSessions;
+    // Issue #90: deleting a parent takes its step rows along — one action, one undo.
+    QList<int> cascadedSteps;
     for (const auto &item : affected) {
         const int taskId = item.toMap().value("id").toInt();
         if (taskId == activeId && !closeFocus())
             return finish(false);
-        if (!scope)
+        if (!scope) {
             removedSessions = rows("SELECT id,task,goal,started,ended FROM sessions WHERE task=?", {id});
+            for (const auto &child : rows("SELECT id FROM tasks WHERE parent=? AND deleted=0", {taskId}))
+                cascadedSteps << child.toMap().value("id").toInt();
+        }
         if (!write(scope ? "UPDATE tasks SET deleted=1,repeat=0,updated_at=? WHERE id=?"
                          : "UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), taskId})
                 || !removeSessionsOf(taskId))
             return finish(false);
+        for (const int childId : cascadedSteps)
+            if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), childId})
+                    || !removeSessionsOf(childId))
+                return finish(false);
     }
     const bool deleted = finish(true);
     if (deleted && !scope)
-        pushUndo(tr("Task deleted"), [this, id, removedSessions] {
+        pushUndo(tr("Task deleted"), [this, id, removedSessions, cascadedSteps] {
             if (!write("BEGIN IMMEDIATE"))
                 return false;
             auto hlc = bumpHlc();
             if (!write("UPDATE tasks SET deleted=0,updated_at=? WHERE id=?", {hlc, id}))
                 return finish(false);
+            // The step rows come back under their original ids too (issue #90).
+            for (const int childId : cascadedSteps)
+                if (!write("UPDATE tasks SET deleted=0,updated_at=? WHERE id=?", {hlc, childId}))
+                    return finish(false);
             for (const auto &item : removedSessions) {
                 const auto s = item.toMap();
                 // The rows come back under their original ids, so a future sync sees
@@ -1548,17 +1739,29 @@ bool Planner::bulkRemove(const QVariantList &ids)
     const auto activeId = active().value("task").toInt();
     QList<int> gone;
     QVariantList removedSessions;
+    // Issue #90: a selected parent is one element but always takes its step rows
+    // with it — the expanded set is what gets deleted and restored together.
     for (const auto &item : ids) {
         const int id = item.toInt();
         if (rows("SELECT id FROM tasks WHERE id=? AND deleted=0", {id}).isEmpty())
             return finish(fail(tr("This task is unavailable.")));
-        if (id == activeId && !closeFocus())
-            return finish(false);
-        removedSessions << rows("SELECT id,task,goal,started,ended FROM sessions WHERE task=?", {id});
-        if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), id}) ||
-            !removeSessionsOf(id))
-            return finish(false);
-        gone << id;
+        QList<int> targets{id};
+        for (const auto &child : rows("SELECT id FROM tasks WHERE parent=? AND deleted=0", {id})) {
+            const int childId = child.toMap().value("id").toInt();
+            if (!targets.contains(childId))
+                targets << childId;
+        }
+        for (const int target : targets) {
+            if (gone.contains(target))
+                continue;
+            if (target == activeId && !closeFocus())
+                return finish(false);
+            removedSessions << rows("SELECT id,task,goal,started,ended FROM sessions WHERE task=?", {target});
+            if (!write("UPDATE tasks SET deleted=1,updated_at=? WHERE id=?", {bumpHlc(), target}) ||
+                !removeSessionsOf(target))
+                return finish(false);
+            gone << target;
+        }
     }
     const int count = gone.size();
     const bool deleted = finish(true);

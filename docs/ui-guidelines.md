@@ -574,6 +574,13 @@ app's own screens — and it fails in ways the app does not:
   forwards its children through `default property alias` to an inner padded item; a stub that skips
   the padding shows content glued to the border and hides real overflow.
 
+- **A layout insertion must not swallow the sibling below it.** Adding a block into a `ColumnLayout`
+  by replacing the neighbour's opening lines silently deleted that neighbour's `Layout.fillWidth`,
+  `Layout.preferredHeight` and `spacing` — cards stayed one or two pixels apart in height, which only
+  an equality assertion (issue #84's "priority never adds a line") caught, and only when the suite ran
+  in full order. After inserting anything into a layout, re-read the diff hunk's trailing context and
+  confirm the following sibling still carries its own `Layout.*` lines.
+
 ## Working rules
 
 Commit prefixes, one concern per pull request, the body format and screenshot handling are the

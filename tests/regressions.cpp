@@ -548,6 +548,27 @@ private slots:
     void notificationSettingsSectionUi();
     void germanTranslationsCoverNotificationStrings();
 
+    // Issue #90: subtasks — big tasks split into one-level steps. Migration 9→10
+    // adds the `parent` column plus its index both on a fresh database and when an
+    // existing v9 file is opened, without changing what any old row means. One
+    // saveTask call writes the whole tree as a single undo step; children stay
+    // plan-less (day/clock/estimate/priority rejected); deleting a parent takes
+    // its children and one undo restores the tree under the same ids; the toggle,
+    // list and sync paths treat the rows correctly.
+    void subtaskSchemaOnFreshDatabase();
+    void subtaskSchemaMigratesFromVersionNine();
+    void subtaskSaveCreatesWholeTreeWithOneUndo();
+    void subtaskEditReplacesStepsWithOneUndo();
+    void subtaskChildrenRejectPlannedValues();
+    void subtaskRejectsGrandchildrenAndSeries();
+    void subtaskChildToggleSingleUndoNoSession();
+    void subtaskDeleteCascadeRestoresSameIds();
+    void subtaskBulkActionsTreatTreeAsExpected();
+    void subtaskPlanlessRowsStayOutOfLists();
+    void subtaskSyncRoundtripKeepsTree();
+    void subtaskListsShowOnlyTopLevelUi();
+    void subtaskEditorStepsSectionUi();
+
     // Control channel (issue #79)
     void controlChannelSocketPermissionsAndPath();
     void controlChannelParsesCliArguments();
@@ -5703,6 +5724,539 @@ void Regressions::bulkSelectionFlowUi()
     QCOMPARE(planner.undoLabel(), QStringLiteral("2 tasks completed"));
 }
 
+// --- issue #90: subtasks — big tasks split into steps -------------------------------
+//
+// One level of parent/child rows in `tasks` (migration 9→10, column `parent`, NULL =
+// top-level). Children are plan-less data rows: day, clock, estimate and priority stay
+// NULL so they never reach the calendar, the overdue logic or the counters. A single
+// saveTask call writes the whole tree inside one transaction with exactly one undo
+// step; deleting a parent takes its children along, and one undo restores the entire
+// tree under the same ids.
+
+namespace {
+
+// The card-walking helpers live further down in this file — declare them for use here.
+QQuickItem *cardForId(QQuickWindow *window, const QVariant &id);
+QQuickItem *namedInTree(QQuickItem *root, const char *name);
+
+// The live child rows of `parent`, in stored order (sort_key), straight from file.
+QVariantList rawChildren(const QString &path, int parent)
+{
+    return rawRows(path, QStringLiteral("SELECT id,title,day,clock,estimate,priority,done "
+                                        "FROM tasks WHERE parent=%1 AND deleted=0 ORDER BY sort_key,id").arg(parent));
+}
+
+// A step list for saveTask from plain titles.
+QVariantList subtaskSteps(const QStringList &titles)
+{
+    QVariantList list;
+    for (const QString &title : titles)
+        list << QVariantMap{{"title", title}};
+    return list;
+}
+
+// Visible items in the item tree carrying `name` — Repeater delegates share an
+// objectName, so this counts them where namedInTree returns only the first.
+int countVisibleNamed(QQuickItem *root, const char *name)
+{
+    int found = root->objectName() == QLatin1String(name) && root->isVisible() ? 1 : 0;
+    for (auto *child : root->childItems())
+        found += countVisibleNamed(child, name);
+    return found;
+}
+
+} // namespace
+
+void Regressions::subtaskSchemaOnFreshDatabase()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 10);
+    const auto cols = tableColumns(path, "tasks");
+    QVERIFY2(cols.contains("parent"), qPrintable(QStringLiteral("tasks columns: %1").arg(cols.join(','))));
+    // A named index so child lookups and cascade deletes never degrade to a scan.
+    QStringList indexes;
+    for (const auto &entry : rawRows(path, "SELECT name AS n FROM sqlite_master WHERE type='index' AND tbl_name='tasks'"))
+        indexes << entry.toMap().value("n").toString();
+    QVERIFY2(indexes.contains("task_parent"), qPrintable(QStringLiteral("task indexes: %1").arg(indexes.join(','))));
+}
+
+void Regressions::subtaskSchemaMigratesFromVersionNine()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    {
+        Planner planner(path);
+        QVERIFY(planner.ready());
+        QVERIFY(planner.saveTask(0, {{"title", "Survivor"}, {"day", planner.today()}, {"estimate", 25}}));
+        QVERIFY(planner.saveTask(0, {{"title", "Undated"}}));
+    }
+    // Rewind the file to exactly what version 9 left behind: no parent column, no index.
+    QVERIFY(execute(path, "DROP INDEX IF EXISTS task_parent"));
+    QVERIFY(execute(path, "ALTER TABLE tasks DROP COLUMN parent"));
+    QVERIFY(execute(path, "PRAGMA user_version = 9"));
+    QVERIFY(!tableColumns(path, "tasks").contains("parent"));
+
+    {
+        Planner planner(path);
+        QVERIFY2(planner.ready(), qPrintable(planner.error()));
+        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 10);
+        QVERIFY(tableColumns(path, "tasks").contains("parent"));
+        // Every pre-existing row stays top-level — the upgrade changes no visibility.
+        QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM tasks WHERE deleted=0 AND parent IS NULL", "n"), 2LL);
+        QCOMPARE(findRow(planner.tasks(), "title", "Survivor").value("estimate").toInt(), 25);
+        QVERIFY(!findRow(planner.tasks(), "title", "Undated").isEmpty());
+        // And the new feature works right away on the upgraded file.
+        const int id = findRow(planner.tasks(), "title", "Survivor").value("id").toInt();
+        QVERIFY(planner.saveTask(id, {{"title", "Survivor"}, {"day", planner.today()}, {"estimate", 25},
+                                      {"steps", subtaskSteps({"Step one"})}}));
+        QCOMPARE(rawChildren(path, id).size(), 1);
+    }
+}
+
+void Regressions::subtaskSaveCreatesWholeTreeWithOneUndo()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+
+    QVERIFY(planner.saveTask(0, {{"title", "Release 2.4"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"Changelog", "Windows build", "Ship notes"})}}));
+
+    const auto parent = findRow(planner.tasks(), "title", "Release 2.4");
+    const int parentId = parent.value("id").toInt();
+    QVERIFY(parentId > 0);
+    QVERIFY(parent.value("parent").isNull());
+    QCOMPARE(parent.value("day").toString(), planner.today());
+
+    // The same call created the children; they hang off the parent and stay plan-less.
+    const auto children = rawChildren(path, parentId);
+    QCOMPARE(children.size(), 3);
+    QStringList titles;
+    for (const auto &entry : children) {
+        const auto child = entry.toMap();
+        QVERIFY2(child.value("day").isNull(), "children carry no day");
+        QVERIFY2(child.value("clock").isNull(), "children carry no clock");
+        QCOMPARE(child.value("estimate").toInt(), 0);
+        QCOMPARE(child.value("priority").toInt(), 0);
+        titles << child.value("title").toString();
+    }
+    QCOMPARE(titles, QStringList({"Changelog", "Windows build", "Ship notes"}));
+
+    // One save — exactly one undo step for the whole tree.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QVERIFY2(!planner.canUndo(), "the tree save must push exactly one undo entry");
+    QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM tasks WHERE deleted=0", "n"), 0LL);
+    QVERIFY(findRow(planner.tasks(), "title", "Release 2.4").isEmpty());
+}
+
+void Regressions::subtaskEditReplacesStepsWithOneUndo()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Prep"}, {"day", planner.today()}}));
+    const int id = findRow(planner.tasks(), "title", "Prep").value("id").toInt();
+    QVERIFY(id > 0);
+    QVERIFY2(!planner.canUndo(), "the plain editor save keeps pushing no undo (unchanged)");
+
+    // First edit adds three steps …
+    QVERIFY(planner.saveTask(id, {{"title", "Prep"}, {"day", planner.today()},
+                                  {"steps", subtaskSteps({"Alpha", "Beta", "Gamma"})}}));
+    const auto first = rawChildren(path, id);
+    QCOMPARE(first.size(), 3);
+
+    // … the second replaces them: Beta gone, Gamma renamed and moved up, Delta appended.
+    QVariantList replacement;
+    replacement << QVariantMap{{"title", "Gamma two"}, {"id", first.value(2).toMap().value("id")}}
+                << QVariantMap{{"title", "Alpha"}}
+                << QVariantMap{{"title", "Delta"}};
+    QVERIFY(planner.saveTask(id, {{"title", "Prep"}, {"day", planner.today()}, {"steps", replacement}}));
+
+    QStringList titles;
+    QList<int> secondIds;
+    for (const auto &entry : rawChildren(path, id)) {
+        titles << entry.toMap().value("title").toString();
+        secondIds << entry.toMap().value("id").toInt();
+    }
+    QCOMPARE(titles, QStringList({"Gamma two", "Alpha", "Delta"}));
+    // The renamed step kept its id; Beta is gone from the live set.
+    QCOMPARE(secondIds.value(0), first.value(2).toMap().value("id").toInt());
+    QVERIFY(!secondIds.contains(first.value(1).toMap().value("id").toInt()));
+
+    // Each steps-save pushed exactly one entry: one undo restores titles, order and
+    // ids of the previous set; a second undo lands on the no-steps state — nothing
+    // in between.
+    QVERIFY(planner.undo());
+    QStringList restoredTitles;
+    QList<int> restoredIds;
+    for (const auto &entry : rawChildren(path, id)) {
+        restoredTitles << entry.toMap().value("title").toString();
+        restoredIds << entry.toMap().value("id").toInt();
+    }
+    QCOMPARE(restoredTitles, QStringList({"Alpha", "Beta", "Gamma"}));
+    QList<int> firstIds;
+    for (const auto &entry : first)
+        firstIds << entry.toMap().value("id").toInt();
+    QCOMPARE(restoredIds, firstIds);
+    QVERIFY(planner.undo());
+    QCOMPARE(rawChildren(path, id).size(), 0);
+    QVERIFY2(!planner.canUndo(), "each steps-save must push exactly one undo entry");
+}
+
+void Regressions::subtaskChildrenRejectPlannedValues()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Tree"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"Only step"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Tree").value("id").toInt();
+    const int child = rawChildren(path, parentId).value(0).toMap().value("id").toInt();
+    QVERIFY(child > 0);
+
+    // A child stays a plan-less row: every planned value is refused, not ignored.
+    planner.clearError();
+    QVERIFY(!planner.saveTask(child, {{"title", "Only step"}, {"day", planner.today()}}));
+    QVERIFY2(!planner.error().isEmpty(), "the rejection must explain itself");
+    QVERIFY(!planner.saveTask(child, {{"title", "Only step"}, {"day", planner.today()}, {"clock", "09:00"}}));
+    QVERIFY(!planner.saveTask(child, {{"title", "Only step"}, {"estimate", 30}}));
+    QVERIFY(!planner.saveTask(child, {{"title", "Only step"}, {"priority", true}}));
+    // Nothing changed on disk despite the refusals.
+    const auto still = rawChildren(path, parentId).value(0).toMap();
+    QVERIFY(still.value("day").isNull() && still.value("clock").isNull());
+    QCOMPARE(still.value("estimate").toInt(), 0);
+    QCOMPARE(still.value("priority").toInt(), 0);
+
+    // A step entry carrying planned values rejects the whole save — no partial tree.
+    const qint64 tasksBefore = rawScalar(path, "SELECT COUNT(*) AS n FROM tasks", "n");
+    QVariantList bad;
+    bad << QVariantMap{{"title", "Fine"}} << QVariantMap{{"title", "Planned"}, {"estimate", 20}};
+    QVERIFY(!planner.saveTask(0, {{"title", "Never"}, {"day", planner.today()}, {"steps", bad}}));
+    QVERIFY(findRow(planner.tasks(), "title", "Never").isEmpty());
+    QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM tasks", "n"), tasksBefore);
+
+    // Same on an existing parent: a bad step list leaves the children untouched.
+    QVariantList bad2;
+    bad2 << QVariantMap{{"title", "Only step"}, {"day", planner.today()}};
+    QVERIFY(!planner.saveTask(parentId, {{"title", "Tree"}, {"day", planner.today()}, {"steps", bad2}}));
+    QCOMPARE(rawChildren(path, parentId).size(), 1);
+    QCOMPARE(rawChildren(path, parentId).value(0).toMap().value("title").toString(), QStringLiteral("Only step"));
+}
+
+void Regressions::subtaskRejectsGrandchildrenAndSeries()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Parent"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"Child"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Parent").value("id").toInt();
+    const int child = rawChildren(path, parentId).value(0).toMap().value("id").toInt();
+
+    // One level only: steps on a child (grandchildren) are refused.
+    QVERIFY(!planner.saveTask(child, {{"title", "Child"}, {"steps", subtaskSteps({"Grandchild"})}}));
+    QCOMPARE(rawChildren(path, child).size(), 0);
+
+    // No steps on repeating tasks — neither when creating one …
+    QVERIFY(!planner.saveTask(0, {{"title", "Series with steps"}, {"day", planner.today()},
+                                  {"repeat", 1}, {"steps", subtaskSteps({"Nope"})}}));
+    QVERIFY(findRow(planner.tasks(), "title", "Series with steps").isEmpty());
+    // … nor when editing a live series.
+    QVERIFY(planner.saveTask(0, {{"title", "Daily"}, {"day", planner.today()}, {"repeat", 1}}));
+    const int series = findRow(planner.tasks(), "title", "Daily").value("id").toInt();
+    QVERIFY(!planner.saveTask(series, {{"title", "Daily"}, {"day", planner.today()}, {"repeat", 1},
+                                       {"steps", subtaskSteps({"Nope"})}}));
+
+    // A task with live children cannot become a series — the children would strand
+    // inside the series machinery. The refusal is explained and nothing changes.
+    planner.clearError();
+    QVERIFY(!planner.saveTask(parentId, {{"title", "Parent"}, {"day", planner.today()}, {"repeat", 1}}));
+    QVERIFY2(!planner.error().isEmpty(), "the refusal must be explained");
+    QCOMPARE(findRow(planner.tasks(), "id", parentId).value("repeat").toInt(), 0);
+    QCOMPARE(rawChildren(path, parentId).size(), 1);
+}
+
+void Regressions::subtaskChildToggleSingleUndoNoSession()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    // No clock anywhere: bookScheduledTime never fires, so session counts prove "books nothing".
+    QVERIFY(planner.saveTask(0, {{"title", "Garden"}, {"day", planner.today()}}));
+    const int parentId = findRow(planner.tasks(), "title", "Garden").value("id").toInt();
+    QVERIFY(planner.saveTask(parentId, {{"title", "Garden"}, {"day", planner.today()},
+                                        {"steps", subtaskSteps({"Hedge", "Lawn"})}}));   // undo entry A
+    const int hedge = rawChildren(path, parentId).value(0).toMap().value("id").toInt();
+
+    QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM sessions", "n"), 0LL);
+    QVERIFY(planner.setDone(hedge, true));
+    QVERIFY(findRow(planner.tasks(), "id", hedge).value("done").toBool());
+    // Checking a step books no session …
+    QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM sessions", "n"), 0LL);
+    // … and the parent stays manual: still open.
+    QVERIFY(!findRow(planner.tasks(), "id", parentId).value("done").toBool());
+
+    // Exactly one undo for the toggle: one click un-checks the step while the tree
+    // stays; a second click lands on the steps edit (entry A) — nothing in between.
+    QVERIFY(planner.undo());
+    QVERIFY(!findRow(planner.tasks(), "id", hedge).value("done").toBool());
+    QCOMPARE(rawChildren(path, parentId).size(), 2);
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QCOMPARE(rawChildren(path, parentId).size(), 0);
+    QVERIFY2(!planner.canUndo(), "the toggle must push exactly one undo entry");
+
+    // The parent behaves exactly as before the feature: checking it with open steps
+    // is a normal manual done — no session (no clock), and children stay open.
+    QVERIFY(planner.saveTask(parentId, {{"title", "Garden"}, {"day", planner.today()},
+                                        {"steps", subtaskSteps({"Hedge", "Lawn"})}}));
+    QVERIFY(planner.setDone(parentId, true));
+    QCOMPARE(rawScalar(path, "SELECT COUNT(*) AS n FROM sessions", "n"), 0LL);
+    QVERIFY(findRow(planner.tasks(), "id", parentId).value("done").toBool());
+    for (const auto &entry : rawChildren(path, parentId))
+        QCOMPARE(entry.toMap().value("done").toInt(), 0);
+}
+
+void Regressions::subtaskDeleteCascadeRestoresSameIds()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Trip"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"Tickets", "Hotel", "Packing"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Trip").value("id").toInt();
+    QList<int> ids;
+    for (const auto &entry : rawChildren(path, parentId))
+        ids << entry.toMap().value("id").toInt();
+    QCOMPARE(ids.size(), 3);
+
+    QVERIFY(planner.removeTask(parentId, 0));
+    // The whole tree is gone from every view.
+    QVERIFY(findRow(planner.tasks(), "title", "Trip").isEmpty());
+    for (int child : ids)
+        QVERIFY2(findRow(planner.tasks(), "id", child).isEmpty(), "children must follow the parent");
+
+    // One undo restores the whole tree — same ids, same structure and order.
+    QVERIFY(planner.canUndo());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "Trip").value("id").toInt(), parentId);
+    QList<int> restored;
+    for (const auto &entry : rawChildren(path, parentId))
+        restored << entry.toMap().value("id").toInt();
+    QCOMPARE(restored, ids);
+}
+
+void Regressions::subtaskBulkActionsTreatTreeAsExpected()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "House"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"Cellar", "Attic"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "House").value("id").toInt();
+    const auto kids = rawChildren(path, parentId);
+    const int cellar = kids.value(0).toMap().value("id").toInt();
+
+    // A single child in a bulk action behaves like any other task: only it goes …
+    QVERIFY(planner.bulkRemove({cellar}));
+    QVERIFY(findRow(planner.tasks(), "id", cellar).isEmpty());
+    QVERIFY(!findRow(planner.tasks(), "title", "Attic").isEmpty());   // sibling untouched
+    QVERIFY(!findRow(planner.tasks(), "title", "House").isEmpty());   // parent untouched
+    // … and its undo restores just it.
+    QVERIFY(planner.undo());
+    QVERIFY(!findRow(planner.tasks(), "id", cellar).isEmpty());
+
+    // Selecting the parent is one element — deleting that one takes the tree, and
+    // one undo brings all of it back with the same ids.
+    QList<int> ids;
+    for (const auto &entry : rawChildren(path, parentId))
+        ids << entry.toMap().value("id").toInt();
+    QVERIFY(planner.bulkRemove({parentId}));
+    QVERIFY(findRow(planner.tasks(), "title", "House").isEmpty());
+    for (int child : ids)
+        QVERIFY(findRow(planner.tasks(), "id", child).isEmpty());
+    QVERIFY(planner.undo());
+    QCOMPARE(findRow(planner.tasks(), "title", "House").value("id").toInt(), parentId);
+    QList<int> restored;
+    for (const auto &entry : rawChildren(path, parentId))
+        restored << entry.toMap().value("id").toInt();
+    QCOMPARE(restored, ids);
+}
+
+void Regressions::subtaskPlanlessRowsStayOutOfLists()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Big"}, {"day", planner.today()}, {"clock", "10:00"}, {"estimate", 60},
+                                 {"steps", subtaskSteps({"One", "Two"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Big").value("id").toInt();
+    const auto kids = rawChildren(path, parentId);
+    QCOMPARE(kids.size(), 2);   // the tree must exist before the exclusions mean anything
+
+    // The calendar knows only the parent — plan-less children cannot appear.
+    for (const auto &entry : planner.scheduledBlocks(planner.today(), 1))
+        QVERIFY2(!kids.contains(entry.toMap().value("taskId")), "a child must never reach the calendar");
+
+    // Overdue and the week-carry list never pick up a child …
+    const QString boundary = planner.shiftDay(planner.today(), 30);
+    for (const auto &entry : kids) {
+        QVERIFY(!planner.isOverdue(entry.toMap()));
+        QVERIFY(!planner.openTaskIdsBefore(boundary).contains(entry.toMap().value("id")));
+    }
+    // … while the parent is present in both.
+    QVERIFY(planner.openTaskIdsBefore(boundary).contains(parentId));
+}
+
+void Regressions::subtaskSyncRoundtripKeepsTree()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+    Planner a(dirA.filePath("planner.sqlite3"));
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(b.ready());
+    SyncEngine engineA(&a), engineB(&b);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(pairEngine(engineB, relay));
+
+    // Criterion: the tree rides the existing row replication — structure survives.
+    QVERIFY(a.saveTask(0, {{"title", "Relocation"}, {"day", a.today()},
+                           {"steps", subtaskSteps({"Boxes", "Movers"})}}));
+    const int parentId = findRow(a.tasks(), "title", "Relocation").value("id").toInt();
+    QList<int> ids;
+    for (const auto &entry : rawChildren(dirA.filePath("planner.sqlite3"), parentId))
+        ids << entry.toMap().value("id").toInt();
+    QCOMPARE(ids.size(), 2);
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(syncOnce(engineB));
+
+    const auto sharedParent = findRow(b.tasks(), "title", "Relocation");
+    QCOMPARE(sharedParent.value("id").toInt(), parentId);
+    const auto mirrored = rawChildren(dirB.filePath("planner.sqlite3"), parentId);
+    QCOMPARE(mirrored.size(), 2);
+    for (const auto &entry : mirrored) {
+        const auto child = entry.toMap();
+        QVERIFY(ids.contains(child.value("id").toInt()));
+        QVERIFY(child.value("day").isNull());   // plan-less rows arrive plan-less
+    }
+
+    // Criterion: deleting one child on B is permanent once it reaches A.
+    const int moverId = mirrored.value(1).toMap().value("id").toInt();
+    QVERIFY(b.removeTask(moverId, 0));
+    QVERIFY(syncOnce(engineB));
+    QVERIFY(syncOnce(engineA));
+    QVERIFY(findRow(a.tasks(), "id", moverId).isEmpty());
+    QVERIFY(findRow(b.tasks(), "id", moverId).isEmpty());
+    // The sibling and the parent are untouched on both devices.
+    QCOMPARE(rawChildren(dirA.filePath("planner.sqlite3"), parentId).size(), 1);
+    QCOMPARE(rawChildren(dirB.filePath("planner.sqlite3"), parentId).size(), 1);
+}
+
+void Regressions::subtaskListsShowOnlyTopLevelUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Big task"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"One", "Two", "Three"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Big task").value("id").toInt();
+    QList<int> ids;
+    for (const auto &entry : rawChildren(path, parentId))
+        ids << entry.toMap().value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Loose inbox item"}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+
+    // The Inbox badge counts top-level undated rows only — the three plan-less
+    // children must not inflate it.
+    QCOMPARE(window->property("inboxCount").toInt(), 1);
+
+    // Home renders the parent as a card; children are never standalone cards …
+    QTRY_VERIFY(cardForId(window, parentId));
+    for (int child : ids)
+        QVERIFY2(!cardForId(window, child), "children render inside the parent card only");
+
+    // … but as a checklist under it (default-expanded at three rows) with the
+    // progress chip reading 0/3 on the parent's title.
+    QCOMPARE(countVisibleNamed(window->contentItem(), "subtaskStepRow"), 3);
+    auto *chip = namedInTree(window->contentItem(), "stepProgressChip");
+    QVERIFY(chip);
+    QCOMPARE(chip->property("text").toString(), QStringLiteral("0/3"));
+
+    // Ticking a step updates the chip.
+    QVERIFY(planner.setDone(ids.value(0), true));
+    planner.refresh();
+    QTRY_COMPARE(chip->property("text").toString(), QStringLiteral("1/3"));
+}
+
+void Regressions::subtaskEditorStepsSectionUi()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.saveTask(0, {{"title", "Top level"}, {"day", planner.today()},
+                                 {"steps", subtaskSteps({"First", "Second"})}}));
+    const int parentId = findRow(planner.tasks(), "title", "Top level").value("id").toInt();
+    const int child = rawChildren(path, parentId).value(0).toMap().value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Every day"}, {"day", planner.today()}, {"repeat", 1}}));
+    const int series = findRow(planner.tasks(), "title", "Every day").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    auto *editor = qmlContext(window)->objectForName("taskEditor");
+    QVERIFY(editor);
+    // The `task` property arrives as a plain var — read it through the same QJSValue
+    // guard cardForId uses.
+    auto editorTask = [editor] {
+        const auto value = editor->property("task");
+        return value.metaType() == QMetaType::fromType<QJSValue>()
+            ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+    };
+
+    // Top-level, non-repeating: the Schritte section is present with one row per step.
+    QVERIFY(QMetaObject::invokeMethod(editor, "showTask", QVariant(findRow(planner.tasks(), "id", parentId)),
+                                      QVariant(""), QVariant()));
+    QTRY_VERIFY(editor->property("visible").toBool());
+    auto *section = namedInTree(window->contentItem(), "stepsSection");
+    QVERIFY2(section, "top-level tasks must offer the steps section");
+    QCOMPARE(countVisibleNamed(window->contentItem(), "stepEditorRow"), 2);
+
+    // A series occurrence never shows it …
+    QVERIFY(QMetaObject::invokeMethod(editor, "showTask", QVariant(findRow(planner.tasks(), "id", series)),
+                                      QVariant(""), QVariant()));
+    QTRY_COMPARE(editorTask().value("id").toInt(), series);
+    auto *seriesSection = namedInTree(window->contentItem(), "stepsSection");
+    QVERIFY2(!seriesSection || !seriesSection->isVisible(), "series must not offer steps");
+
+    // … and neither does a child row.
+    QVERIFY(QMetaObject::invokeMethod(editor, "showTask", QVariant(findRow(planner.tasks(), "id", child)),
+                                      QVariant(""), QVariant()));
+    QTRY_COMPARE(editor->property("task").toMap().value("id").toInt(), child);
+    auto *childSection = namedInTree(window->contentItem(), "stepsSection");
+    QVERIFY2(!childSection || !childSection->isVisible(), "children must not offer steps");
+}
+
 // --- Control channel (issue #79) ---------------------------------------------
 
 void Regressions::controlChannelSocketPermissionsAndPath()
@@ -6795,7 +7349,9 @@ void Regressions::notifiedTableOnFreshSchema()
     const auto path = directory.filePath("planner.sqlite3");
     Planner planner(path);
     QVERIFY(planner.ready());
-    QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 9);
+    // The fresh file lands at the current head — issue #90 moved it from 9 to 10,
+    // so the assertion follows the head instead of pinning a number.
+    QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), headSchemaVersion());
 
     const auto columns = tableColumns(path, "notified");
     QVERIFY2(columns.contains("kind") && columns.contains("task") && columns.contains("day"),
@@ -6826,7 +7382,8 @@ void Regressions::notifiedTableMigratesFromVersionEight()
     {
         Planner planner(path);
         QVERIFY(planner.ready());
-        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 9);
+        // Upgrading from 8 runs the rest of the ladder, ending at the current head.
+        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), headSchemaVersion());
         QVERIFY(tableColumns(path, "notified").contains("kind"));
         const auto rows = rawRows(path, "SELECT title FROM tasks WHERE deleted = 0");
         QCOMPARE(rows.size(), 1);

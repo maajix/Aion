@@ -48,7 +48,7 @@ ListView {
         id: dayColumn
         required property int index
         readonly property string day: planner.shiftDay(board.firstDay, index)
-        readonly property var tasks: board.shell.allTasks.filter(task => task.day === day
+        readonly property var tasks: board.shell.allTasks.filter(task => task.day === day && !task.parent
             && (day >= planner.today || task.done || !task.repeat) && board.shell.includesTask(task))
         readonly property var goalTasks: tasks.filter(task => !!task.goal)
         readonly property var otherTasks: tasks.filter(task => !task.goal)

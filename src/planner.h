@@ -213,6 +213,7 @@ private:
     QVariantMap checkedTaskState;  // day and rank before the check-off, for undo
     bool appendOccurrence(const QVariantMap &source, const QDate &date, int index, int *newId = nullptr);
     bool removeSessionsOf(int taskId); // hard-deletes a task's sessions and records tombstones (issue #34)
+    bool applySteps(int parentId, const QVariantList &steps); // issue #90: replace a task's child rows in the caller's transaction
     int seriesRoot(int id) const;
     QVariantMap seriesTail(int id) const;
     QVariantList scopedTasks(int id, int scope) const;
