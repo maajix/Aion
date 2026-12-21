@@ -75,6 +75,9 @@ GridLayout {
         id: setting
         property string label
         property string description
+        // Issue #88: a caller that needs to reach the description line (the
+        // notification status, for instance) names it instead of rebuilding the row.
+        property string descriptionObjectName
         default property alias control: slot.data
         Layout.fillWidth: true
         spacing: 0
@@ -106,6 +109,7 @@ GridLayout {
                 }
                 Label {
                     visible: !!text
+                    objectName: setting.descriptionObjectName
                     Layout.fillWidth: true
                     text: setting.description
                     color: preferences.shell.muted
@@ -534,6 +538,68 @@ GridLayout {
                 onToggled: {
                     preferences.saveIntervals()
                     checked = preferences.intervalDraft.askBetweenIntervals === true
+                }
+            }
+        }
+    }
+
+    // Issue #88: desktop reminders. One section, three switches and a line saying
+    // how messages reach this desktop — no separate window anywhere in the app.
+    Section {
+        objectName: "notificationsSection"
+        title: qsTr("Notifications")
+        icon: "bell"
+
+        Setting {
+            label: qsTr("Desktop notifications")
+            description: qsTr("A message when a focus run ends, and when a planned start time arrives.")
+            Toggle {
+                objectName: "notificationsEnabled"
+                checked: preferences.settings.notifications
+                Accessible.name: qsTr("Desktop notifications")
+                onToggled: preferences.settings.save("notifications", !preferences.settings.notifications)
+            }
+        }
+
+        Setting {
+            label: qsTr("Start time reminder")
+            description: qsTr("One message at the clock a task is planned for, while it is still open.")
+            Toggle {
+                objectName: "startReminderToggle"
+                checked: preferences.settings.startReminder
+                Accessible.name: qsTr("Start time reminder")
+                onToggled: preferences.settings.save("startReminder", !preferences.settings.startReminder)
+            }
+        }
+
+        Setting {
+            label: qsTr("One minute before focus ends")
+            description: qsTr("A short warning one minute ahead — of the estimate in free focus, of the last break in an interval run.")
+            Toggle {
+                objectName: "focusWarningToggle"
+                checked: preferences.settings.focusWarning
+                Accessible.name: qsTr("One minute before focus ends")
+                onToggled: preferences.settings.save("focusWarning", !preferences.settings.focusWarning)
+            }
+        }
+
+        Setting {
+            label: qsTr("Status")
+            description: preferences.shell.notificationChannel?.status ?? ""
+            descriptionObjectName: "notificationStatus"
+        }
+
+        Setting {
+            label: qsTr("Start Aion at login")
+            description: qsTr("Writes one autostart entry to ~/.config/autostart/aion.desktop and removes it again when switched off. In Hyprland, add exec-once = aion to hyprland.conf instead if you prefer that.")
+            Toggle {
+                objectName: "autostartToggle"
+                enabled: !!preferences.shell.autostartEntry && preferences.shell.autostartEntry.supported
+                checked: preferences.shell.autostartEntry?.enabled === true
+                Accessible.name: qsTr("Start Aion at login")
+                onToggled: {
+                    preferences.shell.autostartEntry.setEnabled(!preferences.shell.autostartEntry.enabled)
+                    checked = preferences.shell.autostartEntry?.enabled === true
                 }
             }
         }

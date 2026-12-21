@@ -105,6 +105,15 @@ public:
                                               bool askBetweenIntervals);
     QVariantMap focusIntervalSettings() const;
 
+    // Issue #88: the notification de-duplication store (schema 9). Claiming a
+    // kind for a task succeeds exactly once — that is what keeps a start reminder
+    // or a focus report from repeating across ticks, restarts and timezone
+    // switches. Releasing is how a new focus phase re-arms the report for the
+    // cycle it begins; `forgetNotificationsBefore` drops yesterday's claims.
+    bool claimNotification(const QString &kind, int taskId, const QString &day);
+    void releaseNotification(const QString &kind, int taskId);
+    void forgetNotificationsBefore(const QString &day);
+
     // Test support: shifts the clock the interval engine measures against so
     // a suite can walk whole intervals without waiting. Only the interval
     // layer reads it — every other timestamp stays on the wall clock.
@@ -161,6 +170,10 @@ signals:
     void backupsChanged();
     void restartRequested();
     void focusIntervalChanged();
+    // Issue #88: an interval run has reached its end — the closing long break of
+    // a cycle, or a run stopped by hand. Carries title, minutes and mode so the
+    // message can be worded without reading the database again.
+    void focusRunEnded(const QVariantMap &info);
 
 private slots:
     // Advances the focus-interval state machine against its target timestamps;
@@ -188,6 +201,9 @@ private:
     bool startFocusPhase(const QString &phase, qint64 at);
     void endFocusIntervals();
     qint64 focusNow() const;
+    // Issue #88: the wording data for one finished run — title, whole minutes of
+    // booked focus time, and the mode the run was in.
+    QVariantMap focusRunReport(const QVariantMap &state) const;
     qint64 clockOverride = -1;
     bool updateDone(int id, bool done, bool rehome = true);
     void bookScheduledTime(const QVariantMap &task);
