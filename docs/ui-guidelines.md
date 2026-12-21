@@ -247,6 +247,20 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   such labels: `Text.ElideNone` is **3**, so `verify(!label.elide)` fails on correctly wrapped text —
   compare against the enum (`compare(label.elide, Text.ElideNone)`).
 
+## State and persistence
+
+- **A persistent gate value needs a write path and a once-per-period test.** The week-carry hint
+  (#82) read `seenWeek` from `devicePreferences` to bound itself to one ask per week — but nothing
+  ever saved it, so with open carry-overs the banner asked again on every start: a reader without a
+  writer is decoration, not a gate. Showing the hint now stamps the current Monday into
+  `seenWeek`, and visibility compares against the value as it stood at launch (`seenWeekAtLaunch`)
+  — comparing against the live preference instead would hide the banner mid-session and strand the
+  undo that brings it back. Rule: every persistent seen-marker or timestamp that bounds a
+  repetition gets its write path on the trigger itself, a deliberate reference value for the
+  comparison (as-of-open vs live is a decision, not an accident), and a test with both halves — a
+  second call inside the same period stays quiet, the first in the following period fires again
+  (`weekCarryHintUi` pins exactly this pair).
+
 ## Overflow and elision
 
 - **The goal chip has one width ladder, in `GoalChip.qml`.** Full name → elided at a word boundary
@@ -346,6 +360,19 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   card. Do not reach for a shader shadow here.
 - **Pickers use a fixed-column grid.** Goal colours: `columns: 6`, equal cells, 8px gap, custom "+"
   last. Selection is a 2px ring offset 2px, never a size change.
+- **Every access path to an action carries the same state gate.** The overdue move menu (#82) was
+  wired on every task card: done and future rows raised a right-click `PlannerPopup` offering *Auf
+  heute/morgen verschieben* — moves that never fit those cards — while the hover buttons for the
+  same two moves were correctly gated. The fix binds one condition, `!compact &&
+  planner.isOverdue(task)`, to both hover buttons and the right-click `TapHandler`'s `enabled`, and
+  re-checks it in `openTaskMoveMenu`, so no route — hover, context menu, key — opens an action for
+  an object it is wrong for. Rule: one visibility condition per action, shared by every entry
+  point, plus a guard in the open routine itself (a visibility binding describes where something
+  may appear; only the handler decides whether it does), tested in both directions — present and
+  working on a matching object, absent or refused on a non-matching one (`overdueDirectActionsUi`
+  asserts the handler disabled *and* the menu refused for today/future/done cards). Sibling of the
+  choice-dialog rule under Dialogs: there an ungated opener turns a no-op into a modal blocker;
+  here it puts wrong actions under the pointer.
 
 ### Traps when writing these components
 
