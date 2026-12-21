@@ -79,6 +79,25 @@ it is a list of the ways this interface specifically fails.
   popup's own Escape handling while focus is inside it, and these dialogs do not move focus on open.
   Pair them with a window-level `Shortcut { sequence: "Escape"; enabled: dialog.visible; … }` (and
   keep `closePolicy` including `CloseOnPressOutside`) so the keyboard route matches the mouse one.
+- **A dialog that trims its content to the window decides against explicit window-derived bounds,
+  never against its own or parent geometry.** `UpdateNotesDialog` (issue #92) takes `maxHeight` and
+  `maxWidth` from Main.qml's window size: measuring its own height or the popup placement instead
+  lets placement feed back into what it decided to show. And "always fits" includes the window being
+  shrunk while open — re-run the fit on `onMaxHeightChanged` / `onMaxWidthChanged`, which may trim
+  further or reveal hidden points again. And "fits" means *visible* clearance, not mathematical
+  non-overflow: at 560×530 the first build left ~5 px between the last bullet and the footer box —
+  inside the panel, but it reads as clipped in the screenshot. Reserve real breathing room (28 px
+  here) and assert the rendered relation in a test (content column bottom ≤ footer top via
+  `mapToItem`), not just dialog height ≤ window height.
+- **A dialog whose button set varies with content declares its own `footer: DialogButtonBox` and sets
+  `height` explicitly.** Buttons declared as plain children of a Basic-style PlannerDialog joined
+  neither the stock footer box nor a visible row (the box stayed height 0 and invisible while the
+  button existed in the object tree), and implicit content sizing under a custom footer cannot be
+  trusted — an "always fits" dialog must set its own height from the same measurements that decided
+  the trim. Give the box real insets per the first rule in this section, and put
+  **`PlannerButton`s in it, never plain `Button`s**: the Basic style paints no hover feedback on a
+  bare Button (a modal-footer screenshot with the pointer resting on "Done" was pixel-identical to
+  the un-hovered one), and an unstyled box beside the app's themed buttons reads as unfinished.
 - **Destructive confirmations explain themselves** in a muted line under the title ("Time logged to
   deleted occurrences is removed too.") rather than relying on the button label alone.
 
@@ -104,6 +123,14 @@ it is a list of the ways this interface specifically fails.
   rail `Layout.fillWidth: stacked` with margins matching the content column when stacked. Manual
   check: open a task at a 560px-wide window — details stack under the notes, nothing clipped; at
   ≥720px the layout is unchanged.
+- **Qt 6.8's `TextMetrics` measures a single line — there is no `wrapMode`.** Assigning
+  `wrapMode:` to it fails at load, and reading `width`/`height` off long text yields the unwrapped
+  one-line box, so an "always fits, never scrolls" surface that budgets from it under-counts every
+  wrapped bullet. Simulate greedy wrapping instead: measure per-word advances with `TextMetrics`,
+  accumulate them against exactly the width the real label will get (content width minus dot and
+  gap), multiply line count by a matching `FontMetrics.height` — and keep the layout's spacing in one
+  shared property that both the fit calculation and the `ColumnLayout` read, so metrics and rendered
+  rows cannot drift apart (issue #92, `UpdateNotesDialog.qml`).
 - **Alignment to a column means that column's edge.** A row of weekday chips has to start at the
   field column's `x` and span it, not at the container's content margin — anchoring to the wrong
   reference looks close enough in one size and visibly ragged in another.
@@ -389,12 +416,22 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
 - **`ItemDelegate`'s `text` and `checked` are final.** Redeclaring either in a delegate subclass fails
   at load with `Cannot override FINAL property`, and the whole window refuses to appear; name the row's
   own properties something else (`label`, `selected`).
+- **`Popup.contentWidth` / `contentHeight` are final too.** The same trap one level up: a Popup-derived
+  component that declares its own `contentWidth` fails at load with `Cannot override FINAL property`,
+  and the error surfaces far from home — every screen instantiating it reports only
+  `Type X unavailable`. Name local sizing properties differently (`bodyWidth`).
 - **An `id` inside a popup shadows a root property of the same name** for every binding in the file —
   `readonly property var taskChoices` became a `QQuickListView` once a `ListView { id: taskChoices }`
   was added below it. Give inner items distinct ids.
 - **A `Rectangle` with no `color` is white**, so a separator or shadow slab drawn as a bare
   `Rectangle { color: Theme.border }` in a themed popup reads as a white bar. Set the colour in the
   declaration, and give overlay slabs `"transparent"` until they are positioned.
+- **A `Rectangle` pill around a label must take its width from that label.** Rectangles do not size
+  to their children: the timeline's pre-release badge had `height: 18` and no width, so it measured 0
+  wide while its centred `Label` painted over whatever sat left of it — „21.12.2026" collided with
+  „Vorabversion" in every pre-release row (issue #92 matrix). Bind `width: theLabel.implicitWidth`
+  (a Label's implicit width already includes its side padding) and assert the pill sits right of its
+  neighbour in a test, not just that the tag text exists.
 - **Layout children have margins, not padding.** `Layout.leftPadding` does not exist and fails at load
   with `Cannot assign to non-existent property`; per-item spacing adjustments are `Layout.leftMargin`
   (which, unlike a bare gap, also counts towards the layout's implicit width).
@@ -513,6 +550,14 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   `"An estimate must be between 0 and 1440 minutes."` twice (caught reviewing #70) — harmless while both
   copies agree, but JSON keeps only the last, so the next edit to one copy diverges unnoticed. After
   touching `de.json`, check: `grep -oE '"[^"]*"[[:space:]]*:' src/de.json | sort | uniq -d`.
+- **Dates that follow the app's language setting get formatted in C++ with an explicit `QLocale`.**
+  `Qt.formatDate(date, Locale.LongFormat)` uses the *system* locale — a German UI running on an
+  English system rendered „Mon Dec 21 2026" in the update-notes modal (issue #92); no error, just the
+  wrong language. And `Date.prototype.toLocaleDateString(locale, opts)` with an options object throws
+  `Invalid date format` on this Qt/ICU path — a runtime exception inside a binding, so the label goes
+  blank. Rule: locale-sensitive strings leave the C++ service as finished text (`dateText`,
+  `dateShort`), formatted against a `QLocale` derived from the language preference; QML displays and
+  never localises data.
 
 ## The Omarchy shell plugin (`omarchy/plugin/`)
 
@@ -569,6 +614,10 @@ app's own screens — and it fails in ways the app does not:
   This is about `MouseArea`: a `HoverHandler` (and anything driven off it, like the priority-marker
   tooltip) does receive `QTest::mouseMove` offscreen and its state captures — set
   `QT_QUICK_CONTROLS_HOVER_ENABLED=1` in the harness environment as well (issue #84).
+- **A `Popup` is a QObject, not a QQuickItem.** `qobject_cast<QQuickItem *>` on a Dialog returns null
+  even while it is visible, and any tree walk from it finds nothing. Its complete visual tree — header,
+  content, footer as siblings — hangs off the item hosting `background`: start C++ walks at
+  `background->parentItem()`; `contentItem` alone misses header and footer (issue #92 test harness).
 - **A stub module has to reproduce the real one's contract, not just its names.** The plugin card's
   stand-in could not be a Controls `Pane` (`open` is final there, and the widget drives `open`), so it
   forwards its children through `default property alias` to an inner padded item; a stub that skips

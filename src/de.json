@@ -569,5 +569,10 @@
  "Start time reminder": "Erinnerung an Startzeit",
  "Starting now: %1 (%2–%3)": "Los geht’s: %1 (%2–%3)",
  "Status": "Status",
- "Writes one autostart entry to ~/.config/autostart/aion.desktop and removes it again when switched off. In Hyprland, add exec-once = aion to hyprland.conf instead if you prefer that.": "Schreibt einen Autostart-Eintrag nach ~/.config/autostart/aion.desktop und entfernt ihn beim Ausschalten wieder. Unter Hyprland stattdessen lieber exec-once = aion in die hyprland.conf schreiben."
+ "Writes one autostart entry to ~/.config/autostart/aion.desktop and removes it again when switched off. In Hyprland, add exec-once = aion to hyprland.conf instead if you prefer that.": "Schreibt einen Autostart-Eintrag nach ~/.config/autostart/aion.desktop und entfernt ihn beim Ausschalten wieder. Unter Hyprland stattdessen lieber exec-once = aion in die hyprland.conf schreiben.",
+ "What's New & History": "Neuerungen & Verlauf",
+ "New in %1": "Neu in %1",
+ "View full history": "Ganzen Verlauf ansehen",
+ "pre-release": "Vorabversion",
+ "Done": "Fertig"
 }

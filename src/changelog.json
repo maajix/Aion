@@ -1,0 +1,297 @@
+{
+  "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
+  "releases": [
+    {
+      "version": "0.1.6-rc11",
+      "date": "2026-12-21",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Geplante Blöcke lassen sich im Agenda-Raster ziehen und an der Unterkante in der Länge stauchen — mit Vorschau und einem Undo.",
+          "Klick auf eine freie Lücke im Raster legt dort sofort eine Aufgabe an: Titel tippen, Enter, fertig.",
+          "Der Fokus-Timer kann in Intervallen arbeiten (Pomodoro): Blöcke mit kurzen Pausen dazwischen, lange Pause nach dem vierten Intervall.",
+          "Mehrere Aufgaben auf einmal: Shift+Klick wählt Karten dazu, X, Delete und M erledigen, löschen oder verschieben die ganze Gruppe — als ein Undo.",
+          "Aion aus Terminal oder Skript steuern: aion add, done, focus und watch arbeiten live ins offene Fenster; der neue Omarchy-Bar-Widget zeigt die laufende Fokus-Sitzung.",
+          "Überfällige Aufgaben melden sich selbst: roter „Überfällig“-Chip, eine Zählzeile auf Home, und ein Klick bringt sie nach heute oder in die Inbox.",
+          "Aufgaben mit Priorität tragen einen Punkt vor dem Titel — auf Home, im Wochenplan und in der Inbox.",
+          "Desktop-Benachrichtigungen: „Fokus fertig“, ein „Los geht's“ zur geplanten Startzeit und optional eine Warnung eine Minute vorher.",
+          "Die App-Daten sind konsequent nur für dein eigenes Konto lesbar; eine zu offene Installation wird beim Start automatisch repariert."
+        ],
+        "en": [
+          "Planned blocks in the agenda can be dragged to a new start time and stretched or shrunk at their bottom edge — with a live preview and one undo.",
+          "Clicking an empty spot in the agenda grid creates a task right there: type a title, press Enter, done.",
+          "The focus timer can work in Pomodoro-style intervals: blocks with short breaks and a long break after every fourth interval.",
+          "Select several tasks at once: Shift+click adds cards, and X, Delete or M complete, remove or move the whole group — as a single undo.",
+          "Drive Aion from a terminal or script: aion add, done, focus and watch act on the open window live; the new Omarchy bar widget shows the running focus session.",
+          "Overdue work calls itself out: a red \"Overdue\" chip, a count line on Home, and one click moves it to today or into the Inbox.",
+          "Tasks marked as Priority now carry a marker dot before their title — on Home, in the week plan and in the Inbox.",
+          "Desktop notifications: \"Focus finished\", a \"Here we go\" reminder at a task's planned start, and an optional warning one minute before.",
+          "App data is now strictly readable only by your own account; an installation left too open is repaired automatically on start."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc8",
+      "date": "2026-12-18",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Windows-Vorschau: Aion gibt es als portables ZIP und Installer für Windows x86-64; der Updater wählt das passende Paket je Plattform.",
+          "Der Sync-Relay läuft jetzt standalone: aion-syncserver-linux-x86_64.tar.zst braucht weder Aion noch ein installiertes Qt.",
+          "Koppelungs-Fix am Relay: Server mit nur einem Gerät behalten ihre Daten, ein neuer Relay wird vor dem Koppeln sauber vorbelegt."
+        ],
+        "en": [
+          "Windows preview: Aion ships as a portable ZIP and installer for Windows x86-64, and the updater picks the right package per platform.",
+          "The sync relay runs standalone now: aion-syncserver-linux-x86_64.tar.zst needs neither Aion nor a system Qt.",
+          "Pairing fix on the relay: servers with a single device keep their data, and a new relay is seeded deterministically before pairing."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc5",
+      "date": "2026-12-17",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Geräte-Synchronisation, Phase 2: ein LAN-Relay mit Geräte-Koppelung, Push/Pull mit last-write-wins und einer Sync-Statusansicht in den Einstellungen.",
+          "Menüs-Highlight-Fix: fokussierte Menüs und Ziel-Dropdowns markieren nicht mehr zwei Zeilen zugleich."
+        ],
+        "en": [
+          "Device sync, phase 2: a LAN relay with device pairing, push/pull with last-writer-wins merging and a sync status view in Settings.",
+          "Menu highlight fix: focused menus and goal dropdowns no longer highlight two rows at once."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc4",
+      "date": "2026-12-16",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Grundlage für die Geräte-Synchronisation: Änderungen tragen Zeitstempel, Löschungen werden protokolliert, und die Aufgabenreihenfolge nutzt fraktionale Schlüssel.",
+          "Die Datenbank wechselt zu Schema v7 — Aion legt vor dem ersten Start automatisch ein Backup an.",
+          "Einzige Auswahl-Markierung: Ziellisten in Aufgaben-Bearbeitung und Befehlspalette leuchten nicht mehr doppelt."
+        ],
+        "en": [
+          "Groundwork for syncing between devices: changes carry timestamps, deletions are recorded, and task order uses fractional keys.",
+          "The database moves to schema v7 — Aion takes an automatic backup before the first start.",
+          "Single selection highlight: goal rows in the task editor and the command palette no longer light up two rows at once."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc3",
+      "date": "2026-12-15",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Das Schnellerfassungsfeld zeigt jetzt deutlich, wann es die Tastatur hat.",
+          "Helles Theme: gestrichelte Feldumrandung und Platzhaltertext erreichen ihre Kontrastziele."
+        ],
+        "en": [
+          "The quick-capture field now shows a visible focus state.",
+          "Light theme contrast: the dashed field border and placeholder text reach their contrast targets."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc2",
+      "date": "2026-12-15",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Das Schnellerfassungsfeld zeigt jetzt deutlich, wann es die Tastatur hat."
+        ],
+        "en": [
+          "The quick-capture field now shows a visible focus state."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc1",
+      "date": "2026-12-14",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Geplante Blöcke im Kalender: Aufgaben mit Startzeit und Dauer erscheinen als konturierte Blöcke in Tages- und Wochenansicht.",
+          "Abhaken bucht die Zeit: Die Aufgabe wird von der Startzeit bis zum Ende der Schätzung gebucht, Undo entfernt die Buchung wieder."
+        ],
+        "en": [
+          "Scheduled blocks in the calendar: tasks with a start time and duration show as outlined blocks in the day and week views.",
+          "Check-off books time: checking off such a task logs its planned window, and Undo removes the booking."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5",
+      "date": "2026-12-14",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Automatische Backups: Aion sichert die Planungsdaten einmal täglich beim ersten Start und vor jedem Update, das die Datenbank ändert.",
+          "Neuer Abschnitt „Datensicherung“ in den Einstellungen: Backup anlegen, Schnappschüsse durchsehen, wiederherstellen und den Backup-Ordner öffnen.",
+          "Die Inbox ersetzt „Ungeplant“: live Zähler in der Navigation, Taste I, und oben erfassen — Enter legt die Aufgabe ab, der Toast bietet Undo.",
+          "Natürliche Datums- und Zeiterfassung auf Deutsch und Englisch: „Zahnarzt morgen 9:30“, „Standup 7 uhr“, „17.12.“ — erkanntes wird im Feld markiert.",
+          "Feinschliff: Kalender-Wochenkopf ohne „N done“-Pill, Aufgaben-Bearbeitung stapelt auf schmalen Fenstern, und der Experiment-Kanal zeigt jetzt auch rc-Vorabversionen."
+        ],
+        "en": [
+          "Automatic backups: Aion snapshots your planner data once a day on first start and before every update that changes the database.",
+          "New Data backup section in Settings: create a backup, browse snapshots, restore one and open the backup folder.",
+          "The Inbox replaces \"Unscheduled\": live counter in the navigation, an I shortcut, and capture at the top — Enter files the task, the toast offers Undo.",
+          "Natural date and time capture in German and English: \"dentist tomorrow 9:30\", \"Standup 7 uhr\", \"17.12.\" — recognized parts are highlighted in the field.",
+          "Polish: calendar week header without the \"N done\" pill, the task editor stacks its columns on narrow windows, and the experimental channel now offers rc pre-releases."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5-rc9",
+      "date": "2026-12-13",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Schnellerfassung: jeder erkannte Teil der Zeile wird hervorgehoben, wo immer er steht.",
+          "Vorangestellte Zeiten („13 Uhr Zahnarzt am Dienstag“) und nackte Stunden nach „um“ werden verstanden.",
+          "Die Tages-/Zeit-Chips unter dem Erfassungsfeld sind entfallen — die Hervorhebung ersetzt sie."
+        ],
+        "en": [
+          "Quick capture: every recognized part of the line is now highlighted, wherever it sits.",
+          "Leading times (\"13 Uhr dentist on Tuesday\") and bare hours after \"um\" are understood.",
+          "The day/time chip bar under the capture field is gone — the highlighting replaces it."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5-rc8",
+      "date": "2026-12-13",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Der „N done“-Pill im Kalender-Wochenkopf ist entfallen — er zählte nur Alt-Daten und war fast immer falsch."
+        ],
+        "en": [
+          "The \"N done\" pill in the calendar week header is removed — it counted only legacy data and was almost always wrong."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5-rc7",
+      "date": "2026-12-13",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Schnellerfassung versteht Datumsangaben und Zeiten: „morgen 9:30“ getippt, und die Aufgabe ist für dich geplant.",
+          "Inbox-Feinschliff: Erfassungsfeld und Layout auf dem Seitenraster.",
+          "Aufgaben-Bearbeitung: Die Detail-Spalte folgt jetzt der Dialogbreite des Themes."
+        ],
+        "en": [
+          "Quick capture understands dates and times: type \"tomorrow 9:30\" and the task is scheduled for you.",
+          "Inbox polish: capture field and layout refinements on the page rhythm.",
+          "Task editor: the dialog stack width now follows the theme's dialog width."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5-rc6",
+      "date": "2026-12-13",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Die Ziel-Auswahl in der Schnellerfassung markiert nur noch eine Zeile auf einmal.",
+          "Der Inbox-Zähler in der Navigation ist jetzt ein sauber runder Kreis mit mittiger Zahl."
+        ],
+        "en": [
+          "The quick-capture goal picker highlights only one row at once.",
+          "The Inbox count pill in the navigation is a proper circle with the number centred."
+        ]
+      }
+    },
+    {
+      "version": "0.1.5-rc5",
+      "date": "2026-12-11",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Inbox: Das Schnellerfassungsfeld sitzt jetzt unter seiner Überschrift auf dem Seitenraster.",
+          "Erster Release-Kandidat im neuen rc-Namensschema — Vorabversionen erscheinen nur im Experiment-Kanal."
+        ],
+        "en": [
+          "Inbox: the quick-capture field now sits under its heading on the page rhythm.",
+          "First release candidate in the new rc naming scheme — pre-releases appear on the experimental channel only."
+        ]
+      }
+    },
+    {
+      "version": "0.1.4",
+      "date": "2026-12-04",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Stabile Arch- und Omarchy-Builds bieten „Update installieren“ für signierte Releases — pacman verifiziert im Terminal, Aion öffnet nach Fokus oder Bearbeitung wieder auf.",
+          "„Nach Updates suchen“ kann die Releasedateien neu einlesen, wenn schon ein Update gelistet ist."
+        ],
+        "en": [
+          "Stable Arch and Omarchy builds offer \"Install update\" for signed releases — pacman verifies in the terminal, and Aion reopens after any focus session or edit.",
+          "\"Check for updates\" can refresh the release files when an update is already listed."
+        ]
+      }
+    },
+    {
+      "version": "0.1.3",
+      "date": "2026-12-04",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Wiederkehrende Aufgaben bekommen Startzeit und Dauer; bei Wochenserien lassen sich einzelne Tage über „Wochentage anpassen“ überschreiben.",
+          "Aion prüft beim Start und einmal täglich im Hintergrund auf Updates."
+        ],
+        "en": [
+          "Recurring tasks get a start time and duration; for weekly series, \"Customize weekdays\" overrides either value on selected days.",
+          "Aion checks for updates at startup and once a day while it is open."
+        ]
+      }
+    },
+    {
+      "version": "0.1.2",
+      "date": "2026-12-01",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Update-Kanäle: unter Einstellungen → Updates Stabile oder Experimentell wählen; das App-Menü markiert verfügbare neue Releases.",
+          "Das App-Menü nutzt jetzt ein Hamburger-Symbol und öffnet direkt mit seinen Aktionen.",
+          "UI-Highlights verwenden das Violett aus Aions Logo, mit Abstufungen für helles und dunkles Theme."
+        ],
+        "en": [
+          "Update channels: choose Stable or Experimental in Settings → Updates; the app menu marks an available new release.",
+          "The app menu now uses a hamburger icon and opens directly to its actions.",
+          "UI highlights now use the violet from Aion's logo, with shades for light and dark themes."
+        ]
+      }
+    },
+    {
+      "version": "0.1.1",
+      "date": "2026-12-01",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Aion gibt es jetzt auch als x86-64 Flatpak für Linux-Desktops mit Flatpak-Unterstützung."
+        ],
+        "en": [
+          "Aion now ships as an x86-64 Flatpak for Linux desktops with Flatpak support."
+        ]
+      }
+    },
+    {
+      "version": "0.1.0",
+      "date": "2026-12-01",
+      "prerelease": false,
+      "items": {
+        "de": [
+          "Erstveröffentlichung: Aion ist ein lokal-first Planer für Linux mit Wochen-Aufgabenboard, Fokus-Timer und Berichten darüber, wo die Zeit hing."
+        ],
+        "en": [
+          "First release: Aion is a local-first Linux planner with a weekly task board, a focus timer and reports on where your time went."
+        ]
+      }
+    }
+  ]
+}

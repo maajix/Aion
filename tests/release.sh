@@ -12,10 +12,12 @@ declare -a FAILED=()
 pass=0
 
 # setup_repo <dir>: main with VERSION 0.1.4, pkgbuild/PKGBUILD and tag v0.1.4;
-# experimental one commit ahead of main.
+# experimental one commit ahead of main. src/changelog.json carries an entry for every
+# version the checks below release, so the notes guard (issue #92) passes unless a test
+# deliberately removes it.
 setup_repo() {
     local dir=$1
-    mkdir -p "$dir/bin" "$dir/pkgbuild"
+    mkdir -p "$dir/bin" "$dir/pkgbuild" "$dir/src"
     git init -q -b main "$dir"
     git -C "$dir" config user.email release-tests@example.invalid
     git -C "$dir" config user.name "Release Tests"
@@ -24,6 +26,30 @@ setup_repo() {
     cp "$RELEASE" "$dir/bin/release"
     printf '0.1.4\n' >"$dir/VERSION"
     printf 'pkgver=0.1.4\npkgrel=3\n' >"$dir/pkgbuild/PKGBUILD"
+    cat >"$dir/src/changelog.json" <<'JSON'
+{
+  "releases": [
+    { "version": "0.3.0", "date": "2026-01-01", "prerelease": false,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.3.0-experimental.4", "date": "2025-12-01", "prerelease": true,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.2.0", "date": "2025-11-01", "prerelease": false,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.2.0-rc1", "date": "2025-10-01", "prerelease": true,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.1.7-rc1", "date": "2025-09-01", "prerelease": true,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.1.6-experimental.3", "date": "2025-08-01", "prerelease": true,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.1.6-rc1", "date": "2025-07-01", "prerelease": true,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.1.5", "date": "2025-06-01", "prerelease": false,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } },
+    { "version": "0.1.4", "date": "2025-05-01", "prerelease": false,
+      "items": { "de": ["Hinweis"], "en": ["Note"] } }
+  ]
+}
+JSON
     git -C "$dir" add -A && git -C "$dir" commit -q -m "seed main" && git -C "$dir" tag v0.1.4
     git -C "$dir" checkout -q -b experimental
     printf '0.1.5-experimental.1\n' >"$dir/VERSION"
@@ -131,6 +157,38 @@ run_release "$T" --dry-run 0.2.9
 expect "stable below experimental preview rejected" 1 "at least 0.3.0"
 run_release "$T" --dry-run 0.3.0
 expect "stable matching experimental preview accepted" 0 "pkgver  -> 0.3.0 (pkgrel=1)"
+
+# --- a release without a changelog entry is rejected (issue #92) -----------------------
+T=$TMP/rc-no-notes; setup_repo "$T"
+cat >"$T/src/changelog.json" <<'JSON'
+{ "releases": [ { "version": "0.1.4", "date": "2025-05-01", "prerelease": false,
+  "items": { "de": ["Hinweis"], "en": ["Note"] } } ] }
+JSON
+git -C "$T" commit -qam "drop future notes"
+run_release "$T" --dry-run 0.1.6-rc1
+expect "rc without a changelog entry rejected" 1 "no entry for 0.1.6-rc1"
+
+# --- the same guard covers stable releases from main ------------------------------------
+git -C "$T" checkout -q main   # main still carries the full seed — drop it here too
+cat >"$T/src/changelog.json" <<'JSON'
+{ "releases": [ { "version": "0.1.4", "date": "2025-05-01", "prerelease": false,
+  "items": { "de": ["Hinweis"], "en": ["Note"] } } ] }
+JSON
+git -C "$T" commit -qam "drop future notes (main)"
+run_release "$T" --dry-run 0.1.5
+expect "stable without a changelog entry rejected" 1 "no entry for 0.1.5"
+
+# --- a missing file is an error, not a silent pass ---------------------------------------
+rm -rf "$T/src"
+git -C "$T" commit -qam "drop changelog"
+run_release "$T" --dry-run 0.1.5
+expect "missing src/changelog.json rejected" 1 "src/changelog.json is missing"
+
+# --- entries must match exactly: prerelease notes do not cover the stable release -------
+T=$TMP/rc-prefix-only; setup_repo "$T"   # has 0.1.6-rc1 and 0.1.6-experimental.3, no plain 0.1.6
+git -C "$T" checkout -q main
+run_release "$T" --dry-run 0.1.6
+expect "prerelease entries do not cover stable" 1 "no entry for 0.1.6"
 
 echo
 if ((${#FAILED[@]})); then

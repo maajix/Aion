@@ -13,6 +13,9 @@
     <file>ClockTime.mjs</file>
     <file>de.json</file>
     <file>DateField.qml</file>
+    <file>changelog.json</file>
+    <file>UpdateNotesDialog.qml</file>
+    <file>ChangelogTimeline.qml</file>
     <file>LineIcon.qml</file>
     <file>IconPaths.mjs</file>
     <file>PlannerButton.qml</file>
