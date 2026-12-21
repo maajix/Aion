@@ -1,9 +1,12 @@
 #include "controlchannel.h"
 #include "appdata.h"
+#include "autostart.h"
 #include "localizer.h"
+#include "notifier.h"
 #include "planner.h"
 #include "devicepreferences.h"
 #include "releaseupdates.h"
+#include "reminders.h"
 #include "syncengine.h"
 
 #include <QApplication>
@@ -20,6 +23,7 @@
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <QTextStream>
+#include <QTimer>
 #include <QWindow>
 #include <memory>
 
@@ -126,9 +130,17 @@ int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const Q
     DevicePreferences preferences(directory + "/preferences.ini");
     ReleaseUpdates releaseUpdates(app.applicationVersion());
     SyncEngine syncEngine(&planner);
+    // Issue #88: desktop reminders. The channel decides where a message goes, the
+    // service decides whether one is due; both are handed to QML for the settings
+    // section and driven by a minute ticker below.
+    Notifier notifier;
+    Autostart autostart;
+    Reminders reminders(&planner, &notifier, &preferences);
     QQmlApplicationEngine engine;
     engine.addImportPath(QStringLiteral("qrc:/"));
-    engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)}});
+    engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)},
+                                 {"notificationChannel", QVariant::fromValue(&notifier)},
+                                 {"autostartEntry", QVariant::fromValue(&autostart)}});
     auto *context = engine.rootContext();
     context->setContextProperty("planner", &planner);
     context->setContextProperty("syncEngine", &syncEngine);
@@ -154,6 +166,19 @@ int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const Q
     });
     QObject::connect(focusTimer, &QWindow::visibleChanged, &tray, &QSystemTrayIcon::setVisible);
     tray.setVisible(focusTimer->isVisible());
+
+    // Issue #88: the fallback path uses this very icon rather than a second one,
+    // and a button in a message raises the window through the same route as the
+    // tray menu. The ticker is what notices a planned start time or a free run
+    // that has reached its estimate; interval runs report themselves.
+    notifier.setTrayIcon(&tray);
+    QObject::connect(&reminders, &Reminders::raiseRequested, window, showWindow);
+    QTimer reminderTicker;
+    reminderTicker.setInterval(60 * 1000);
+    reminderTicker.setTimerType(Qt::CoarseTimer);
+    QObject::connect(&reminderTicker, &QTimer::timeout, &reminders, [&reminders] { reminders.scan(); });
+    reminderTicker.start();
+    reminders.scan();
 
     // Control channel for `aion <command>` while this instance holds the lock.
     // Declared after the window so it is torn down before the QML engine; a

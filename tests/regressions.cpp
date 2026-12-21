@@ -1,8 +1,11 @@
+#include "autostart.h"
 #include "controlchannel.h"
 #include "devicepreferences.h"
 #include "localizer.h"
+#include "notifier.h"
 #include "planner.h"
 #include "releaseupdates.h"
+#include "reminders.h"
 #include "syncengine.h"
 #include "syncserver/relayserver.h"
 
@@ -155,6 +158,55 @@ int headSchemaVersion()
     return static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version"));
 }
 
+// --- issue #88: notification helpers ---------------------------------------
+// A Notifier that never reaches for a real daemon: it records every message it
+// would have shown and reports success or failure per channel, so both the
+// trigger logic and the fallback chain can be tested headlessly. The seams are
+// exactly the ones the production class uses for its own channels.
+class RecordingNotifier : public Notifier {
+public:
+    struct Message {
+        QString summary;
+        QString body;
+        QVariantList actions;
+        int replacesId = 0;
+    };
+
+    RecordingNotifier() : Notifier(nullptr) {}
+
+    QList<Message> messages;
+    bool busConnected = true;   // haveSessionBus(): is a session bus reachable at all
+    bool busDelivers = true;    // sendOnBus(): does the daemon accept Notify?
+    bool trayPresent = false;   // trayUsable(): is a desktop tray there?
+    bool trayDelivers = true;   // sendViaTray(): does showMessage() get through?
+    int busAttempts = 0;
+    int trayAttempts = 0;
+    int lastSentId = 0;      // the id the base class would have tracked for replaces_id
+
+protected:
+    bool haveSessionBus() const override { return busConnected; }
+    bool trayUsable() const override { return trayPresent; }
+    int sendOnBus(const QString &summary, const QString &body,
+                  const QVariantList &actions, int replacesId) override {
+        ++busAttempts;
+        if (!busDelivers)
+            return -1;
+        messages.append({summary, body, actions, replacesId});
+        lastSentId = nextId;
+        return nextId++;
+    }
+    bool sendViaTray(const QString &summary, const QString &body) override {
+        ++trayAttempts;
+        if (!trayDelivers)
+            return false;
+        messages.append({summary, body, {}, 0});
+        return true;
+    }
+
+private:
+    int nextId = 1000;
+};
+
 QQuickItem *visibleItem(QQuickItem *root, const std::function<bool(QQuickItem *)> &matches)
 {
     if (!root->isVisible())
@@ -268,6 +320,12 @@ QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, De
     engine.rootContext()->setContextProperty("planner", &planner);
     SyncEngine syncCtx1(&planner); // inert while unpaired
     engine.rootContext()->setContextProperty("syncEngine", &syncCtx1);
+    // Issue #88: the settings section reads its own notification channel and the
+    // autostart entry. Both stay idle here — no message is sent unless a test asks.
+    auto *channel = new Notifier(&engine);
+    auto *startup = new Autostart(&engine);
+    engine.setInitialProperties({{"notificationChannel", QVariant::fromValue(channel)},
+                                 {"autostartEntry", QVariant::fromValue(startup)}});
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return nullptr;
@@ -467,6 +525,28 @@ private slots:
     // card that carries one, quiet in compact and done views, announced to
     // screen readers in de and en, never changing the card's height.
     void priorityMarkerUi();
+
+    // Issue #88: desktop notifications for focus end and start-time reminders.
+    // Migration of the notified(kind, task, day) table both ways, the trigger
+    // logic per focus mode (Frei counts up to its estimate; Intervalle reports
+    // only when the whole run ends), the de-duplication across late ticks,
+    // timezone switches and restarts, the fallback chain without a daemon, and
+    // the settings section with its complete German dictionary coverage.
+    void notifiedTableOnFreshSchema();
+    void notifiedTableMigratesFromVersionEight();
+    void freeFocusWarnsAtTargetAndFiresOnce();
+    void freeFocusWithoutEstimateStaysSilent();
+    void freeManualStopStaysSilent();
+    void intervalRunReportsCycleEndNotIntervalEdges();
+    void intervalManualStopReportsRunEnd();
+    void startReminderFiresOnceAtPlannedClock();
+    void startReminderIgnoresDoneTasksAndMissedWindows();
+    void timezoneSwitchRefiresNothing();
+    void notificationActionRoutesToPlannerRoutines();
+    void notifierFallbackChainNeverRetries();
+    void autostartFileLifecycle();
+    void notificationSettingsSectionUi();
+    void germanTranslationsCoverNotificationStrings();
 
     // Control channel (issue #79)
     void controlChannelSocketPermissionsAndPath();
@@ -6701,6 +6781,600 @@ void Regressions::priorityMarkerUi()
     QTRY_COMPARE(priorityMarkerName(window, ordinaryId), QString::fromUtf8("Priorität"));
 
     delete engine;
+}
+
+// --- issue #88: desktop notifications --------------------------------------
+//
+// Trigger 1 reports the natural end of focus per mode, trigger 2 the planned
+// start time of today's open tasks; both de-duplicate through the notified
+// table (migration 8→9) and reach the user over Notifier's channel chain.
+
+void Regressions::notifiedTableOnFreshSchema()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 9);
+
+    const auto columns = tableColumns(path, "notified");
+    QVERIFY2(columns.contains("kind") && columns.contains("task") && columns.contains("day"),
+             qPrintable(QStringLiteral("notified columns: %1").arg(columns.join(','))));
+
+    // The primary key is (kind, task): one row per kind and task until the
+    // service clears it; day is carried for the daily purge of start reminders.
+    QVERIFY(execute(path, "INSERT INTO notified(kind,task,day) VALUES('start',1,'2026-01-01')"));
+    QVERIFY2(!execute(path, "INSERT INTO notified(kind,task,day) VALUES('start',1,'2026-01-02')"),
+             "(kind, task) must be unique");
+    QVERIFY(execute(path, "INSERT OR IGNORE INTO notified(kind,task,day) VALUES('start',1,'2026-01-03')"));
+    QVERIFY(execute(path, "INSERT INTO notified(kind,task,day) VALUES('focusEnd',1,'2026-01-01')"));
+}
+
+void Regressions::notifiedTableMigratesFromVersionEight()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    {
+        Planner planner(path);
+        QVERIFY(planner.ready());
+        QVERIFY(planner.saveTask(0, {{"title", "Survivor"}, {"day", planner.today()}, {"estimate", 25}}));
+    }
+    // Rewind the file to exactly what version 8 left behind: no notified table.
+    QVERIFY(execute(path, "DROP TABLE notified"));
+    QVERIFY(execute(path, "PRAGMA user_version = 8"));
+
+    {
+        Planner planner(path);
+        QVERIFY(planner.ready());
+        QCOMPARE(static_cast<int>(rawScalar(path, "PRAGMA user_version", "user_version")), 9);
+        QVERIFY(tableColumns(path, "notified").contains("kind"));
+        const auto rows = rawRows(path, "SELECT title FROM tasks WHERE deleted = 0");
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first().toMap().value("title").toString(), QStringLiteral("Survivor"));
+    }
+}
+
+void Regressions::freeFocusWarnsAtTargetAndFiresOnce()
+{
+    QTemporaryDir directory;
+    const auto path = directory.filePath("planner.sqlite3");
+    Planner planner(path);
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Draft the release notes"}, {"day", planner.today()}, {"estimate", 25}}));
+    const int task = findRow(planner.tasks(), "title", "Draft the release notes").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = 0;
+    reminders.setNowSource([&now] { return now; });
+
+    QVERIFY(planner.startFocus(task));
+    now = planner.active().value("started").toLongLong();
+
+    // Well before the last minute: silence.
+    now += 23 * 60;
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+
+    // The one-minute warning — once, however often the ticker keeps running.
+    now += 60;
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+    QVERIFY(notifier.messages.first().summary.contains("Draft the release notes"));
+    reminders.scan();
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+
+    // The natural end of the run: title and planned minutes, with the way back in.
+    now += 60;
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 2);
+    const auto finished = notifier.messages.last();
+    QVERIFY(finished.summary.contains("Draft the release notes"));
+    QVERIFY(finished.summary.contains("25"));
+    QVERIFY(finished.actions.contains("open"));
+
+    // Late ticks, further scans and a display-zone change never repeat it.
+    now += 40 * 60;
+    reminders.scan();
+    QVERIFY(planner.setDisplayTimeZone("America/New_York"));
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 2);
+
+    // A run whose first tick already lands past the target reports the end only:
+    // a "one minute left" warning after the time is up would be wrong.
+    QVERIFY(planner.saveTask(0, {{"title", "Late to the party"}, {"day", planner.today()}, {"estimate", 10}}));
+    const int late = findRow(planner.tasks(), "title", "Late to the party").value("id").toInt();
+    RecordingNotifier again;
+    Reminders lateReminders(&planner, &again, &preferences);
+    lateReminders.setNowSource([&now] { return now; });
+    QVERIFY(planner.startFocus(late));
+    now = planner.active().value("started").toLongLong() + 30 * 60;
+    lateReminders.scan();
+    QCOMPARE(again.messages.size(), 1);
+    QVERIFY(again.messages.first().summary.contains("Late to the party"));
+}
+
+void Regressions::freeFocusWithoutEstimateStaysSilent()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    // No estimate, no target time: Frei counts up, so nothing can be predicted.
+    QVERIFY(planner.saveTask(0, {{"title", "Open ended"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Open ended").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = 0;
+    reminders.setNowSource([&now] { return now; });
+
+    QVERIFY(planner.startFocus(task));
+    now = planner.active().value("started").toLongLong() + 6 * 3600;
+    reminders.scan();
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+}
+
+void Regressions::freeManualStopStaysSilent()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Stopped early"}, {"day", planner.today()}, {"estimate", 25}}));
+    const int task = findRow(planner.tasks(), "title", "Stopped early").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = 0;
+    reminders.setNowSource([&now] { return now; });
+
+    QVERIFY(planner.startFocus(task));
+    now = planner.active().value("started").toLongLong() + 5 * 60;
+    QVERIFY(planner.stopFocus(false));
+    reminders.scan();
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+}
+
+void Regressions::intervalRunReportsCycleEndNotIntervalEdges()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Pomodoro run"}, {"day", planner.today()}, {"estimate", 10}}));
+    const int task = findRow(planner.tasks(), "title", "Pomodoro run").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+
+    // Two work intervals of ten minutes, five-minute short breaks, and the
+    // cycle's closing long break of thirty: 09:00 → 09:55.
+    QVERIFY(planner.setFocusIntervalSettings(10, 5, 30, 2, false));
+    const qint64 t0 = berlinInstant(2026, 3, 3, 9, 0);
+    planner.setClockOverride(t0);
+    QVERIFY(planner.startFocusIntervals(task));
+
+    // Every interval boundary inside the cycle stays quiet: a Pomodoro user is
+    // told when the whole run is through, not at each ring.
+    planner.setClockOverride(t0 + 10 * 60 + 30);   // into the short break
+    tickIntervals(planner);
+    reminders.scan();
+    planner.setClockOverride(t0 + 15 * 60 + 30);   // into the second work interval
+    tickIntervals(planner);
+    reminders.scan();
+    planner.setClockOverride(t0 + 25 * 60 + 30);   // into the closing long break
+    tickIntervals(planner);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+
+    // The one-minute warning belongs to the end of the run as well: it appears
+    // in the last minute of the closing break, once.
+    planner.setClockOverride(t0 + 54 * 60 + 15);
+    tickIntervals(planner);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+
+    // Cycle complete — the long break's end is the run's end, not the last
+    // focus block (the point an earlier draft got wrong).
+    planner.setClockOverride(t0 + 55 * 60 + 30);
+    tickIntervals(planner);
+    QCOMPARE(notifier.messages.size(), 2);
+    const auto finished = notifier.messages.last();
+    QVERIFY(finished.summary.contains("Pomodoro run"));
+    QVERIFY(finished.actions.contains("open"));
+
+    // And the next cycle reports again once its own closing break is through.
+    planner.setClockOverride(t0 + 65 * 60 + 30);   // third work interval done, short break begun
+    tickIntervals(planner);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 2);
+    planner.setClockOverride(t0 + 110 * 60 + 30);  // second cycle's long break over (55 + 55)
+    tickIntervals(planner);
+    QCOMPARE(notifier.messages.size(), 3);
+
+    planner.clearClockOverride();
+    QVERIFY(planner.stopFocus(false));
+}
+
+void Regressions::intervalManualStopReportsRunEnd()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Stopped Pomodoro"}, {"day", planner.today()}}));
+    const int task = findRow(planner.tasks(), "title", "Stopped Pomodoro").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+
+    QVERIFY(planner.setFocusIntervalSettings(25, 5, 15, 4, false));
+    const qint64 t0 = berlinInstant(2026, 3, 3, 9, 0);
+    planner.setClockOverride(t0);
+    QVERIFY(planner.startFocusIntervals(task));
+
+    // Stopping a run by hand is still the end of that run — unlike stopping the
+    // free timer before its estimate, which stays silent.
+    planner.setClockOverride(t0 + 7 * 60);
+    QVERIFY(planner.stopFocus(false));
+    QCOMPARE(notifier.messages.size(), 1);
+    QVERIFY(notifier.messages.first().summary.contains("Stopped Pomodoro"));
+
+    planner.clearClockOverride();
+}
+
+// --- issue #88 trigger 2: start-of-day reminders ---------------------------
+
+namespace {
+qint64 berlinTodayAt(const Planner &planner, int hour, int minute)
+{
+    return QDateTime(QDate::fromString(planner.today(), Qt::ISODate), QTime(hour, minute),
+                     QTimeZone("Europe/Berlin")).toSecsSinceEpoch();
+}
+}
+
+void Regressions::startReminderFiresOnceAtPlannedClock()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Standup"}, {"day", planner.today()},
+                                 {"clock", "09:30"}, {"estimate", 15}}));
+    const int standup = findRow(planner.tasks(), "title", "Standup").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Whenever"}, {"day", planner.today()}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = berlinTodayAt(planner, 9, 28);
+    reminders.setNowSource([&now] { return now; });
+
+    // Two minutes early is too early.
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+
+    // On the dot: one message naming the task and its planned span.
+    now = berlinTodayAt(planner, 9, 30);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+    QVERIFY2(standup > 0, "the planned task was not found");
+    QVERIFY(notifier.messages.first().summary.contains("Standup"));
+    QVERIFY(notifier.messages.first().summary.contains("09:30"));
+    QVERIFY(notifier.messages.first().actions.contains("start"));
+
+    // The ticker keeps running every minute — the task is never named twice, and
+    // a task without a start time never produces anything at all.
+    for (int minute = 1; minute <= 20; ++minute) {
+        now = berlinTodayAt(planner, 9, 30) + minute * 60;
+        reminders.scan();
+    }
+    QCOMPARE(notifier.messages.size(), 1);
+}
+
+void Regressions::startReminderIgnoresDoneTasksAndMissedWindows()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Already done"}, {"day", planner.today()},
+                                 {"clock", "08:00"}, {"estimate", 30}}));
+    const int done = findRow(planner.tasks(), "title", "Already done").value("id").toInt();
+    QVERIFY(planner.saveTask(0, {{"title", "Long missed"}, {"day", planner.today()},
+                                 {"clock", "07:00"}, {"estimate", 30}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("startReminder", true));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = berlinTodayAt(planner, 8, 30);
+    reminders.setNowSource([&now] { return now; });
+
+    // A checked-off task is not going to start, and a start more than two minutes
+    // in the past would only be noise — neither gets a message.
+    QVERIFY(planner.setDone(done, true));
+    reminders.scan();
+    now = berlinTodayAt(planner, 23, 0);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 0);
+
+    // Exactly two minutes of grace: reached just inside it still counts.
+    QVERIFY(planner.saveTask(0, {{"title", "Just in time"}, {"day", planner.today()},
+                                 {"clock", "10:00"}, {"estimate", 30}}));
+    now = berlinTodayAt(planner, 10, 2);
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+    QVERIFY(notifier.messages.first().summary.contains("Just in time"));
+}
+
+void Regressions::timezoneSwitchRefiresNothing()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Cross zone"}, {"day", planner.today()},
+                                 {"clock", "09:30"}, {"estimate", 30}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = berlinTodayAt(planner, 9, 31);
+    reminders.setNowSource([&now] { return now; });
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+
+    // The same wall-clock minute now belongs to another zone's instant. Nothing
+    // may be re-sent — and nothing may flood out either (issue #88 criterion 4).
+    QVERIFY(planner.setDisplayTimeZone("America/New_York"));
+    for (int step = 0; step < 30; ++step) {
+        now += 60;
+        reminders.scan();
+    }
+    QCOMPARE(notifier.messages.size(), 1);
+    QVERIFY(planner.setDisplayTimeZone("Asia/Tokyo"));
+    for (int step = 0; step < 30; ++step) {
+        now += 60;
+        reminders.scan();
+    }
+    QCOMPARE(notifier.messages.size(), 1);
+}
+
+void Regressions::notificationActionRoutesToPlannerRoutines()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("Europe/Berlin"));
+    QVERIFY(planner.saveTask(0, {{"title", "Reminded task"}, {"day", planner.today()},
+                                 {"clock", "09:30"}, {"estimate", 30}}));
+    const int task = findRow(planner.tasks(), "title", "Reminded task").value("id").toInt();
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    RecordingNotifier notifier;
+    Reminders reminders(&planner, &notifier, &preferences);
+    qint64 now = berlinTodayAt(planner, 9, 30);
+    reminders.setNowSource([&now] { return now; });
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 1);
+
+    // "Fokus starten" runs the very routine the control channel routes to — no
+    // second invocation path (issue #88).
+    QVERIFY(planner.active().isEmpty());
+    QVERIFY(QMetaObject::invokeMethod(&notifier, "handleActionInvoked",
+                                      Q_ARG(uint, static_cast<uint>(notifier.lastSentId)),
+                                      Q_ARG(QString, QStringLiteral("start"))));
+    QCOMPARE(planner.active().value("task").toInt(), task);
+
+    // "In Aion öffnen" asks the interface to raise the window.
+    QSignalSpy raised(&reminders, &Reminders::raiseRequested);
+    QVERIFY(planner.stopFocus(false));
+    QVERIFY(planner.saveTask(0, {{"title", "Finished later"}, {"day", planner.today()}, {"estimate", 5}}));
+    const int other = findRow(planner.tasks(), "title", "Finished later").value("id").toInt();
+    QVERIFY(planner.startFocus(other));
+    now = planner.active().value("started").toLongLong() + 6 * 60;
+    reminders.scan();
+    QCOMPARE(notifier.messages.size(), 2);
+    QVERIFY(QMetaObject::invokeMethod(&notifier, "handleActionInvoked",
+                                      Q_ARG(uint, static_cast<uint>(notifier.lastSentId)),
+                                      Q_ARG(QString, QStringLiteral("open"))));
+    QCOMPARE(raised.count(), 1);
+}
+
+void Regressions::notifierFallbackChainNeverRetries()
+{
+    // The normal path: a daemon that answers, and a repeated key that updates the
+    // running message instead of stacking a second one.
+    {
+        RecordingNotifier working;
+        const auto firstId = working.notify("focusEnd:7", "Focus finished", "body", {"open"});
+        QVERIFY(firstId > 0);
+        QVERIFY(working.notify("focusEnd:7", "Focus finished", "later") > 0);
+        QCOMPARE(working.messages.size(), 2);
+        QCOMPARE(working.messages.first().replacesId, 0);              // the first replaces nothing
+        QCOMPARE(working.messages.last().replacesId, firstId);         // the update names it
+        QCOMPARE(working.channel(), Notifier::Bus);
+    }
+    // No session bus at all: the desktop tray carries the message once.
+    {
+        RecordingNotifier trayOnly;
+        trayOnly.busConnected = false;
+        trayOnly.trayPresent = true;
+        QVERIFY(trayOnly.notify("start:3", "Starting now", "body", {"start"}) > 0);
+        QCOMPARE(trayOnly.busAttempts, 0);
+        QCOMPARE(trayOnly.trayAttempts, 1);
+        QCOMPARE(trayOnly.channel(), Notifier::Tray);
+    }
+    // Nothing available: no message and not a single delivery attempt — during
+    // this run or any later one (issue #88 criterion 6).
+    {
+        RecordingNotifier dark;
+        dark.busConnected = false;
+        dark.trayPresent = false;
+        QCOMPARE(dark.notify("a", "One", "body"), 0);
+        QCOMPARE(dark.notify("b", "Two", "body"), 0);
+        QCOMPARE(dark.notify("c", "Three", "body"), 0);
+        QCOMPARE(dark.busAttempts, 0);
+        QCOMPARE(dark.trayAttempts, 0);
+        QVERIFY(!dark.available());
+        QVERIFY(!dark.statusText().isEmpty());
+    }
+    // A bus that refuses the first Notify: one attempt, then the tray for that
+    // message, and no further bus calls for the rest of the run.
+    {
+        RecordingNotifier refusing;
+        refusing.busDelivers = false;
+        refusing.trayPresent = true;
+        QVERIFY(refusing.notify("a", "One", "body") > 0);
+        refusing.notify("b", "Two", "body");
+        QCOMPARE(refusing.busAttempts, 1);
+        QCOMPARE(refusing.trayAttempts, 2);
+    }
+}
+
+void Regressions::autostartFileLifecycle()
+{
+    QTemporaryDir directory;
+    const auto home = QFileInfo(directory.filePath("home")).absoluteFilePath();
+    QDir().mkpath(home);
+    const QByteArray previousHome = qEnvironmentVariable("HOME").toUtf8();
+    const QString previousXdg = qEnvironmentVariable("XDG_CONFIG_HOME");
+    qputenv("HOME", home.toUtf8());
+    qunsetenv("XDG_CONFIG_HOME");
+    QScopeGuard restore([&] {
+        qputenv("HOME", previousHome);
+        if (previousXdg.isEmpty())
+            qunsetenv("XDG_CONFIG_HOME");
+        else
+            qputenv("XDG_CONFIG_HOME", previousXdg.toUtf8());
+    });
+
+    Autostart autostart;
+    const auto file = Autostart::filePath();
+    QVERIFY2(file.endsWith("/.config/autostart/aion.desktop"), qPrintable(file));
+    QVERIFY(!autostart.enabled());
+
+    QVERIFY(autostart.setEnabled(true));
+    QVERIFY(QFile::exists(file));
+    QFile entry(file);
+    QVERIFY(entry.open(QIODevice::ReadOnly));
+    const QString contents = QString::fromUtf8(entry.readAll());
+    entry.close();
+    QVERIFY(contents.contains("[Desktop Entry]"));
+    QVERIFY(contents.contains("Type=Application"));
+    QVERIFY(contents.contains("Name=Aion"));
+    QVERIFY(contents.contains("Exec="));
+    QVERIFY(!contents.contains("Hidden=true"));
+    QVERIFY(autostart.enabled());
+
+    // Turning it off removes exactly that file again.
+    QVERIFY(autostart.setEnabled(false));
+    QVERIFY(!QFile::exists(file));
+    QVERIFY(!autostart.enabled());
+
+    // A foreign file of the same name is never overwritten or deleted: the toggle
+    // says no rather than quietly eating someone else's autostart entry.
+    QFile foreign(file);
+    QDir().mkpath(QFileInfo(file).absolutePath());
+    QVERIFY(foreign.open(QIODevice::WriteOnly));
+    foreign.write("Not written by Aion\n");
+    foreign.close();
+    QVERIFY(!autostart.setEnabled(true));
+    QVERIFY(QFile::exists(file));
+    QVERIFY(!autostart.setEnabled(false));
+    QVERIFY(QFile::exists(file));
+}
+
+void Regressions::notificationSettingsSectionUi()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("settings")));
+
+    QTRY_VERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("text").toString() == QLatin1String("Notifications");
+    }));
+
+    const auto toggle = [window](const char *name) {
+        auto *item = window->findChild<QQuickItem *>(QLatin1String(name));
+        return item && item->isVisible() ? item : nullptr;
+    };
+    // The settings column is taller than any laptop viewport, and in the offscreen
+    // harness its scroll extent can lag a page switch (the flickable still reports
+    // the previous page's height). A tall window puts every section inside the clip
+    // rect, so the clicks below hit through ordinary QML hit-testing — no shortcut.
+    window->resize(1150, 2900);
+    QTest::qWait(250);
+    QVERIFY(toggle("notificationsEnabled"));
+    QVERIFY(toggle("startReminderToggle"));
+    QVERIFY(toggle("focusWarningToggle"));
+    QVERIFY(toggle("autostartToggle"));
+
+    // Default on, as the issue asks.
+    QCOMPARE(toggle("notificationsEnabled")->property("checked").toBool(), true);
+    QCOMPARE(toggle("startReminderToggle")->property("checked").toBool(), true);
+    QCOMPARE(toggle("focusWarningToggle")->property("checked").toBool(), true);
+
+    // A click writes through to the device settings immediately.
+    auto *startToggle = toggle("startReminderToggle");
+    scrollIntoView(window, startToggle);
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(startToggle));
+    QTRY_COMPARE(preferences.value("startReminder", true).toBool(), false);
+
+    // The status line always says how notifications reach the desktop.
+    auto *status = window->findChild<QQuickItem *>("notificationStatus");
+    QVERIFY2(status, "the settings section shows no availability line (notificationStatus)");
+    QVERIFY(!status->property("text").toString().isEmpty());
+
+    // The Hyprland hint belongs to the autostart block.
+    QTRY_VERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+        return item->property("text").toString().contains(QLatin1String("exec-once = aion"));
+    }));
+}
+
+void Regressions::germanTranslationsCoverNotificationStrings()
+{
+#ifdef AION_SOURCE_ROOT
+    const QString dictionaryPath = QStringLiteral(AION_SOURCE_ROOT "/../src/de.json");
+#else
+    const QString dictionaryPath = QFileInfo(QStringLiteral(__FILE__)).absolutePath() + "/../src/de.json";
+#endif
+    QFile dictionary(dictionaryPath);
+    QVERIFY2(dictionary.open(QIODevice::ReadOnly), qPrintable(dictionary.fileName()));
+    const auto words = QJsonDocument::fromJson(dictionary.readAll()).object();
+    const QStringList sources{
+        "Notifications",
+        "Desktop notifications",
+        "Start time reminder",
+        "One minute before focus ends",
+        "Notifications are not available on this system.",
+    };
+    for (const auto &source : sources) {
+        const auto translation = words.value(source).toString();
+        QVERIFY2(!translation.isEmpty(), qUtf8Printable(QStringLiteral("missing German for: %1").arg(source)));
+        QVERIFY2(translation != source || source.contains('%'),
+                 qUtf8Printable(QStringLiteral("German equals English for: %1").arg(source)));
+    }
 }
 
 QTEST_MAIN(Regressions)

@@ -538,5 +538,21 @@
  "Restored from %1 — the previous state is kept as a backup.": "Wiederhergestellt von %1 — der vorherige Stand bleibt als Sicherung erhalten.",
  "Dismiss": "Ausblenden",
  "Could not back up before updating the database: %1": "Die Sicherung vor der Aktualisierung der Datenbank ist fehlgeschlagen: %1",
- "Short break in minutes": "Kurze Pause in Minuten"
+ "Short break in minutes": "Kurze Pause in Minuten",
+ "Almost done — %1 · one minute left": "Fast fertig — %1 · noch eine Minute",
+ "A message when a focus run ends, and when a planned start time arrives.": "Eine Meldung, wenn ein Fokusblock endet und wenn eine geplante Startzeit erreicht ist.",
+ "A short warning one minute ahead — of the estimate in free focus, of the last break in an interval run.": "Eine kurze Warnung eine Minute vorher — im freien Fokus vor der Schätzung, im Intervalllauf vor der letzten Pause.",
+ "Desktop notifications": "Desktop-Benachrichtigungen",
+ "Focus finished — %1 · %2 min": "Fokus fertig — %1 · %2 min",
+ "Notifications": "Benachrichtigungen",
+ "Notifications are not available on this system.": "Benachrichtigungen sind auf diesem System nicht verfügbar.",
+ "Notifications appear through the system tray.": "Benachrichtigungen erscheinen über die Systemablage.",
+ "Notifications go to the desktop's notification centre.": "Benachrichtigungen gehen an das Benachrichtigungszentrum des Desktops.",
+ "One message at the clock a task is planned for, while it is still open.": "Eine Meldung zur geplanten Uhrzeit einer Aufgabe, solange sie offen ist.",
+ "One minute before focus ends": "Eine Minute vor Fokusende",
+ "Start Aion at login": "Aion beim Anmelden starten",
+ "Start time reminder": "Erinnerung an Startzeit",
+ "Starting now: %1 (%2–%3)": "Los geht’s: %1 (%2–%3)",
+ "Status": "Status",
+ "Writes one autostart entry to ~/.config/autostart/aion.desktop and removes it again when switched off. In Hyprland, add exec-once = aion to hyprland.conf instead if you prefer that.": "Schreibt einen Autostart-Eintrag nach ~/.config/autostart/aion.desktop und entfernt ihn beim Ausschalten wieder. Unter Hyprland stattdessen lieber exec-once = aion in die hyprland.conf schreiben."
 }

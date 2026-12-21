@@ -3,7 +3,7 @@
 #
 #   tests/run.sh              # all suites
 #   tests/run.sh dates        # only one suite
-#                             # (regressions | dates | backup | storage | folderopener | syncserver | release | qml)
+#                             # (regressions | notifier | dates | backup | storage | folderopener | syncserver | release | qml)
 #
 # Requirements: qmake6, a C++17 compiler and Qt Test; qmltestrunner for the QML
 # suite (both ship in qt6-base-dev / qt6-declarative-dev-tools on Debian/Ubuntu
@@ -52,6 +52,12 @@ run_qtest_suite() { # <name> <project.pro> <binary>
 
 if [[ "$FILTER" == all || "$FILTER" == regressions ]]; then
     run_qtest_suite regressions tests/regressions.pro aion-regressions
+fi
+
+# Issue #88: its own binary, started without DBUS_SESSION_BUS_ADDRESS. Qt caches
+# one session-bus connection per process, so this cannot live in the shared suite.
+if [[ "$FILTER" == all || "$FILTER" == notifier ]]; then
+    run_qtest_suite notifier tests/notifier.pro aion-notifier
 fi
 
 if [[ "$FILTER" == all || "$FILTER" == dates ]]; then

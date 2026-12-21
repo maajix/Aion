@@ -32,7 +32,7 @@
 
 namespace {
 // The schema this build migrates to; also stamped into every backup name.
-constexpr int kSchemaVersion = 8;
+constexpr int kSchemaVersion = 9;
 
 // Focus interval defaults (issue #74). QML reads them through
 // focusIntervalSettings(), so no minute value is written into the interface,
@@ -312,10 +312,21 @@ Planner::Planner(const QString &path)
             break;
         }
     }
-    initialized = finish(hlcReady && (version >= kSchemaVersion ||
+    // Version 8 is the colour-tag stamp above. Its target version stays a literal
+    // so the step below can build on it: a database that arrives here at 7 or
+    // lower always passes through 8 before moving on.
+    const bool tagReady = hlcReady && (version >= 8 ||
         ((tagStamped || write("ALTER TABLE color_tags ADD COLUMN updated_at INTEGER")) &&
          write(QStringLiteral("UPDATE color_tags SET updated_at=%1 WHERE updated_at IS NULL").arg(migrationMs)) &&
-         write(QStringLiteral("PRAGMA user_version = %1").arg(kSchemaVersion)))));
+         write("PRAGMA user_version = 8")));
+    // Issue #88: notification de-duplication. One row per kind and task, so a
+    // start reminder or a focus report can never be sent twice for the same
+    // event; `day` lets the service forget yesterday's start reminders while a
+    // focus run keeps its claim until the next phase re-arms it.
+    initialized = finish(tagReady && (version >= kSchemaVersion ||
+        (write("CREATE TABLE IF NOT EXISTS notified (kind TEXT NOT NULL, task INTEGER NOT NULL, "
+               "day TEXT NOT NULL, PRIMARY KEY (kind, task))") &&
+         write("PRAGMA user_version = 9"))));
     if (initialized)
         lastHlc = rows("SELECT value AS v FROM sync_meta WHERE key='hlc'").value(0).toMap().value("v").toLongLong();
     if (initialized) // first start of a day: back up when the newest snapshot aged out
@@ -680,6 +691,11 @@ QVariantList Planner::scheduledBlocks(const QString &firstDay, int days) const
             endMinute = qMin(1440.0, startMinute + minutes);
         block.insert("startMinute", startMinute);
         block.insert("endMinute", endMinute);
+        // Issue #88: the same instant on the real timeline, so a reminder can ask
+        // "has this start been reached" without repeating the zone arithmetic;
+        // `endClock` is the wall clock the block runs to, for the message text.
+        block.insert("startsAt", from.toSecsSinceEpoch());
+        block.insert("endClock", to.time().toString("HH:mm"));
         // Issue #68: the calendar's drag guards — a recurring occurrence must not be moved in
         // v1 (dragging one materialised row would silently split its series), and neither may
         // a block running past midnight, mirroring the session rule `movable && !endsNextDay`.
@@ -1934,15 +1950,20 @@ bool Planner::stopFocus(bool complete)
     appendedOccurrenceId = 0;
     const int id = active().value("task").toInt();
     // Stopping ends the interval run too (issue #74): whatever was worked is
-    // booked, nothing is left waiting for an answer.
+    // booked, nothing is left waiting for an answer. A hand-stopped run is still
+    // a run that ended, so it is reported once (issue #88) — unlike the free
+    // timer, whose manual stop stays silent because nothing finished.
     const bool endingIntervals = focusIntervalRow(QLatin1String(kFocusIntervalState)).value("active").toBool();
+    const auto intervalState = focusIntervalRow(QLatin1String(kFocusIntervalState));
     if (endingIntervals && !clearFocusIntervalState())
         return finish(false);
     const bool saved = finish(id && complete ? updateDone(id, true) : closeFocus(focusNow()));
     if (saved && bookedSessionId > 0)
         pushBookingUndo(id);
-    if (saved && endingIntervals)
+    if (saved && endingIntervals) {
         emit focusIntervalChanged();
+        emit focusRunEnded(focusRunReport(intervalState));
+    }
     return saved;
 }
 
@@ -2147,6 +2168,61 @@ void Planner::endFocusIntervals()
         emit focusIntervalChanged();
 }
 
+// Issue #88: what a finished run is worth, in the words the message needs. Booked
+// time counts closed sessions only — the same total Review shows — and rounds to
+// the nearest minute, because "0 min" for a run that really happened reads as an
+// error rather than as honesty.
+QVariantMap Planner::focusRunReport(const QVariantMap &state) const
+{
+    const int taskId = state.value("taskId").toInt();
+    const auto booked = rows("SELECT COALESCE(SUM(ended-started),0) AS v FROM sessions "
+                             "WHERE task=? AND started>=? AND ended IS NOT NULL",
+                             {taskId, state.value("startedAt").toLongLong()})
+                            .value(0).toMap().value("v").toLongLong();
+    QVariantMap report;
+    report.insert("mode", QStringLiteral("intervals"));
+    report.insert("taskId", taskId);
+    report.insert("title", rows("SELECT title FROM tasks WHERE id=?", {taskId}).value(0).toMap()
+                              .value("title").toString());
+    report.insert("minutes", qMax(1, static_cast<int>((booked + 30) / 60)));
+    return report;
+}
+
+// ---- Notification de-duplication (issue #88, schema 9) ---------------------
+// The table answers one question only: has this kind of message already gone out
+// for this task? INSERT OR IGNORE plus the affected-row count is the answer, so
+// two ticks in the same minute cannot both claim it.
+bool Planner::claimNotification(const QString &kind, int taskId, const QString &day)
+{
+    if (kind.isEmpty() || taskId <= 0)
+        return false;
+    QSqlQuery statement(db);
+    if (!statement.prepare("INSERT OR IGNORE INTO notified(kind,task,day) VALUES (?,?,?)"))
+        return false;
+    statement.addBindValue(kind);
+    statement.addBindValue(taskId);
+    statement.addBindValue(day);
+    if (!statement.exec()) {
+        qWarning() << "Aion: could not record a notification claim:" << statement.lastError().text();
+        return false;
+    }
+    return statement.numRowsAffected() == 1;
+}
+
+void Planner::releaseNotification(const QString &kind, int taskId)
+{
+    if (kind.isEmpty() || taskId <= 0)
+        return;
+    write("DELETE FROM notified WHERE kind=? AND task=?", {kind, taskId});
+}
+
+void Planner::forgetNotificationsBefore(const QString &day)
+{
+    if (day.isEmpty())
+        return;
+    write("DELETE FROM notified WHERE kind='start' AND day<?", {day});
+}
+
 bool Planner::startFocusIntervals(int id)
 {
     const auto existing = focusIntervalRow(QLatin1String(kFocusIntervalState));
@@ -2277,12 +2353,22 @@ void Planner::checkFocusInterval()
     // chained from the original start instead of drifting to "now".
     int guard = 0;
     bool ok = true;
+    bool cycleEnded = false;
+    QVariantMap reportState;
     while (ok && ++guard < 64) {
         state = focusIntervalRow(QLatin1String(kFocusIntervalState));
         const auto phase = state.value("phase").toString();
         const qint64 endsAt = state.value("phaseEndsAt").toLongLong();
         if (endsAt <= 0 || now < endsAt)
             break;
+
+        // Issue #88: the closing long break running out is the end of a cycle —
+        // that, and not the last focus block, is the moment a Pomodoro run is
+        // reported. A catch-up over several cycles reports once.
+        if (phase == QLatin1String("longBreak")) {
+            cycleEnded = true;
+            reportState = state;
+        }
 
         int completed = state.value("completedWork").toInt();
         if (phase == QLatin1String("work")) {
@@ -2314,6 +2400,8 @@ void Planner::checkFocusInterval()
     if (!finish(ok))
         return;
     emit focusIntervalChanged();
+    if (cycleEnded)
+        emit focusRunEnded(focusRunReport(reportState));
 }
 
 bool Planner::saveTime(int id, int taskId, const QString &newTitle, const QString &day,

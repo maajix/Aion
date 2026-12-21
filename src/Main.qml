@@ -42,6 +42,11 @@ ApplicationWindow {
     palette.highlightedText: Theme.accentInk
     property string page: devicePreferences.value("startPage", "home")
     property var releaseUpdates: null
+    // Issue #88: main.cpp hands over the desktop notification channel and the
+    // autostart entry. Both are optional — a QML-only load (tests) leaves them
+    // null, and the settings section then says nothing rather than failing.
+    property var notificationChannel: null
+    property var autostartEntry: null
     function openUpdate() {
         if (!releaseUpdates.canInstall || !releaseUpdates.installUpdate())
             navigate("settings")
@@ -241,6 +246,11 @@ ApplicationWindow {
         property bool namedColors: devicePreferences.value("namedColors", false)
         property string language: devicePreferences.value("language", "en")
         property bool addFirst: devicePreferences.value("addFirst", false)
+        // Issue #88: the three notification switches. All default to on, so the
+        // reminders work before anyone looks for them in Settings.
+        property bool notifications: devicePreferences.value("notifications", true)
+        property bool startReminder: devicePreferences.value("startReminder", true)
+        property bool focusWarning: devicePreferences.value("focusWarning", true)
         // Which screen greets you on start: "home" or the Inbox ("backlog").
         property string startPage: devicePreferences.value("startPage", "home")
         property bool experimentalUpdates: devicePreferences.value("experimentalUpdates", false)
