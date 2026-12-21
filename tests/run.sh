@@ -3,7 +3,7 @@
 #
 #   tests/run.sh              # all suites
 #   tests/run.sh dates        # only one suite
-#                             # (regressions | dates | backup | folderopener | syncserver | release | qml)
+#                             # (regressions | dates | backup | storage | folderopener | syncserver | release | qml)
 #
 # Requirements: qmake6, a C++17 compiler and Qt Test; qmltestrunner for the QML
 # suite (both ship in qt6-base-dev / qt6-declarative-dev-tools on Debian/Ubuntu
@@ -60,6 +60,10 @@ fi
 
 if [[ "$FILTER" == all || "$FILTER" == backup ]]; then
     run_qtest_suite backup tests/backup.pro aion-backup
+fi
+
+if [[ "$FILTER" == all || "$FILTER" == storage ]]; then
+    run_qtest_suite storage tests/storage.pro aion-storage
 fi
 
 if [[ "$FILTER" == all || "$FILTER" == folderopener ]]; then

@@ -1,4 +1,5 @@
 #include "controlchannel.h"
+#include "appdata.h"
 #include "localizer.h"
 #include "planner.h"
 #include "devicepreferences.h"
@@ -63,6 +64,12 @@ int main(int argc, char **argv)
         QGuiApplication::setWindowIcon(QIcon(":/aion.png"));
         QQuickStyle::setStyle("Basic");
     }
+
+    // Everything Aion creates below its data directory — lock file, database
+    // with SQLite's sidecars, preferences and backups — must be born owner-
+    // only whatever the shell's umask was (issues #5 and #81). Files that an
+    // older start left open are repaired every time the database opens.
+    const OwnerOnlyUmask ownerOnlyFiles;
 
     const auto directory = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (!QDir().mkpath(directory))

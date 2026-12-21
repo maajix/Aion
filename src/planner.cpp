@@ -1,5 +1,6 @@
 #include "planner.h"
 
+#include "appdata.h"
 #include "folderopener.h"
 
 #include <QColor>
@@ -319,6 +320,18 @@ Planner::Planner(const QString &path)
         lastHlc = rows("SELECT value AS v FROM sync_meta WHERE key='hlc'").value(0).toMap().value("v").toLongLong();
     if (initialized) // first start of a day: back up when the newest snapshot aged out
         QTimer::singleShot(0, this, [this] { ensureDailyBackup(); });
+
+    // Issues #5 and #81: no other local account may read task, goal or focus
+    // data. Tighten the whole data directory on every open — now that this
+    // connection has written for the first time, SQLite's -wal/-shm sidecars
+    // exist too, so a one-time wrong umask never persists. A stray file that
+    // cannot be made private is reported, but must never cost access to the
+    // data itself.
+    QStringList unfixable;
+    if (!hardenAppData(QFileInfo(databasePath).absolutePath(), &unfixable)) {
+        for (const QString &path : unfixable)
+            qWarning("Aion could not tighten the permissions of %s", qPrintable(path));
+    }
 
     auto *clock = new QTimer(this);
     connect(clock, &QTimer::timeout, this, &Planner::checkDayRollover);
