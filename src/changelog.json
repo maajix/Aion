@@ -126,9 +126,11 @@
       "prerelease": true,
       "items": {
         "de": [
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc3 an.",
           "Das Schnellerfassungsfeld zeigt jetzt deutlich, wann es die Tastatur hat."
         ],
         "en": [
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc3.",
           "The quick-capture field now shows a visible focus state."
         ]
       }
@@ -222,10 +224,12 @@
       "prerelease": true,
       "items": {
         "de": [
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.5-rc7 an.",
           "Die Ziel-Auswahl in der Schnellerfassung markiert nur noch eine Zeile auf einmal.",
           "Der Inbox-Zähler in der Navigation ist jetzt ein sauber runder Kreis mit mittiger Zahl."
         ],
         "en": [
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.5-rc7.",
           "The quick-capture goal picker highlights only one row at once.",
           "The Inbox count pill in the navigation is a proper circle with the number centred."
         ]
