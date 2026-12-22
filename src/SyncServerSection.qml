@@ -201,6 +201,21 @@ ColumnLayout {
             font.pixelSize: 12
         }
 
+        // Issue #63: hold-back marking failed — pre-pairing rows are neither held nor announced,
+        // the one state that must never pass unseen. pairMessage (unpaired column) and errorText
+        // (state=="error" only) both miss it, so the paired section owns this danger line; the
+        // engine persists the flag, so it survives restarts until unpair().
+        Label {
+            objectName: "syncHoldbackFailureNotice"
+            visible: syncSection.engine.holdbackFailed
+            Layout.topMargin: 8
+            Layout.fillWidth: true
+            text: qsTr("Existing local data could not be protected — unpair and try again.")
+            color: Theme.dangerText
+            wrapMode: Text.WordWrap
+            font.pixelSize: 12
+        }
+
         Label {
             visible: syncSection.engine.pendingCount > 0 && syncSection.engine.state === "offline"
             Layout.topMargin: 4
