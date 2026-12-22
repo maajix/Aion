@@ -3445,10 +3445,14 @@ void Regressions::clickScheduleDraftUi()
 
     // Same viewport logic as #68's drag suite: the occupied block sits an hour ahead of
     // "now" (or one hour behind late in the day), and the free target slot next to it.
+    // The late-day branch starts at base > 1260, not merely before midnight (#94): with the
+    // old boundary of 1320, wall-clock 21:00-21:59 kept the downward layout and produced
+    // target = 1410, whose draft ends exactly at 1440 and trips the guard below. With 1260,
+    // a downward target is at most 1350 and always leaves the draft's 30 minutes inside the day.
     const int now = planner.localMinute(QDateTime::currentSecsSinceEpoch());
     bool upward = false;
     int base = (now / 60 + 1) * 60;
-    if (base > 1320) {
+    if (base > 1260) {
         base = qMax(120, (now / 60 - 1) * 60);
         upward = true;
     }
@@ -3519,8 +3523,41 @@ void Regressions::clickScheduleDraftUi()
             QTest::qWait(120);
         }
     };
+    // The page's outermost scrollable ancestor and its settled content height, captured before
+    // the test writes anything (#94). Adding a task grows the home list by exactly one card; the
+    // frame after an undo still carries the old (larger) height while the layout re-settles, and
+    // until it does the timeline sits ~78 px lower than in its final layout. Mapping scene
+    // coordinates inside that window dispatches real mouse events against stale geometry — at
+    // night the shift lands on the occupied block and no draft opens, by day it silently hits
+    // an empty slot a hundred minutes away. A user can only click what has arrived on screen;
+    // the helper waits for the same: the settled height back in place, plus three identical
+    // samples of the column's scene position one frame apart (bounded, so it can never hang).
+    const auto pageColumn = [column] {
+        QQuickItem *outer = nullptr;
+        for (auto *a = column->parentItem(); a; a = a->parentItem())
+            if (a->property("contentHeight").isValid())
+                outer = a;   // the walk ends at the outermost scroll ancestor
+        return outer;
+    };
+    const qreal pageBaseline = pageColumn()->property("contentHeight").toReal();
+    const auto waitForSettledLayout = [&]() {
+        QPointF lastScene;
+        int stable = 0;
+        for (int attempt = 0; attempt < 40 && stable < 3; ++attempt) {
+            QTest::qWait(16);
+            const QPointF scene = column->mapToScene(QPointF(column->width() / 2, 0.0));
+            const bool heightSettled =
+                qFuzzyCompare(pageColumn()->property("contentHeight").toReal(), pageBaseline);
+            if (heightSettled && scene == lastScene)
+                ++stable;
+            else
+                stable = 0;
+            lastScene = scene;
+        }
+    };
     const auto clickAt = [&](int minute) {
         hideUndoToast(window);   // a toast parked over the slot would eat the click (#76)
+        waitForSettledLayout();  // clicks must map against settled geometry (#94)
         centreMinute(minute);
         const QPoint at = column->mapToScene(QPointF(column->width() / 2, minute / 60.0 * 44.0)).toPoint();
         QVERIFY2(at.y() > 0 && at.y() < window->height(), "click point inside the viewport");
