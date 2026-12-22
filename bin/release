@@ -60,6 +60,14 @@ else
     fi
 fi
 
+# Every release needs user-facing notes (issue #92): the update-notes modal and the
+# history timeline read src/changelog.json, so a tag without an entry would ship silently.
+changelog=src/changelog.json
+[ -f "$changelog" ] || { echo "src/changelog.json is missing — releases need bundled update notes." >&2; exit 1; }
+esc=$(printf '%s\n' "$version" | sed 's/\./\\./g')
+grep -Eq "\"version\"[[:space:]]*:[[:space:]]*\"$esc\"" "$changelog" ||
+    { echo "src/changelog.json has no entry for $version — add one before releasing." >&2; exit 1; }
+
 echo "VERSION -> $version"
 echo "pkgver  -> $pkgver (pkgrel=1)"
 echo "tag     -> $tag on $branch"

@@ -9,5 +9,5 @@ TARGET = aion
 DEFINES += AION_VERSION=\\\"$$cat($$PWD/VERSION)\\\"
 contains(CONFIG, aion_arch_package): DEFINES += AION_ARCH_PACKAGE
 SOURCES += src/main.cpp src/appdata.cpp src/planner.cpp src/releaseupdates.cpp src/syncengine.cpp src/controlchannel.cpp src/notifier.cpp src/reminders.cpp src/autostart.cpp
-HEADERS += src/appdata.h src/planner.h src/localizer.h src/devicepreferences.h src/releaseupdates.h src/folderopener.h src/syncengine.h src/controlchannel.h src/notifier.h src/reminders.h src/autostart.h
+HEADERS += src/appdata.h src/planner.h src/localizer.h src/devicepreferences.h src/releaseupdates.h src/folderopener.h src/syncengine.h src/controlchannel.h src/notifier.h src/reminders.h src/autostart.h src/changelog.h
 RESOURCES += src/resources.qrc

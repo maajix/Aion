@@ -47,6 +47,9 @@ ApplicationWindow {
     // null, and the settings section then says nothing rather than failing.
     property var notificationChannel: null
     property var autostartEntry: null
+    // Issue #92: the bundled release notes (src/changelog.json through src/changelog.h).
+    // Optional like the others — a QML-only load without it stays silent.
+    property var changelog: null
     function openUpdate() {
         if (!releaseUpdates.canInstall || !releaseUpdates.installUpdate())
             navigate("settings")
@@ -237,6 +240,26 @@ ApplicationWindow {
         devicePreferences.save("seenWeek", currentWeekStart)
     }
 
+    // Issue #92: the one-shot update notes. Read as it stood at launch, same rule
+    // as seenWeek above — stamping while the modal is shown must not dismiss it.
+    readonly property string changelogSeenAtLaunch: window.changelog
+        ? devicePreferences.value("lastSeenChangelog", "") : ""
+
+    // Notes show only for a real update: a recorded version that differs from this
+    // one, and an entry that exists for it. A first install stays silent but stamps
+    // the marker, so the change out of it is recognised as an update.
+    function checkUpdateNotes() {
+        if (!window.changelog) return
+        const version = Qt.application.version
+        if (!version) return
+        const seen = window.changelogSeenAtLaunch
+        if (seen === version) return
+        if (!seen) { devicePreferences.save("lastSeenChangelog", version); return }
+        const entry = window.changelog.entryFor(version, preferences.language)
+        devicePreferences.save("lastSeenChangelog", version)
+        if (entry) updateNotes.show(entry)
+    }
+
     QtObject {
         id: preferences
         property int weeklyHours: devicePreferences.value("weeklyHours", 20)
@@ -295,6 +318,7 @@ ApplicationWindow {
         planner.scheduleRepeats(planner.shiftDay(planner.today, 14))
         refreshWeekCarry()
         window.releaseUpdates?.check(preferences.experimentalUpdates)
+        checkUpdateNotes()
     }
     Timer {
         interval: 24 * 60 * 60 * 1000
@@ -1049,9 +1073,13 @@ ApplicationWindow {
             {icon: window.releaseUpdates?.availableTag ? "arrow-up" : "gear",
                 label: window.releaseUpdates?.availableTag ? qsTr("Update available") : qsTr("Settings"), key: "Ctrl+,", act: "settings"},
             {icon: window.dark ? "sun" : "moon", label: window.dark ? qsTr("Light theme") : qsTr("Dark theme"), key: "", act: "theme"},
-            {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"},
+            {icon: "keyboard", label: qsTr("Keyboard shortcuts"), key: "?", act: "shortcuts"}
+        ].concat(window.changelog
+            ? [{icon: "sparkles", label: qsTr("What's New & History"), key: "", act: "changelog"}] : [])
+         .concat([
             {icon: "list", label: qsTr("Inbox"), key: "", act: "backlog"}
-        ].concat(window.releaseUpdates
+        ])
+         .concat(window.releaseUpdates
             ? [{icon: "arrow-down-to-line", label: qsTr("Check for updates"), key: "", act: "updates"}] : [])
         // row paddings 8 + 8, icon slot 16, two 8px layout gaps, popup padding 4 + 4, plus the
         // rows' minimum 24px label-to-shortcut gap; never narrower than it was on main.
@@ -1080,6 +1108,7 @@ ApplicationWindow {
                         appMenu.close()
                         if (modelData.act === "theme") window.toggleTheme()
                         else if (modelData.act === "shortcuts") shortcuts.open()
+                        else if (modelData.act === "changelog") changelogTimeline.open()
                         else if (modelData.act === "updates") {
                             window.releaseUpdates.check(preferences.experimentalUpdates)
                             window.navigate("settings")
@@ -2468,6 +2497,30 @@ ApplicationWindow {
             Label { text: qsTr("M   Move the selection to a day") }
         }
     }
+
+    // Issue #92: the two release-notes views. The timeline is the complete record —
+    // declarative so it follows the language setting live; the modal trims itself to
+    // fit and hands anything extra over to the timeline.
+    ChangelogTimeline {
+        id: changelogTimeline
+        anchors.centerIn: parent
+        maxHeight: window.height - 32
+        maxWidth: window.width - 48
+        entries: window.changelog ? window.changelog.releases(preferences.language) : []
+    }
+
+    UpdateNotesDialog {
+        id: updateNotes
+        anchors.centerIn: parent
+        maxHeight: window.height - 32
+        maxWidth: window.width - 48
+        onHistoryRequested: changelogTimeline.open()
+    }
+
+    // These dialogs do not move focus on open, so Escape needs the window-level
+    // route (ui-guidelines). The timeline does take focus, but keeps the same route.
+    Shortcut { sequence: "Escape"; enabled: updateNotes.visible; onActivated: updateNotes.close() }
+    Shortcut { sequence: "Escape"; enabled: changelogTimeline.visible; onActivated: changelogTimeline.close() }
 
     PlannerDialog {
         id: recurring

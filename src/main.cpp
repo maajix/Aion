@@ -1,6 +1,7 @@
 #include "controlchannel.h"
 #include "appdata.h"
 #include "autostart.h"
+#include "changelog.h"
 #include "localizer.h"
 #include "notifier.h"
 #include "planner.h"
@@ -129,6 +130,8 @@ int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const Q
 
     DevicePreferences preferences(directory + "/preferences.ini");
     ReleaseUpdates releaseUpdates(app.applicationVersion());
+    // Issue #92: bundled release notes for the update modal and the history timeline.
+    Changelog changelog;
     SyncEngine syncEngine(&planner);
     // Issue #88: desktop reminders. The channel decides where a message goes, the
     // service decides whether one is due; both are handed to QML for the settings
@@ -140,7 +143,8 @@ int runAion(QCoreApplication &app, bool cli, const QJsonObject &request, const Q
     engine.addImportPath(QStringLiteral("qrc:/"));
     engine.setInitialProperties({{"releaseUpdates", QVariant::fromValue(&releaseUpdates)},
                                  {"notificationChannel", QVariant::fromValue(&notifier)},
-                                 {"autostartEntry", QVariant::fromValue(&autostart)}});
+                                 {"autostartEntry", QVariant::fromValue(&autostart)},
+                                 {"changelog", QVariant::fromValue(&changelog)}});
     auto *context = engine.rootContext();
     context->setContextProperty("planner", &planner);
     context->setContextProperty("syncEngine", &syncEngine);

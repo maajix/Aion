@@ -1,6 +1,7 @@
 #include "autostart.h"
 #include "controlchannel.h"
 #include "devicepreferences.h"
+#include "changelog.h"
 #include "localizer.h"
 #include "notifier.h"
 #include "planner.h"
@@ -581,6 +582,17 @@ private slots:
     void controlChannelShowAndRaiseRoutesToUiHandler();
     void controlChannelRevealTaskOpensEditor();
     void controlChannelCliFailsWhenNoAppIsListening();
+
+    // Issue #92: the changelog experience — bundled release notes as one source for
+    // both views, the update-notes modal shown once after a real version change, and
+    // the "What's New & History" timeline in the app menu.
+    void changelogDataComplete();
+    void changelogUpdateNotesUi();
+    void changelogSameVersionQuiet();
+    void changelogFirstInstallSilent();
+    void changelogTimelineMenuUi();
+    void changelogModalTrimsLongEntryUi();
+    void germanTranslationsCoverChangelogStrings();
 };
 
 void Regressions::signedReleaseAssets()
@@ -7925,6 +7937,423 @@ void Regressions::germanTranslationsCoverNotificationStrings()
         "Start time reminder",
         "One minute before focus ends",
         "Notifications are not available on this system.",
+    };
+    for (const auto &source : sources) {
+        const auto translation = words.value(source).toString();
+        QVERIFY2(!translation.isEmpty(), qUtf8Printable(QStringLiteral("missing German for: %1").arg(source)));
+        QVERIFY2(translation != source || source.contains('%'),
+                 qUtf8Printable(QStringLiteral("German equals English for: %1").arg(source)));
+    }
+}
+
+// ---- Issue #92: changelog experience ----------------------------------------
+
+namespace {
+
+// The `changelog` service Main.qml consumes through its optional root property:
+// releases(language) for the timeline, entryFor(version, language) for the modal.
+// Each release is {version, date, dateText, dateShort, prerelease, points:[…]} — points
+// already in the requested language and dates pre-formatted against a QLocale for it,
+// which is what keeps translations out of the view layer.
+QJSValue changelogStub(QQmlApplicationEngine &engine, const QString &jsReleases)
+{
+    const auto stub = engine.evaluate(QStringLiteral(
+        "({\n"
+        "    releases: function(language) { return %1; },\n"
+        "    entryFor: function(version, language) {\n"
+        "        var all = this.releases(language);\n"
+        "        for (var i = 0; i < all.length; ++i)\n"
+        "            if (all[i].version === version) return all[i];\n"
+        "        return null;\n"
+        "    }\n"
+        "})").arg(jsReleases));
+    Q_ASSERT_X(!stub.isError(), "changelogStub", stub.toString().toUtf8().constData());
+    return stub;
+}
+
+// Load Main.qml the way main.cpp wires it, plus the changelog service. Same shape
+// as updateChannelSetting's manual wiring: a fresh temporary profile per scenario.
+QQuickWindow *loadChangelogWindow(QQmlApplicationEngine &engine, Planner &planner,
+                                  DevicePreferences &preferences, const QJSValue &changelog)
+{
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.setInitialProperties({{"changelog", QVariant::fromValue(changelog)}});
+    auto *context = engine.rootContext();
+    context->setContextProperty("localizer", new Localizer(&engine));
+    context->setContextProperty("devicePreferences", &preferences);
+    context->setContextProperty("planner", &planner);
+    SyncEngine syncCtx(&planner); // inert while unpaired
+    context->setContextProperty("syncEngine", &syncCtx);
+    engine.load(QUrl("qrc:/Main.qml"));
+    if (engine.rootObjects().isEmpty())
+        return nullptr;
+    return qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+}
+
+// Any QObject descendant with this objectName, visible or not — dialogs live in the
+// overlay, which findChild reaches through the window just fine.
+QObject *namedObject(QQuickWindow *window, const QString &name)
+{
+    return window->findChild<QObject *>(name);
+}
+
+// A Controls 2 Popup is a QObject, not an Item. Its complete visual tree — header,
+// content, footer — is the item hosting the background, so start walks there.
+QQuickItem *visualRoot(QObject *popupOrItem)
+{
+    if (auto *item = qobject_cast<QQuickItem *>(popupOrItem))
+        return item;
+    auto *background = qobject_cast<QQuickItem *>(popupOrItem->property("background").value<QObject *>());
+    return background ? background->parentItem() : nullptr;
+}
+
+bool hasScrollableDescendant(QQuickItem *root)
+{
+    for (auto *child : root->childItems()) {
+        const auto cls = QString::fromUtf8(child->metaObject()->className());
+        if (cls.contains(QStringLiteral("Flickable")) || cls.contains(QStringLiteral("ScrollView")))
+            return true;
+        if (hasScrollableDescendant(child))
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+// The bundled changelog.json is the single source of truth for both views: it must
+// parse, every entry must carry user-language points in de and en with an ISO date,
+// and the version this application reports must have an entry — otherwise nobody
+// sees anything after updating to it. Newest first, so the timeline renders as-is.
+void Regressions::changelogDataComplete()
+{
+    QFile bundled(QStringLiteral(":/changelog.json"));
+    QVERIFY2(bundled.open(QIODevice::ReadOnly),
+             "src/changelog.json must be bundled through src/resources.qrc");
+    QJsonParseError parse{};
+    const auto document = QJsonDocument::fromJson(bundled.readAll(), &parse);
+    QCOMPARE(parse.error, QJsonParseError::NoError);
+    QVERIFY(document.isObject());
+    const auto releases = document.object().value(QStringLiteral("releases")).toArray();
+    QVERIFY2(!releases.isEmpty(), "changelog.json must list at least one release");
+
+    for (const auto &value : releases) {
+        const auto entry = value.toObject();
+        const auto version = entry.value(QStringLiteral("version")).toString();
+        QVERIFY2(!version.isEmpty(), "every changelog entry needs a version");
+        QVERIFY2(QDate::fromString(entry.value(QStringLiteral("date")).toString(), Qt::ISODate).isValid(),
+                 qPrintable(QStringLiteral("entry %1 needs an ISO date").arg(version)));
+        QVERIFY2(entry.contains(QStringLiteral("prerelease")),
+                 qPrintable(QStringLiteral("entry %1 must say whether it is a pre-release").arg(version)));
+        const auto items = entry.value(QStringLiteral("items")).toObject();
+        for (const auto language : {QStringLiteral("de"), QStringLiteral("en")}) {
+            const auto points = items.value(language).toArray();
+            QVERIFY2(!points.isEmpty(),
+                     qPrintable(QStringLiteral("entry %1 has no %2 points").arg(version, language)));
+            for (const auto &point : points)
+                QVERIFY2(!point.toString().trimmed().isEmpty(),
+                         qPrintable(QStringLiteral("entry %1 has a blank %2 point").arg(version, language)));
+        }
+    }
+
+    // The application version this binary is built from (VERSION file, same source as
+    // the AION_VERSION define main.cpp compiles in) must be covered — a release commit
+    // that bumps VERSION without adding its entry turns this slot red.
+#ifdef AION_SOURCE_ROOT
+    QFile versionFile(QStringLiteral(AION_SOURCE_ROOT "/../VERSION"));
+#else
+    QFile versionFile(QFileInfo(QStringLiteral(__FILE__)).absolutePath() + "/../VERSION");
+#endif
+    QVERIFY2(versionFile.open(QIODevice::ReadOnly), qPrintable(versionFile.fileName()));
+    const auto applicationVersion = QString::fromUtf8(versionFile.readAll()).trimmed();
+    bool covered = false;
+    for (const auto &value : releases)
+        if (value.toObject().value(QStringLiteral("version")).toString() == applicationVersion)
+            covered = true;
+    QVERIFY2(covered, qPrintable(QStringLiteral("changelog.json has no entry for %1").arg(applicationVersion)));
+
+    // Newest first: the first entry is the current version.
+    QCOMPARE(releases.first().toObject().value(QStringLiteral("version")).toString(), applicationVersion);
+
+    // The C++ service QML talks to: same data through its API, with language
+    // resolution and a null for versions that do not exist.
+    Changelog changelog;
+    const auto served = changelog.releases(QStringLiteral("en"));
+    QCOMPARE(served.size(), releases.size());
+    QCOMPARE(served.first().toMap().value(QStringLiteral("version")).toString(), applicationVersion);
+    QVERIFY(!served.first().toMap().value(QStringLiteral("points")).toStringList().isEmpty());
+    const auto german = changelog.entryFor(applicationVersion, QStringLiteral("de")).toMap();
+    QVERIFY(!german.value(QStringLiteral("points")).toStringList().isEmpty());
+    // Dates leave as text in the requested language: Qt.formatDate's named formats follow
+    // the *system* locale, so formatting must happen here, not in QML (issue #92).
+    QVERIFY(german.value(QStringLiteral("dateText")).toString().contains(QStringLiteral("Dezember")));
+    QVERIFY(served.first().toMap().value(QStringLiteral("dateText")).toString()
+                .contains(QStringLiteral("December")));
+    QVERIFY(changelog.entryFor(QStringLiteral("9.9.9"), QStringLiteral("en")).isNull());
+}
+
+// A real update — a recorded previous version that differs from this one — shows the
+// notes for exactly this version once, stamps the marker, and never returns on the
+// next start.
+void Regressions::changelogUpdateNotesUi()
+{
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.6-rc11"));
+    const auto releases = QStringLiteral(
+        "[{version: '0.1.6-rc11', date: '2026-12-21', dateText: 'December 21, 2026', dateShort: '12/21/2026', prerelease: true, points: ["
+        "'Planned blocks drag', 'Pomodoro intervals']},"
+        " {version: '0.1.5', date: '2026-12-14', dateText: 'December 14, 2026', dateShort: '12/14/2026', prerelease: false, points: ['Automatic backups']}]");
+
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save(QStringLiteral("language"), QStringLiteral("en")));
+    QVERIFY(preferences.save(QStringLiteral("lastSeenChangelog"), QStringLiteral("0.1.6-rc8")));
+
+    {
+        Planner planner(directory.filePath("planner.sqlite3"));
+        QVERIFY(planner.ready());
+        QQmlApplicationEngine engine;
+        auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        auto *modal = namedObject(window, QStringLiteral("updateNotesDialog"));
+        QVERIFY2(modal && modal->property("visible").toBool(),
+                 "a real version change must show the update notes");
+        QVERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == QStringLiteral("New in 0.1.6-rc11");
+        }));
+        QVERIFY(visibleItem(window->contentItem(), [](QQuickItem *item) {
+            return item->property("text").toString() == QStringLiteral("Pomodoro intervals");
+        }));
+        QTRY_COMPARE(preferences.value(QStringLiteral("lastSeenChangelog"), QString()).toString(),
+                     QStringLiteral("0.1.6-rc11"));
+        window->close();
+    }
+
+    // Same profile, next start: the marker matches, so nothing shows again.
+    {
+        Planner planner(directory.filePath("planner.sqlite3"));
+        QVERIFY(planner.ready());
+        QQmlApplicationEngine engine;
+        auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowActive(window));
+        QTest::qWait(250);
+        auto *modal = namedObject(window, QStringLiteral("updateNotesDialog"));
+        QVERIFY2(!modal || !modal->property("visible").toBool(),
+                 "the notes must not return after they were seen once");
+        window->close();
+    }
+}
+
+// The same version, recorded on an earlier start: quiet.
+void Regressions::changelogSameVersionQuiet()
+{
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.6-rc11"));
+    const auto releases = QStringLiteral(
+        "[{version: '0.1.6-rc11', date: '2026-12-21', dateText: 'December 21, 2026', dateShort: '12/21/2026', prerelease: true, points: ['Anything']}]");
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save(QStringLiteral("language"), QStringLiteral("en")));
+    QVERIFY(preferences.save(QStringLiteral("lastSeenChangelog"), QStringLiteral("0.1.6-rc11")));
+
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QQmlApplicationEngine engine;
+    auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTest::qWait(250);
+    auto *modal = namedObject(window, QStringLiteral("updateNotesDialog"));
+    QVERIFY2(!modal || !modal->property("visible").toBool(),
+             "the version already seen must not raise the notes again");
+    window->close();
+}
+
+// A first install has no recorded version: stay silent, but stamp the marker so an
+// update out of this version is recognised as a real one.
+void Regressions::changelogFirstInstallSilent()
+{
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.6-rc11"));
+    const auto releases = QStringLiteral(
+        "[{version: '0.1.6-rc11', date: '2026-12-21', dateText: 'December 21, 2026', dateShort: '12/21/2026', prerelease: true, points: ['Anything']}]");
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save(QStringLiteral("language"), QStringLiteral("en")));
+    QVERIFY(!preferences.value(QStringLiteral("lastSeenChangelog"), QString()).isValid()
+            || preferences.value(QStringLiteral("lastSeenChangelog"), QString()).toString().isEmpty());
+
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QQmlApplicationEngine engine;
+    auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+    QTest::qWait(250);
+    auto *modal = namedObject(window, QStringLiteral("updateNotesDialog"));
+    QVERIFY2(!modal || !modal->property("visible").toBool(),
+             "a first install must not show update notes");
+    QCOMPARE(preferences.value(QStringLiteral("lastSeenChangelog"), QString()).toString(),
+             QStringLiteral("0.1.6-rc11"));
+    window->close();
+}
+
+// The app menu carries "What's New & History"; it opens the timeline with every
+// release newest-first, pre-releases tagged, and Escape closes it like other dialogs.
+void Regressions::changelogTimelineMenuUi()
+{
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.6-rc11"));
+    const auto releases = QStringLiteral(
+        "[{version: '0.1.6-rc11', date: '2026-12-21', dateText: 'December 21, 2026', dateShort: '12/21/2026', prerelease: true, points: ["
+        "'Planned blocks drag', 'Pomodoro intervals']},"
+        " {version: '0.1.5', date: '2026-12-14', dateText: 'December 14, 2026', dateShort: '12/14/2026', prerelease: false, points: ['Automatic backups']}]");
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save(QStringLiteral("language"), QStringLiteral("en")));
+    QVERIFY(preferences.save(QStringLiteral("lastSeenChangelog"), QStringLiteral("0.1.6-rc11")));
+
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QQmlApplicationEngine engine;
+    auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *menu = window->findChild<QObject *>(QStringLiteral("appMenuPopup"));
+    QVERIFY(menu);
+    QMetaObject::invokeMethod(menu, "open");
+    QTRY_VERIFY_WITH_TIMEOUT(menuRows(window->contentItem()).size() >= 5, 2000);
+    auto rowWithLabel = [&window](const QString &label) {
+        for (auto *row : menuRows(window->contentItem()))
+            if (row->property("label").toString() == label)
+                return row;
+        return static_cast<QQuickItem *>(nullptr);
+    };
+    auto *historyRow = rowWithLabel(QStringLiteral("What's New & History"));
+    QVERIFY2(historyRow, "the app menu must offer What's New & History");
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(historyRow));
+
+    auto *timeline = namedObject(window, QStringLiteral("changelogTimeline"));
+    QVERIFY2(timeline && timeline->property("visible").toBool(), "the menu item must open the release timeline");
+    QTest::qWait(350); // enter transition
+    auto *timelineItem = visualRoot(timeline);
+    QVERIFY(timelineItem);
+    for (const QString &version : {QStringLiteral("0.1.6-rc11"), QStringLiteral("0.1.5")}) {
+        auto *label = visibleItem(timelineItem, [&version](QQuickItem *item) {
+            return item->property("text").toString() == version;
+        });
+        QVERIFY2(label, qPrintable(QStringLiteral("timeline is missing %1").arg(version)));
+    }
+    // The pre-release tag rides the rc entry only.
+    auto *tag = visibleItem(timelineItem, [](QQuickItem *item) {
+        return item->property("text").toString() == QStringLiteral("pre-release");
+    });
+    QVERIFY(tag);
+    // The pill box must size itself to its label — a zero-width Rectangle let the text
+    // spill left over the release date (found in the issue #92 screenshot matrix).
+    auto *pill = tag->parentItem();
+    QVERIFY(pill && pill->width() >= 40);
+    auto *dateLabel = visibleItem(timelineItem, [](QQuickItem *item) {
+        return item->property("text").toString() == QStringLiteral("12/21/2026");
+    });
+    QVERIFY(dateLabel);
+    const QPointF pillLeft = pill->mapToItem(dateLabel->parentItem(), 0, 0);
+    QVERIFY2(pillLeft.x() >= dateLabel->x() + dateLabel->width(),
+             "the pre-release pill must sit right of the release date, not over it");
+
+    QTest::keyClick(window, Qt::Key_Escape);
+    QTRY_VERIFY(!timeline->property("visible").toBool());
+    window->close();
+}
+
+// The owner's hard rule: the modal always fits — no scrollbar, no sub-pages. A long
+// entry shows a selection plus "View full history", which opens the timeline.
+void Regressions::changelogModalTrimsLongEntryUi()
+{
+    QCoreApplication::setApplicationVersion(QStringLiteral("0.1.6-rc11"));
+    QStringList points;
+    for (int i = 1; i <= 12; ++i)
+        points << QStringLiteral(
+            "Release note number %1, long enough that several of these together "
+            "cannot fit into a small window at once").arg(i);
+    QStringList quoted;
+    for (const auto &point : points)
+        quoted << QStringLiteral("'%1'").arg(point);
+    const auto releases = QStringLiteral(
+        "[{version: '0.1.6-rc11', date: '2026-12-21', dateText: 'December 21, 2026', dateShort: '12/21/2026', prerelease: true, points: [%1]}]")
+                            .arg(quoted.join(QStringLiteral(", ")));
+    QTemporaryDir directory;
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save(QStringLiteral("language"), QStringLiteral("en")));
+    QVERIFY(preferences.save(QStringLiteral("lastSeenChangelog"), QStringLiteral("0.1.6-rc8")));
+
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QQmlApplicationEngine engine;
+    auto *window = loadChangelogWindow(engine, planner, preferences, changelogStub(engine, releases));
+    QVERIFY(window);
+    window->setWidth(560);
+    window->setHeight(530); // the matrix floor — where overflow always shows first
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    auto *modal = namedObject(window, QStringLiteral("updateNotesDialog"));
+    QVERIFY2(modal && modal->property("visible").toBool(), "the update notes must open on a real update");
+    QTRY_VERIFY(modal->property("height").toDouble() > 0);
+    QTest::qWait(350); // let the enter transition settle
+
+    auto *modalItem = visualRoot(modal);
+    QVERIFY(modalItem);
+    QVERIFY(!hasScrollableDescendant(modalItem));
+    QVERIFY2(modal->property("height").toDouble() <= window->height(),
+             qPrintable(QStringLiteral("modal %1 taller than window %2")
+                            .arg(modal->property("height").toDouble()).arg(window->height())));
+    const auto shown = modal->property("shownCount").toInt();
+    QVERIFY2(shown > 0 && shown < points.size(),
+             "a long entry must show a selection, not everything or nothing");
+    auto *historyButton = visibleItem(modalItem, [](QQuickItem *item) {
+        return item->property("text").toString() == QStringLiteral("View full history");
+    });
+    QVERIFY2(historyButton, "a trimmed modal needs a View full history button");
+
+    // Rendered truth: the content column must end above the footer box — property-only
+    // checks missed a ~5px-cramped bottom at 560×530 (issue #92).
+    auto *footerBox = visibleItem(modalItem, [](QQuickItem *item) {
+        return QString::fromLatin1(item->metaObject()->className()).contains(QStringLiteral("DialogButtonBox"));
+    });
+    QVERIFY2(footerBox, "the modal footer box must exist");
+    auto *contentColumn = visibleItem(modalItem, [](QQuickItem *item) {
+        return QString::fromLatin1(item->metaObject()->className())
+            .startsWith(QStringLiteral("QQuickColumnLayout"));
+    });
+    QVERIFY2(contentColumn, "the fitted bullets live in a column");
+    const qreal columnBottom = contentColumn->mapToItem(modalItem, QPointF(0, contentColumn->height())).y();
+    QVERIFY2(columnBottom <= footerBox->y() + 1.0,
+             qPrintable(QStringLiteral("content reaches y=%1 while the footer starts at y=%2 — cramped")
+                            .arg(columnBottom).arg(footerBox->y())));
+
+    QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier, centerOf(historyButton));
+    auto *timeline = namedObject(window, QStringLiteral("changelogTimeline"));
+    QVERIFY2(timeline && timeline->property("visible").toBool(), "the button must open the timeline");
+    QTRY_VERIFY(!modal->property("visible").toBool());
+    window->close();
+}
+
+// Every new user-visible string lands with its de.json entry in the same change.
+void Regressions::germanTranslationsCoverChangelogStrings()
+{
+#ifdef AION_SOURCE_ROOT
+    const QString dictionaryPath = QStringLiteral(AION_SOURCE_ROOT "/../src/de.json");
+#else
+    const QString dictionaryPath = QFileInfo(QStringLiteral(__FILE__)).absolutePath() + "/../src/de.json";
+#endif
+    QFile dictionary(dictionaryPath);
+    QVERIFY2(dictionary.open(QIODevice::ReadOnly), qPrintable(dictionary.fileName()));
+    const auto words = QJsonDocument::fromJson(dictionary.readAll()).object();
+    const QStringList sources{
+        "What's New & History",
+        "New in %1",
+        "View full history",
+        "pre-release",
     };
     for (const auto &source : sources) {
         const auto translation = words.value(source).toString();
