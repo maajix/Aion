@@ -2,6 +2,21 @@
   "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
   "releases": [
     {
+      "version": "0.1.6-rc12",
+      "date": "2026-12-22",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Große Aufgaben bekommen Schritte: Unter Schritte legst du eine Checkliste an, die kompakt in der Karte der Mutteraufgabe erscheint — Häkchen pro Schritt, ein Undo pro Haken, Fortschrittschip wie 1/3. Schritte tragen kein Datum und tauchen nie im Kalender, im Inbox-Zähler oder in der Wochenliste auf; löschst du die Mutteraufgabe, gehen sie mit ihr unter — ein Undo stellt den ganzen Baum wieder her.",
+          "Nach einem echten Update erzählt Aion, was sich geändert hat: Ein Modal öffnet sich genau einmal pro Version mit Datum und Punkten, immer so bemessen, dass alles ohne Scrollen passt — ein zu langer Eintrag zeigt den passenden Ausschnitt plus „Ganzen Verlauf ansehen“. Neu ist außerdem ☰ → Neuerungen & Verlauf: eine Timeline aller Veröffentlichungen ab 0.1.0, neueste zuerst, Vorabversionen entsprechend markiert. Frischinstallationen bleibt das Modal erspart."
+        ],
+        "en": [
+          "Big tasks gain steps: add a checklist under Steps that lives compactly inside the parent task's card — one checkbox and one Undo per step, with a progress chip like 1/3. Steps carry no date and never appear in the calendar, the Inbox count or the week list; deleting the parent takes its steps with it, and a single Undo restores the whole tree.",
+          "After a real update Aion tells you what changed: a modal opens exactly once per version with the release date and points, always sized so everything fits without scrolling — an entry too long for the window shows what fits plus “View full history”. New as well: ☰ → What's New & History, a timeline of every release since 0.1.0, newest first, pre-releases marked as such. Fresh installs stay quiet."
+        ]
+      }
+    },
+    {
       "version": "0.1.6-rc11",
       "date": "2026-12-21",
       "prerelease": true,
