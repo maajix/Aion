@@ -31,8 +31,34 @@
       }
     },
     {
+      "version": "0.1.6-rc10",
+      "date": "2026-12-20",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc11 an."
+        ],
+        "en": [
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc11."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc9",
+      "date": "2026-12-20",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc11 an."
+        ],
+        "en": [
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc11."
+        ]
+      }
+    },
+    {
       "version": "0.1.6-rc8",
-      "date": "2026-12-18",
+      "date": "2026-12-19",
       "prerelease": true,
       "items": {
         "de": [
@@ -145,7 +171,7 @@
     },
     {
       "version": "0.1.5-rc9",
-      "date": "2026-12-13",
+      "date": "2026-12-14",
       "prerelease": true,
       "items": {
         "de": [
