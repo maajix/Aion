@@ -100,6 +100,14 @@ it is a list of the ways this interface specifically fails.
   the un-hovered one), and an unstyled box beside the app's themed buttons reads as unfinished.
 - **Destructive confirmations explain themselves** in a muted line under the title ("Time logged to
   deleted occurrences is removed too.") rather than relying on the button label alone.
+- **A scrollable dialog's action bar lives outside its `ScrollView`, never as its last scrolled row.**
+  TaskEditor's Cancel/Save/Delete (issue #98) were the tail of the scrolled column, so at low window
+  heights (560×530) they fell below the viewport edge — invisible and unclickable exactly when the
+  window is short. Pin the bar with anchors (`ScrollView.bottom: footer.top`) or as the row after the
+  scroll area in a wrapper `ColumnLayout`, so only the fields scroll; this applies to side rails too
+  (the modal rail's "Delete task" hung inside its own ScrollView and broke the same way). Assert it
+  in a QML test at a low height: button fully visible, and still fully visible after scrolling the
+  area to its end (`contentItem().contentY = contentHeight − height`).
 
 ## Layout
 
