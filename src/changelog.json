@@ -2,8 +2,8 @@
   "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
   "releases": [
     {
-      "version": "0.1.6-rc13",
-      "date": "2026-12-23",
+      "version": "0.1.6-rc14",
+      "date": "2026-12-24",
       "prerelease": true,
       "items": {
         "de": [
@@ -11,6 +11,19 @@
         ],
         "en": [
           "Task editing without scrolling to the buttons: Save, Cancel and \"Delete task\" now stay pinned to the bottom of the dialog even in short windows — only the fields scroll, the actions are always within reach."
+        ]
+      }
+    },
+    {
+      "version": "0.1.6-rc13",
+      "date": "2026-12-23",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc14 an."
+        ],
+        "en": [
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc14."
         ]
       }
     },
