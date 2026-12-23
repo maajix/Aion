@@ -307,10 +307,17 @@ PlannerDialog {
     onClosed: planner.clearError()
 
     contentItem: Item {
-      implicitHeight: editor.modalMode ? 465 : form.implicitHeight
+      implicitHeight: editor.modalMode ? 465 : form.implicitHeight + taskFooter.implicitHeight + (editor.compact ? 9 : 11)
       ScrollView {
         id: taskScroll
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        // Issue #98: the action bar sits OUTSIDE the scroll area, pinned to the dialog's
+        // bottom edge, so Cancel/Save/Delete stay reachable at any window height while
+        // only the form fields scroll. (Was: last items of the scrolled column.)
+        anchors.bottom: taskFooter.top
+        anchors.bottomMargin: editor.compact ? 9 : 11
         visible: !editor.modalMode
         contentWidth: availableWidth
         clip: true
@@ -475,50 +482,64 @@ PlannerDialog {
                     }
                 }
             }
-            RowLayout {
-                Layout.fillWidth: true
-                visible: !!editor.task.id
-                PlannerButton {
-                    text: editor.compact ? qsTr("Details") : qsTr("Focus")
-                    quiet: true
-                    visible: editor.compact || !editor.task.done
-                    onClicked: {
-                        if (editor.compact) editor.expanded = true
-                        else editor.save(true, true, () => editor.focusRequested(editor.task.id))
-                    }
-                }
-                PlannerButton {
-                    visible: !editor.compact
-                    text: qsTr("Log work")
-                    quiet: true
-                    onClicked: editor.save(true, true, () => editor.logRequested(editor.task))
-                }
-                Item { Layout.fillWidth: true }
-                PlannerButton {
-                    iconName: "trash"
-                    text: editor.compact ? qsTr("Delete task") : qsTr("Delete…")
-                    tone: "danger"
-                    font.pixelSize: 13
-                    onClicked: editor.requestDelete()
-                }
-            }
-            Label {
-                Layout.fillWidth: true
-                visible: text.length > 0
-                text: planner.error
-                wrapMode: Text.WordWrap
-                color: Theme.danger
-            }
-            Label { visible: editor.compact && !planner.error; text: qsTr("Saved"); color: Theme.textTertiary; font.pixelSize: 11 }
-            RowLayout {
-                visible: !editor.compact
-                Layout.fillWidth: true
-                Item { Layout.fillWidth: true }
-                PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: editor.close() }
-                PlannerButton { text: qsTr("Save"); primary: true; onClicked: editor.save() }
-            }
         }
       }
+
+      // Issue #98: the action bar is pinned below the scroll area (see taskScroll), so it
+      // stays visible and clickable at any window height; only the fields above scroll.
+      ColumnLayout {
+          id: taskFooter
+          objectName: "taskFormFooter"
+          visible: !editor.modalMode
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.bottom: parent.bottom
+          spacing: editor.compact ? 9 : 11
+
+          RowLayout {
+              Layout.fillWidth: true
+              visible: !!editor.task.id
+              PlannerButton {
+                  text: editor.compact ? qsTr("Details") : qsTr("Focus")
+                  quiet: true
+                  visible: editor.compact || !editor.task.done
+                  onClicked: {
+                      if (editor.compact) editor.expanded = true
+                      else editor.save(true, true, () => editor.focusRequested(editor.task.id))
+                  }
+              }
+              PlannerButton {
+                  visible: !editor.compact
+                  text: qsTr("Log work")
+                  quiet: true
+                  onClicked: editor.save(true, true, () => editor.logRequested(editor.task))
+              }
+              Item { Layout.fillWidth: true }
+              PlannerButton {
+                  iconName: "trash"
+                  text: editor.compact ? qsTr("Delete task") : qsTr("Delete…")
+                  tone: "danger"
+                  font.pixelSize: 13
+                  onClicked: editor.requestDelete()
+              }
+          }
+          Label {
+              Layout.fillWidth: true
+              visible: text.length > 0
+              text: planner.error
+              wrapMode: Text.WordWrap
+              color: Theme.danger
+          }
+          Label { visible: editor.compact && !planner.error; text: qsTr("Saved"); color: Theme.textTertiary; font.pixelSize: 11 }
+          RowLayout {
+              visible: !editor.compact
+              Layout.fillWidth: true
+              Item { Layout.fillWidth: true }
+              PlannerButton { text: qsTr("Cancel"); quiet: true; onClicked: editor.close() }
+              PlannerButton { text: qsTr("Save"); primary: true; onClicked: editor.save() }
+          }
+      }
+
       GridLayout {
         id: modalBody
         visible: editor.modalMode
@@ -589,8 +610,11 @@ PlannerDialog {
             }
             Rectangle { visible: !modalBody.stacked; Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.borderHairline }
         }
-        ScrollView {
-            id: modalDetails
+        // Issue #98: the rail's delete action is pinned below its scroll area, so it stays
+        // visible and clickable at any window height; only the details themselves scroll.
+        ColumnLayout {
+            id: modalRail
+            objectName: "modalDetailsRail"
             Layout.preferredWidth: 230
             Layout.fillWidth: modalBody.stacked
             Layout.fillHeight: true
@@ -598,239 +622,246 @@ PlannerDialog {
             Layout.rightMargin: modalBody.stacked ? 28 : 16
             Layout.topMargin: modalBody.stacked ? 4 : 18
             Layout.bottomMargin: 12
-            contentWidth: availableWidth
-            clip: true
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            spacing: 0
+            ScrollView {
+                id: modalDetails
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: availableWidth
+                clip: true
+                ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
 
-            ColumnLayout {
-                width: modalDetails.availableWidth
-                height: Math.max(implicitHeight, modalDetails.availableHeight)
-                spacing: 4
-                Label { text: qsTr("DATE"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
-                DateField { id: dayM; Layout.fillWidth: true; onCommitted: { day.text = text; editor.queueSave() } }
-                Label { Layout.topMargin: 12; text: qsTr("REPEAT"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
-                ItemDelegate {
-                    Layout.fillWidth: true
-                    implicitHeight: 32
-                    horizontalPadding: 10
-                    verticalPadding: 0
-                    background: Rectangle { radius: 6; color: parent.hovered ? (Theme.fillSelected) : "transparent" }
-                    contentItem: RowLayout {
-                        spacing: 9
-                        LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: editor.palette.midlight }
-                        Label {
-                            Layout.fillWidth: true
-                            font.pixelSize: 13
-                            color: editor.palette.midlight
-                            text: editor.repeatRule.repeat
-                                ? editor.ruleLabel(editor.repeatRule)
-                                : qsTr("Does not repeat")
-                        }
-                        LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: editor.palette.midlight }
-                    }
-                    onClicked: editor.editRecurrence()
-                }
-                Label { Layout.topMargin: 12; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
-                Repeater {
-                    id: modalGoalRows
-                    property int hoverCount: 0 // rows currently under the pointer
-                    model: editor.modalMode ? editor.choices : []
-                    delegate: ItemDelegate {
-                        required property var modelData
-                        required property int index
-                        id: choiceRow
-                        objectName: "goalChoiceRow"
+                ColumnLayout {
+                    width: modalDetails.availableWidth
+                    height: Math.max(implicitHeight, modalDetails.availableHeight)
+                    spacing: 4
+                    Label { text: qsTr("DATE"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                    DateField { id: dayM; Layout.fillWidth: true; onCommitted: { day.text = text; editor.queueSave() } }
+                    Label { Layout.topMargin: 12; text: qsTr("REPEAT"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                    ItemDelegate {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         horizontalPadding: 10
                         verticalPadding: 0
-                        // One highlight at a time (issue #55) — see the compact rows above.
-                        onHoveredChanged: modalGoalRows.hoverCount += hovered ? 1 : -1
-                        Component.onDestruction: if (hovered) modalGoalRows.hoverCount -= 1
-                        background: Rectangle {
-                            radius: 6
-                            color: parent.hovered
-                                   || (modalGoalRows.hoverCount === 0 && goal.currentIndex === index)
-                                   ? Theme.fillSelected : "transparent"
-                        }
+                        background: Rectangle { radius: 6; color: parent.hovered ? (Theme.fillSelected) : "transparent" }
                         contentItem: RowLayout {
-                            spacing: 10
-                            Rectangle { Layout.leftMargin: 2; width: 7; height: 7; radius: 4; color: modelData.color }
+                            spacing: 9
+                            LineIcon { Layout.preferredWidth: 15; Layout.preferredHeight: 15; name: "repeat"; ink: editor.palette.midlight }
                             Label {
-                                id: choiceLabel
                                 Layout.fillWidth: true
-                                text: modelData.title
-                                color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight
-                                elide: Text.ElideRight
                                 font.pixelSize: 13
+                                color: editor.palette.midlight
+                                text: editor.repeatRule.repeat
+                                    ? editor.ruleLabel(editor.repeatRule)
+                                    : qsTr("Does not repeat")
                             }
-                            LineIcon { visible: goal.currentIndex === index; Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "check"; ink: editor.palette.midlight }
+                            LineIcon { Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "chevron-right"; ink: editor.palette.midlight }
                         }
-                        onClicked: editor.pickGoal(index)
-                        // Names truncate in the narrow rail, and it clips its children, so the
-                        // full title lives in an overlay tooltip (docs/ui-guidelines.md).
-                        ToolTip {
-                            id: choiceTip
-                            parent: Overlay.overlay
-                            visible: choiceRow.visible && choiceRow.hovered && choiceLabel.width < choiceLabel.implicitWidth
-                            delay: 350
-                            padding: 8
-                            text: modelData.title
-                            // Two traps (docs/ui-guidelines.md): a mapToItem inside a binding
-                            // evaluates once — here mid dialog enter — and never follows scroll or
-                            // dialog moves; and without instance-level x/y the style's own
-                            // ToolTip.qml bindings re-assert on every relayout and undo imperative
-                            // writes. So keep pass-through bindings fed only by place().
-                            property point placed: Qt.point(0, 0)
-                            x: placed.x
-                            y: placed.y
-                            function place() {
-                                if (!visible || !Overlay.overlay)
-                                    return
-                                apply()
-                                // Triggers fire mid-propagation; re-read once the current layout
-                                // pass has fully propagated (Qt.callLater coalesces bursts).
-                                Qt.callLater(apply)
-                            }
-                            function apply() {
-                                if (!visible || !Overlay.overlay)
-                                    return
-                                placed = choiceRow.mapToItem(Overlay.overlay, 0, choiceRow.height + 6)
-                            }
-                            onVisibleChanged: if (visible) place()
-                            // Rail scrolling is a contentY change (also clamped ones); the row and
-                            // its column can additionally shift at polish time...
-                            Connections {
-                                target: modalDetails.contentItem
-                                function onContentYChanged() { choiceTip.place() }
-                            }
-                            Connections {
-                                target: choiceRow
-                                function onXChanged() { choiceTip.place() }
-                                function onYChanged() { choiceTip.place() }
-                                function onHeightChanged() { choiceTip.place() }
-                            }
-                            // ...while grid re-splits move the rail itself, and window changes or
-                            // the enter scale move the whole dialog.
-                            Connections {
-                                target: modalDetails
-                                function onXChanged() { choiceTip.place() }
-                                function onYChanged() { choiceTip.place() }
-                                function onWidthChanged() { choiceTip.place() }
-                                function onHeightChanged() { choiceTip.place() }
-                            }
-                            Connections {
-                                target: editor
-                                function onXChanged() { choiceTip.place() }
-                                function onYChanged() { choiceTip.place() }
-                                function onWidthChanged() { choiceTip.place() }
-                                function onHeightChanged() { choiceTip.place() }
-                                function onScaleChanged() { choiceTip.place() }
-                            }
+                        onClicked: editor.editRecurrence()
+                    }
+                    Label { Layout.topMargin: 12; text: qsTr("GOAL"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                    Repeater {
+                        id: modalGoalRows
+                        property int hoverCount: 0 // rows currently under the pointer
+                        model: editor.modalMode ? editor.choices : []
+                        delegate: ItemDelegate {
+                            required property var modelData
+                            required property int index
+                            id: choiceRow
+                            objectName: "goalChoiceRow"
+                            Layout.fillWidth: true
+                            implicitHeight: 32
+                            horizontalPadding: 10
+                            verticalPadding: 0
+                            // One highlight at a time (issue #55) — see the compact rows above.
+                            onHoveredChanged: modalGoalRows.hoverCount += hovered ? 1 : -1
+                            Component.onDestruction: if (hovered) modalGoalRows.hoverCount -= 1
                             background: Rectangle {
                                 radius: 6
-                                color: Theme.surfaceRaised
-                                border.color: Theme.border
+                                color: parent.hovered
+                                       || (modalGoalRows.hoverCount === 0 && goal.currentIndex === index)
+                                       ? Theme.fillSelected : "transparent"
                             }
-                            contentItem: Label {
-                                text: choiceTip.text
-                                textFormat: Text.PlainText
-                                color: Theme.textPrimary
+                            contentItem: RowLayout {
+                                spacing: 10
+                                Rectangle { Layout.leftMargin: 2; width: 7; height: 7; radius: 4; color: modelData.color }
+                                Label {
+                                    id: choiceLabel
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    color: goal.currentIndex === index ? editor.palette.windowText : editor.palette.midlight
+                                    elide: Text.ElideRight
+                                    font.pixelSize: 13
+                                }
+                                LineIcon { visible: goal.currentIndex === index; Layout.preferredWidth: 14; Layout.preferredHeight: 14; name: "check"; ink: editor.palette.midlight }
+                            }
+                            onClicked: editor.pickGoal(index)
+                            // Names truncate in the narrow rail, and it clips its children, so the
+                            // full title lives in an overlay tooltip (docs/ui-guidelines.md).
+                            ToolTip {
+                                id: choiceTip
+                                parent: Overlay.overlay
+                                visible: choiceRow.visible && choiceRow.hovered && choiceLabel.width < choiceLabel.implicitWidth
+                                delay: 350
+                                padding: 8
+                                text: modelData.title
+                                // Two traps (docs/ui-guidelines.md): a mapToItem inside a binding
+                                // evaluates once — here mid dialog enter — and never follows scroll or
+                                // dialog moves; and without instance-level x/y the style's own
+                                // ToolTip.qml bindings re-assert on every relayout and undo imperative
+                                // writes. So keep pass-through bindings fed only by place().
+                                property point placed: Qt.point(0, 0)
+                                x: placed.x
+                                y: placed.y
+                                function place() {
+                                    if (!visible || !Overlay.overlay)
+                                        return
+                                    apply()
+                                    // Triggers fire mid-propagation; re-read once the current layout
+                                    // pass has fully propagated (Qt.callLater coalesces bursts).
+                                    Qt.callLater(apply)
+                                }
+                                function apply() {
+                                    if (!visible || !Overlay.overlay)
+                                        return
+                                    placed = choiceRow.mapToItem(Overlay.overlay, 0, choiceRow.height + 6)
+                                }
+                                onVisibleChanged: if (visible) place()
+                                // Rail scrolling is a contentY change (also clamped ones); the row and
+                                // its column can additionally shift at polish time...
+                                Connections {
+                                    target: modalDetails.contentItem
+                                    function onContentYChanged() { choiceTip.place() }
+                                }
+                                Connections {
+                                    target: choiceRow
+                                    function onXChanged() { choiceTip.place() }
+                                    function onYChanged() { choiceTip.place() }
+                                    function onHeightChanged() { choiceTip.place() }
+                                }
+                                // ...while grid re-splits move the rail itself, and window changes or
+                                // the enter scale move the whole dialog.
+                                Connections {
+                                    target: modalDetails
+                                    function onXChanged() { choiceTip.place() }
+                                    function onYChanged() { choiceTip.place() }
+                                    function onWidthChanged() { choiceTip.place() }
+                                    function onHeightChanged() { choiceTip.place() }
+                                }
+                                Connections {
+                                    target: editor
+                                    function onXChanged() { choiceTip.place() }
+                                    function onYChanged() { choiceTip.place() }
+                                    function onWidthChanged() { choiceTip.place() }
+                                    function onHeightChanged() { choiceTip.place() }
+                                    function onScaleChanged() { choiceTip.place() }
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: Theme.surfaceRaised
+                                    border.color: Theme.border
+                                }
+                                contentItem: Label {
+                                    text: choiceTip.text
+                                    textFormat: Text.PlainText
+                                    color: Theme.textPrimary
+                                    font.pixelSize: 12
+                                }
+                            }
+                        }
+                    }
+                    // Issue #90: "Schritte" — one row per step, editable in place. The
+                    // section is absent for series and child rows (stepsAvailable).
+                    ColumnLayout {
+                        id: stepsSection
+                        objectName: "stepsSection"
+                        visible: editor.stepsAvailable
+                        Layout.fillWidth: true
+                        Layout.topMargin: 12
+                        spacing: 4
+                        Label { text: qsTr("STEPS"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                        Repeater {
+                            model: editor.modalMode ? editor.stepDrafts : []
+                            delegate: RowLayout {
+                                objectName: "stepEditorRow"
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                spacing: 6
+                                TextField {
+                                    id: stepField
+                                    Layout.fillWidth: true
+                                    text: modelData.title
+                                    placeholderText: qsTr("Step")
+                                    Accessible.name: qsTr("Step title")
+                                    font.pixelSize: 13
+                                    color: editor.palette.windowText
+                                    onTextChanged: {
+                                        if (editor.loading) return
+                                        editor.stepDrafts[index].title = text
+                                        editor.stepsDirty = true
+                                    }
+                                }
+                                AbstractButton {
+                                    Layout.preferredWidth: 24
+                                    Layout.preferredHeight: 24
+                                    Accessible.name: qsTr("Remove step")
+                                    onClicked: editor.removeStep(index)
+                                    background: Rectangle { radius: 5; color: parent.hovered ? Theme.fillSelected : "transparent" }
+                                    LineIcon { anchors.centerIn: parent; width: 13; height: 13; name: "close"; ink: editor.palette.midlight }
+                                }
+                            }
+                        }
+                        PlannerButton {
+                            objectName: "addStepButton"
+                            Layout.alignment: Qt.AlignLeft
+                            quiet: true
+                            iconName: "plus"
+                            text: qsTr("Add step")
+                            font.pixelSize: 13
+                            onClicked: editor.addStep()
+                        }
+                    }
+                    Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: Theme.borderHairline }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Layout.topMargin: 6
+                        Label { Layout.fillWidth: true; text: qsTr("LOGGED TIME"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
+                        Label { text: qsTr("%1h total").arg(Math.round((editor.task.seconds || 0) / 360) / 10); color: editor.palette.midlight; font.pixelSize: 11 }
+                    }
+                    Repeater {
+                        model: editor.modalMode ? editor.recentLogs.slice(0, 2) : []
+                        delegate: Item {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            implicitHeight: logCol.implicitHeight
+                            ColumnLayout {
+                                id: logCol
+                                spacing: 2
+                                Label { text: modelData.day; color: editor.palette.midlight; font.pixelSize: 11 }
+                                Label { text: modelData.label; color: editor.palette.windowText; font.pixelSize: 13 }
+                            }
+                            Label {
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: Math.round((modelData.ended - modelData.started) / 360) / 10 + "h"
+                                color: editor.palette.midlight
                                 font.pixelSize: 12
                             }
                         }
                     }
                 }
-                // Issue #90: "Schritte" — one row per step, editable in place. The
-                // section is absent for series and child rows (stepsAvailable).
-                ColumnLayout {
-                    id: stepsSection
-                    objectName: "stepsSection"
-                    visible: editor.stepsAvailable
-                    Layout.fillWidth: true
-                    Layout.topMargin: 12
-                    spacing: 4
-                    Label { text: qsTr("STEPS"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
-                    Repeater {
-                        model: editor.modalMode ? editor.stepDrafts : []
-                        delegate: RowLayout {
-                            objectName: "stepEditorRow"
-                            required property var modelData
-                            required property int index
-                            Layout.fillWidth: true
-                            spacing: 6
-                            TextField {
-                                id: stepField
-                                Layout.fillWidth: true
-                                text: modelData.title
-                                placeholderText: qsTr("Step")
-                                Accessible.name: qsTr("Step title")
-                                font.pixelSize: 13
-                                color: editor.palette.windowText
-                                onTextChanged: {
-                                    if (editor.loading) return
-                                    editor.stepDrafts[index].title = text
-                                    editor.stepsDirty = true
-                                }
-                            }
-                            AbstractButton {
-                                Layout.preferredWidth: 24
-                                Layout.preferredHeight: 24
-                                Accessible.name: qsTr("Remove step")
-                                onClicked: editor.removeStep(index)
-                                background: Rectangle { radius: 5; color: parent.hovered ? Theme.fillSelected : "transparent" }
-                                LineIcon { anchors.centerIn: parent; width: 13; height: 13; name: "close"; ink: editor.palette.midlight }
-                            }
-                        }
-                    }
-                    PlannerButton {
-                        objectName: "addStepButton"
-                        Layout.alignment: Qt.AlignLeft
-                        quiet: true
-                        iconName: "plus"
-                        text: qsTr("Add step")
-                        font.pixelSize: 13
-                        onClicked: editor.addStep()
-                    }
-                }
-                Rectangle { Layout.fillWidth: true; Layout.topMargin: 8; Layout.preferredHeight: 1; color: Theme.borderHairline }
-                RowLayout {
-                    Layout.fillWidth: true
-                    Layout.topMargin: 6
-                    Label { Layout.fillWidth: true; text: qsTr("LOGGED TIME"); font.pixelSize: 11; font.letterSpacing: 1.2; font.weight: Font.Medium; color: editor.palette.midlight }
-                    Label { text: qsTr("%1h total").arg(Math.round((editor.task.seconds || 0) / 360) / 10); color: editor.palette.midlight; font.pixelSize: 11 }
-                }
-                Repeater {
-                    model: editor.modalMode ? editor.recentLogs.slice(0, 2) : []
-                    delegate: Item {
-                        required property var modelData
-                        Layout.fillWidth: true
-                        implicitHeight: logCol.implicitHeight
-                        ColumnLayout {
-                            id: logCol
-                            spacing: 2
-                            Label { text: modelData.day; color: editor.palette.midlight; font.pixelSize: 11 }
-                            Label { text: modelData.label; color: editor.palette.windowText; font.pixelSize: 13 }
-                        }
-                        Label {
-                            anchors.right: parent.right
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: Math.round((modelData.ended - modelData.started) / 360) / 10 + "h"
-                            color: editor.palette.midlight
-                            font.pixelSize: 12
-                        }
-                    }
-                }
-                Item { Layout.fillHeight: true }
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderHairline }
-                Label { Layout.fillWidth: true; visible: text.length > 0; text: planner.error; wrapMode: Text.WordWrap; color: Theme.alert; font.pixelSize: 12 }
-                PlannerButton {
-                    iconName: "trash"
-                    text: qsTr("Delete task")
-                    tone: "danger"
-                    font.pixelSize: 13
-                    onClicked: editor.requestDelete()
-                }
+            }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.borderHairline }
+            Label { Layout.fillWidth: true; visible: text.length > 0; text: planner.error; wrapMode: Text.WordWrap; color: Theme.alert; font.pixelSize: 12 }
+            PlannerButton {
+                objectName: "modalDeleteTask"
+                iconName: "trash"
+                text: qsTr("Delete task")
+                tone: "danger"
+                font.pixelSize: 13
+                Layout.topMargin: 8
+                onClicked: editor.requestDelete()
             }
         }
       }
