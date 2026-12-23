@@ -859,8 +859,12 @@ Rectangle {
                             scale: 1
                             Component.onCompleted: if (!Motion.reduceMotion && !timeline.settled) blockIn.start()
                             NumberAnimation { id: blockIn; target: block; property: "scale"; from: 0.92; to: 1; duration: Motion.enter; easing.type: Easing.BezierSpline; easing.bezierCurve: Motion.easeOut }
-                            color: Theme.dark ? (entry.goal ? Theme.dangerSoft : Theme.blockNeutral) : Qt.alpha(entry.goalColor || "#948f8a", 0.22)
-                            border.color: entry.goalColor || "#5a5a61"
+                            // Issue #49: the goal-less fallbacks read as theme roles — never an
+                            // inline hex, so a theme owns the block completely in both modes.
+                            color: !entry.goal ? Theme.blockNeutral
+                                : Theme.dark ? Theme.dangerSoft
+                                : Qt.alpha(entry.goalColor || Theme.blockNeutral, 0.22)
+                            border.color: entry.goalColor || Theme.blockNeutralBorder
                             Canvas {
                                 anchors.fill: parent
                                 readonly property color stroke: block.border.color

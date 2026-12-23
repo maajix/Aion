@@ -60,6 +60,17 @@ it is a list of the ways this interface specifically fails.
 - **`window.ink / muted / edge / panel / accent / faint / danger` are compatibility aliases** left over
   from before the `Theme` singleton. New code reads `Theme`; the aliases go next release, so do not add
   callers to them (same for `window.reduceMotion`, see Motion).
+- **Fallback colours go through `Theme` roles too — an inline hex behind `||` is still a hardcoded
+  colour.** Agenda blocks for tasks without a goal carried `Qt.alpha(entry.goalColor || "#948f8a", 0.22)`
+  and `entry.goalColor || "#5a5a61"` in `AgendaTimeline`: the data fallback smuggled a second, unthemed
+  palette no theme could override, while `blockNeutral` covered dark only — so light had to keep its own
+  literal (issue #49). When a role serves as a data fallback it must be a role: resolve it per theme
+  (`Theme.blockNeutral`, `Theme.blockNeutralBorder`) and let call sites write
+  `entry.goalColor || Theme.<role>`. Only the goal palette values themselves are "data"; their fallbacks
+  are not. The light fill #e7e6e5 was chosen as exactly what the old 22% alpha composite rendered over
+  `surface`, so the fix changed no pixels; `tests/qmltests/tst_AgendaBlockRoles.qml` pins the contract
+  (theme-aware fill, ≥3:1 outline in light) and the C++ case `agendaBlockFallbackUsesThemeRoles` renders
+  the real agenda and compares the delegate's resolved colours against the roles themselves.
 
 ## Dialogs (Basic style)
 

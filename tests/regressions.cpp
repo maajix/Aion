@@ -21,6 +21,8 @@
 #include <QQmlApplicationEngine>
 #include <QQmlComponent>
 #include <QQmlContext>
+#include <QQmlEngine>
+#include <QQmlExpression>
 #include <QQuickItem>
 #include <QQuickStyle>
 #include <QQuickWindow>
@@ -476,6 +478,7 @@ private slots:
     void scheduledBookingMoveToPastUndoes();
     void scheduledBookingUndoRemovesOccurrence();
     void scheduledBlocksRender();
+    void agendaBlockFallbackUsesThemeRoles();
     void setTaskClockMovesAndUndoes();
     void setTaskEstimateResizesAndBooks();
     void scheduledBlockDragGuards();
@@ -3052,6 +3055,78 @@ void Regressions::scheduledBlocksRender()
     }
     QVERIFY(expectedOpen >= 2);  // today plus at least one materialised series day
     QCOMPARE(counted("scheduledBlock"), expectedOpen);
+}
+
+// Issue #49: a session block whose task has no goal must take its fallback fill and
+// border from the Theme roles — not from inline hexes (#948f8a / #5a5a61), which left
+// the theme unable to own them. Renders the real agenda in both appearances and compares
+// the delegate's resolved colours against the roles evaluated through the very QML scope
+// the delegate reads (AgendaTimeline imports aion). Pre-fix this fails twice: the light
+// fill is an alpha literal, and `blockNeutralBorder` does not exist at all.
+void Regressions::agendaBlockFallbackUsesThemeRoles()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    const auto today = planner.today();
+
+    // A booked session on a goal-less task: the LEFT JOIN arrives with goalColor NULL,
+    // so both fallbacks — fill and border — are what the block resolves.
+    QVERIFY(planner.saveTask(0, {{"title", "Unbound"}, {"day", today}}));
+    const auto taskId = findRow(planner.tasks(), "title", "Unbound").value("id").toInt();
+    QVERIFY(planner.saveTime(0, taskId, {}, today, "09:00", 45));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QVERIFY(preferences.save("displayZone", "UTC"));   // #57: pin the zone through the app's own path
+
+    for (const int appearance : {0, 1}) {
+        QVERIFY(preferences.save("appearance", appearance));
+        QQmlApplicationEngine engine;   // fresh Theme singleton per theme, fed by Main.qml's Binding
+        auto *window = loadMainWindow(engine, planner, preferences);
+        QVERIFY(window);
+        window->resize(1000, 760);
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        const auto sessionBlock = [&](QQuickWindow *w) {
+            return visibleItem(w->contentItem(), [](QQuickItem *item) {
+                const auto row = item->property("entry").toMap();   // only the session delegate has it
+                return !row.isEmpty() && row.value("title").toString() == QLatin1String("Unbound")
+                    && item->height() >= 11;
+            });
+        };
+        QTRY_VERIFY(sessionBlock(window));
+        auto *block = sessionBlock(window);
+
+        // Resolve a Theme role through the delegate's own component context — the exact
+        // `Theme.<role>` the fixed binding would read. A missing property yields an error,
+        // which is itself the defect the test reports.
+        const auto roleColour = [block](const char *role) {
+            QQmlExpression expr(QQmlEngine::contextForObject(block), block, QLatin1String(role));
+            const auto value = expr.evaluate();
+            if (expr.hasError() || !value.canConvert<QColor>()) {
+                const auto reason = expr.hasError() ? expr.error().toString()
+                                                    : QStringLiteral("resolved to a non-colour");
+                qWarning() << role << "did not resolve to a colour:" << reason;
+            }
+            return value.value<QColor>();
+        };
+
+        const auto neutral = roleColour("Theme.blockNeutral");
+        const auto outline = roleColour("Theme.blockNeutralBorder");
+        QVERIFY2(neutral.isValid(), "Theme.blockNeutral must resolve to a colour in both themes");
+        QVERIFY2(outline.isValid(), "Theme.blockNeutralBorder must exist as a theme-owned colour (issue #49)");
+
+        const QColor fill = block->property("color").value<QColor>();
+        auto *borderObject = block->property("border").value<QObject *>();   // QQuickRectangleBorder
+        QVERIFY(borderObject);
+        const QColor border = borderObject->property("color").value<QColor>();
+
+        QCOMPARE(fill, neutral);      // the fallback fill is exactly the role's value
+        QCOMPARE(border, outline);    // and so is the fallback border
+    }
 }
 
 // --- issue #68: drag planned blocks to move and resize them ------------------
