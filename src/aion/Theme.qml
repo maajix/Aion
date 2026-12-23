@@ -125,7 +125,14 @@ QtObject {
     // Agenda timeline.
     readonly property color todayTint: dark ? "#362c20" : "#ececea"
     readonly property color todayActiveBorder: "#3a3127"
-    readonly property color blockNeutral: "#29292d"
+    // Planned blocks without a goal colour (issue #49): fill and outline, owned by the
+    // theme in both modes. The light fill is what `Qt.alpha("#948f8a", 0.22)` over
+    // `surface` used to render, resolved once here so no call site carries a hex
+    // fallback; the border clears the 3:1 non-text floor on both its fill and the
+    // surface in light (5.5:1 / 6.0:1), and dark keeps its shipped quiet pairing
+    // (#5a5a61 on #29292d, 2.1:1 — deliberate, pinned by tests).
+    readonly property color blockNeutral: dark ? "#29292d" : "#e7e6e5"
+    readonly property color blockNeutralBorder: "#5a5a61"
 
     // Disabled control ink.
     readonly property color disabledInk: "#606068"
