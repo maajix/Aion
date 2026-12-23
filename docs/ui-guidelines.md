@@ -297,6 +297,18 @@ the capture is the shared `QuickCapture` component (42/36, padding 10) — no pe
   comparison (as-of-open vs live is a decision, not an accident), and a test with both halves — a
   second call inside the same period stays quiet, the first in the following period fires again
   (`weekCarryHintUi` pins exactly this pair).
+- **A failure that survives in the backend must survive on the surface too — as its own state, not
+  borrowed render slots.** When hold-back marking fails during pairing (issue #63), the engine was
+  honest: it set `errorText` and a calm pairing message. Neither was ever seen: `errorText` renders
+  only at `state === "error"` — and a failed marking leaves the state `"idle"` — while `pairMessage`
+  lives in the unpaired column, which hides the moment pairing succeeds. The critical case ("neither
+  held back nor announced") was invisible again, exactly what #60 had closed. Rule: any backend
+  failure whose consequence outlives the action gets a dedicated persisted property and a notice
+  bound to that property in the section that owns the feature — not routed through whatever label
+  happens to render nearby. The flag persists with the same all-or-nothing discipline as the data it
+  guards (`syncHoldbackFlagRollsBackWhenCommitFails` pins the write inside the transaction via a
+  deferred-FK injection), clears when the pairing is removed, and a restart re-reads it —
+  `syncHoldbackFailureSurvivesRestart` holds both halves.
 
 ## Overflow and elision
 

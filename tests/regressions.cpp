@@ -507,6 +507,8 @@ private slots:
     void syncTwoPopulatedDevicesNeverOverwriteSilently();
     void syncHeldBackFlagIsDerivedFromTableAfterCrash();
     void syncReportsWhenHoldbackCannotBeMarked();
+    void syncHoldbackFailureSurvivesRestart();
+    void syncHeldBackFlagRollsBackWhenCommitFails();
     void focusIntervalsUiModeChoiceAndAskDialog();
     void focusIntervalsRefreshesCountdownEachTick();
     void focusIntervalsStartTaskIgnoresDoneTask();
@@ -4979,6 +4981,108 @@ void Regressions::syncReportsWhenHoldbackCannotBeMarked()
     QVERIFY2(!message.contains(QStringLiteral("stays on this device")),
              qPrintable(QStringLiteral("claims protection that was never installed: %1").arg(message)));
     QVERIFY(!engineB.property("existingDataHeldBack").toBool()); // honestly unheld
+}
+
+// Issue #63: the honest error from finding 3 existed only as transient engine state — errorText
+// renders solely at state=="error", which never happens here, and pairMessage lives in the unpaired
+// column that hides once paired. "Neither held back nor announced" was invisible again. The failure
+// therefore needs its own persisted flag the settings section can render: set when marking fails,
+// stored so a restart keeps it, cleared by unpair(). Red before the fix: no such property exists,
+// nothing survives a restart, and only the calm paired status line shows.
+void Regressions::syncHoldbackFailureSurvivesRestart()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Server-Kopie"}, {"day", a.today()}}));
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(syncOnce(engineA));
+
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Lokale Altlast"}, {"day", b.today()}}));
+    SyncEngine engineB(&b);
+
+    // The deterministic marking failure from syncReportsWhenHoldbackCannotBeMarked: a CHECK(0)
+    // table rejects every hold-back row, so markHeldBack() rolls back and returns false.
+    const auto pathB = dirB.filePath("planner.sqlite3");
+    QVERIFY(execute(pathB,
+        "CREATE TABLE sync_holdback(tbl TEXT CHECK(0), row_id TEXT, PRIMARY KEY(tbl,row_id))"));
+
+    QSignalSpy spy(&engineB, &SyncEngine::pairFinished);
+    engineB.pair(QStringLiteral("http://127.0.0.1:%1").arg(relay.port()), relay.pairingCode(),
+                 QStringLiteral("test-device"));
+    QVERIFY(spy.wait(5000));
+
+    // The failure is visible as an engine state, not just a transient message (finding 3's errorText).
+    QVERIFY2(!engineB.errorText().isEmpty(), "hold-back marking failed silently");
+    QVERIFY2(engineB.property("holdbackFailed").toBool(),
+             "the hold-back failure must be a rendered state on the engine, not only an error text");
+
+    // And it is persisted — the whole point: after this session ends, the next one still knows.
+    QCOMPARE(rawScalar(pathB,
+               "SELECT COUNT(*) AS n FROM sync_meta WHERE key='sync.holdback_failed' AND value='1'", "n"), 1LL);
+
+    // Survives a restart: a fresh engine over the same database must still report it.
+    SyncEngine rebuilt(&b);
+    QVERIFY2(rebuilt.property("holdbackFailed").toBool(),
+             "the hold-back failure vanished over a restart — the silent state #60 closed is back");
+
+    // Unpairing removes the pairing that produced it, notice included.
+    rebuilt.unpair();
+    QVERIFY(!rebuilt.property("holdbackFailed").toBool());
+    QCOMPARE(rawScalar(pathB, "SELECT COUNT(*) AS n FROM sync_meta WHERE key='sync.holdback_failed'", "n"), 0LL);
+}
+
+// Issue #63 guard (carried from the PR #62 review): the persisted hold-back flag must commit in the
+// same transaction as its rows — otherwise a failure can split table and flag again, exactly the
+// crash window finding 4 closed. The injection makes only the 'sync.held_back'='1' write violate a
+// deferred foreign key: the INSERT succeeds inside the transaction and COMMIT fails on it, so either
+// flag and rows vanish together (flag in-transaction) or this test says where they ended up.
+void Regressions::syncHeldBackFlagRollsBackWhenCommitFails()
+{
+    QTemporaryDir relayDir, dirA, dirB;
+    RelayServer relay;
+    QVERIFY(relay.start(relayDir.path(), "127.0.0.1", 0));
+
+    Planner a(dirA.filePath("planner.sqlite3"));
+    QVERIFY(a.ready());
+    QVERIFY(a.saveTask(0, {{"title", "Server-Kopie"}, {"day", a.today()}}));
+    SyncEngine engineA(&a);
+    QVERIFY(pairEngine(engineA, relay));
+    QVERIFY(syncOnce(engineA));
+
+    Planner b(dirB.filePath("planner.sqlite3"));
+    QVERIFY(b.ready());
+    QVERIFY(b.saveTask(0, {{"title", "Lokale Altlast"}, {"day", b.today()}}));
+    SyncEngine engineB(&b);
+
+    const auto pathB = dirB.filePath("planner.sqlite3");
+    // sync_meta gains a deferred FK that fires only for the hold-back flag write: every other config
+    // row keeps its NULL ref and passes. Planner already runs with PRAGMA foreign_keys=ON.
+    QVERIFY(execute(pathB, "CREATE TABLE guard_parent(id TEXT PRIMARY KEY)"));
+    QVERIFY(execute(pathB,
+        "ALTER TABLE sync_meta ADD COLUMN ref TEXT REFERENCES guard_parent(id) DEFERRABLE INITIALLY DEFERRED"));
+    QVERIFY(execute(pathB,
+        "CREATE TRIGGER flag_guard AFTER INSERT ON sync_meta WHEN NEW.key='sync.held_back' AND NEW.value='1' "
+        "BEGIN UPDATE sync_meta SET ref='missing-guard' WHERE key=NEW.key; END"));
+
+    QSignalSpy spy(&engineB, &SyncEngine::pairFinished);
+    engineB.pair(QStringLiteral("http://127.0.0.1:%1").arg(relay.port()), relay.pairingCode(),
+                 QStringLiteral("test-device"));
+    QVERIFY(spy.wait(5000));
+
+    // The COMMIT failure must surface as the same honest error as any other marking failure …
+    QVERIFY2(!engineB.errorText().isEmpty(),
+             "the flag write escaped its transaction — COMMIT succeeded and nothing reported the split");
+    // … and both halves of the marking are gone: rows rolled back with the flag they were paired with.
+    QCOMPARE(rawScalar(pathB, "SELECT COUNT(*) AS n FROM sync_holdback", "n"), 0LL);
+    QCOMPARE(rawScalar(pathB, "SELECT COUNT(*) AS n FROM sync_meta WHERE key='sync.held_back'", "n"), 0LL);
+    QVERIFY(!engineB.property("existingDataHeldBack").toBool());
 }
 
 // Issue #55 class A: the GoalSelect popup (PreferencesView ×4, GoalEditor, TaskEditor's

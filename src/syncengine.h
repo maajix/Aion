@@ -41,6 +41,10 @@ class SyncEngine : public QObject
     // (or its contents could not be checked) — those entries stay local; the settings
     // section shows a persistent notice instead of letting half a sync happen silently.
     Q_PROPERTY(bool existingDataHeldBack READ existingDataHeldBack NOTIFY statusChanged)
+    // Issue #63: marking that hold-back failed (transaction error) — pre-pairing rows are then
+    // neither held nor announced, the one state that must never pass unseen. Persisted, so the
+    // settings section keeps showing the danger notice across restarts until unpair().
+    Q_PROPERTY(bool holdbackFailed READ holdbackFailed NOTIFY statusChanged)
 
 public:
     explicit SyncEngine(Planner *planner, QObject *parent = nullptr);
@@ -55,6 +59,7 @@ public:
     int pendingCount() const;         // local rows waiting to be pushed
     bool conflictPossible() const;    // a concurrent edit was resolved by LWW
     bool existingDataHeldBack() const; // pre-pairing entries kept off the wire (issue #60)
+    bool holdbackFailed() const;       // marking them failed — unheld and unnoticed (issue #63)
 
     // Pair with the relay at url (http only on loopback, https elsewhere) using
     // the one-time code shown by the server. The TLS certificate is pinned
@@ -99,6 +104,7 @@ private:
     QString errorTextValue;
     QString serverUrl, deviceId, token, pin;
     bool heldBack = false;          // issue #60: pre-pairing rows must never go on the wire
+    bool holdbackError = false;     // issue #63: marking held-back rows failed — persisted danger state
     qint64 cursor = 0;
     qint64 lastSyncMsValue = 0;
     bool conflict = false;

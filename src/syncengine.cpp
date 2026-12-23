@@ -40,6 +40,7 @@ constexpr auto kTokenKey = "sync.token";
 constexpr auto kPinKey = "sync.pin";
 constexpr auto kCursorKey = "sync.cursor";
 constexpr auto kHeldBackKey = "sync.held_back"; // issue #60: persisted notice + hold-back marker
+constexpr auto kHoldbackFailedKey = "sync.holdback_failed"; // issue #63: marking failed — visible until unpair()
 
 // Payloads carry the row columns plus the sender's base stamp under "__base"
 // (issue #35 rule 2: the revision of the row as this device last saw it).
@@ -151,6 +152,9 @@ SyncEngine::SyncEngine(Planner *planner, QObject *parent)
     pin = configValue(db(), kPinKey);
     cursor = configValue(db(), kCursorKey).toLongLong();
     heldBack = configValue(db(), kHeldBackKey) == QLatin1String("1");
+    // Issue #63: a hold-back marking failure outlives the session that hit it — until unpair()
+    // removes the pairing, the settings section must keep warning across restarts.
+    holdbackError = configValue(db(), kHoldbackFailedKey) == QLatin1String("1");
     if (!heldBack) {
         // Issue #60 review finding 4: a crash between writing sync_holdback and committing the
         // flag used to leave exactly that split — the table filled, the flag false, so pushBatch
@@ -370,6 +374,10 @@ void SyncEngine::pair(const QString &url, const QString &code, const QString &de
             installLedger();
             periodic->start();
             setState(QStringLiteral("idle"));
+            // Issue #63: a re-pairing starts clean — if this round's marking fails again, the
+            // failure path sets the flag fresh; a stale one must not ride along in between.
+            holdbackError = false;
+            clearConfigValue(db(), kHoldbackFailedKey);
             // Issue #60: triggers only see future edits, so whatever was written before
             // pairing must be dealt with explicitly — seed it into an empty relay, or
             // hold it back and say so when the relay already has content of its own.
@@ -390,6 +398,8 @@ void SyncEngine::pair(const QString &url, const QString &code, const QString &de
 // ---------------------------------------------------------------------------
 
 bool SyncEngine::existingDataHeldBack() const { return heldBack; }
+
+bool SyncEngine::holdbackFailed() const { return holdbackError; }
 
 bool SyncEngine::hasLocalInventory() const
 {
@@ -453,6 +463,17 @@ bool SyncEngine::markHeldBack()
     const bool flagSet = setConfigValue(db(), kHeldBackKey, QStringLiteral("1"));
     if (!ok || !flagSet || !q.exec("COMMIT")) {
         q.exec("ROLLBACK");
+        // Issue #63: the rows and the flag are gone together — but the fact that protection was
+        // never installed must not be. Persist it outside the dead transaction (writing inside
+        // would roll it back too) so the paired section can warn about the unheld inventory now,
+        // after a restart, and until unpair(). The error text alone renders nowhere: state stays
+        // "idle" and pairMessage lives in the unpaired column. Even when this write itself fails,
+        // the session keeps showing the notice; the retry on the next round costs nothing.
+        setConfigValue(db(), kHoldbackFailedKey, QStringLiteral("1"));
+        if (!holdbackError) {
+            holdbackError = true;
+            emit statusChanged();
+        }
         return false;
     }
     heldBack = true;
@@ -513,13 +534,14 @@ void SyncEngine::unpair()
     q.exec("DROP TABLE IF EXISTS sync_seen");
     q.exec("DROP TABLE IF EXISTS sync_guard");
     q.exec("DROP TABLE IF EXISTS sync_holdback");
-    for (const auto *key : { kUrlKey, kDeviceKey, kTokenKey, kPinKey, kCursorKey, kHeldBackKey })
+    for (const auto *key : { kUrlKey, kDeviceKey, kTokenKey, kPinKey, kCursorKey, kHeldBackKey, kHoldbackFailedKey })
         clearConfigValue(db(), key);
     serverUrl.clear();
     deviceId.clear();
     token.clear();
     pin.clear();
     heldBack = false;
+    holdbackError = false;
     cursor = 0;
     reportedTask = -1;
     periodic->stop();
