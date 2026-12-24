@@ -479,6 +479,7 @@ private slots:
     void scheduledBookingUndoRemovesOccurrence();
     void scheduledBlocksRender();
     void agendaBlockFallbackUsesThemeRoles();
+    void overlappingPlannedLabelsKeepTheirColumns();
     void setTaskClockMovesAndUndoes();
     void setTaskEstimateResizesAndBooks();
     void scheduledBlockDragGuards();
@@ -3140,6 +3141,131 @@ void Regressions::agendaBlockFallbackUsesThemeRoles()
 
         QCOMPARE(fill, neutral);      // the fallback fill is exactly the role's value
         QCOMPARE(border, outline);    // and so is the fallback border
+    }
+}
+
+// Issue #48: two planned blocks in the same window — both past the 28 px height where a
+// block shows its title and time row — laid their label columns at the very same x, so
+// one block's time row landed on the other block's title and both reads broke. The gate
+// is what the user sees: no visible label of any rendered block may intersect a visible
+// label of another, while every label stays shown. Pre-fix the overlapping rows share
+// their full width and the pairwise intersection fails. A booked session overlaps the
+// two plans as well, since the issue names both delegates' label columns.
+void Regressions::overlappingPlannedLabelsKeepTheirColumns()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    // The booking below runs 09:45–10:30 and saveTime refuses entries ending in the
+    // future (#23), so pin a fixed-offset zone whose local clock always reads ~noon,
+    // exactly as the #102 fix does — no day rollover can fall inside this test either.
+    const int shift = [] {
+        int s = (12 - QDateTime::currentDateTimeUtc().time().hour() + 24) % 24;
+        return s > 14 ? s - 24 : s;   // Etc zones span UTC−12…UTC+14
+    }();
+    const QString zone = shift == 0 ? QStringLiteral("UTC")
+                                    : QStringLiteral("Etc/GMT%1%2").arg(shift < 0 ? '+' : '-').arg(qAbs(shift));
+    QVERIFY(planner.setDisplayTimeZone(zone));
+    QCOMPARE(planner.displayTimeZone(), zone);
+    const auto today = planner.today();
+
+    // Fixed clocks; every span ≥ 39 minutes, i.e. ≥ 28 px at the timeline's 44 px per
+    // hour — the issue's precondition that both label rows render. Plans may start in
+    // the past freely, so only the session needed the noon-pinned zone above.
+    QVERIFY(planner.saveTask(0, {{"title", "Quarter review"}, {"day", today}, {"clock", "09:00"},
+                                 {"estimate", 60}}));
+    QVERIFY(planner.saveTask(0, {{"title", "Contract call"}, {"day", today}, {"clock", "09:15"},
+                                 {"estimate", 45}}));
+    // A booked session on its own goal-less task (no clock → never a planned block),
+    // overlapping both plans so all three rendered blocks form one cluster.
+    QVERIFY(planner.saveTask(0, {{"title", "Support shift"}, {"day", today}}));
+    const auto shiftId = findRow(planner.tasks(), "title", "Support shift").value("id").toInt();
+    QVERIFY(planner.saveTime(0, shiftId, {}, today, "09:45", 45));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "en"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QVERIFY(preferences.save("displayZone", zone));   // #57: pin the same zone through the app's own path
+
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(1000, 760);
+    QVERIFY(QTest::qWaitForWindowActive(window));
+
+    const auto plannedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            if (item->property("objectName").toString() != "scheduledBlock" || item->height() < 11)
+                return false;
+            const auto row = item->property("scheduledEntry").toMap();
+            return row.value("title").toString() == title;
+        });
+    };
+    const auto bookedBlock = [&](const QString &title) {
+        return visibleItem(window->contentItem(), [&](QQuickItem *item) {
+            if (item->property("objectName").toString() == "scheduledBlock")
+                return false;   // the planned delegate also carries an `entry` role
+            const auto row = item->property("entry").toMap();
+            return !row.isEmpty() && row.value("title").toString() == title && item->height() >= 11;
+        });
+    };
+    QTRY_VERIFY(plannedBlock("Quarter review"));
+    QVERIFY(plannedBlock("Contract call"));
+    QVERIFY(bookedBlock("Support shift"));
+    const QVector<QQuickItem *> blocks = {plannedBlock("Quarter review"), plannedBlock("Contract call"),
+                                          bookedBlock("Support shift")};
+
+    // The fixture must be the issue's situation: every block tall enough for both label
+    // rows, and every pair genuinely overlapping in time — else the assertion below
+    // could pass vacuously.
+    for (auto *block : blocks)
+        QVERIFY2(block->height() >= 28, qPrintable(QStringLiteral("a fixture block is only %1 px tall")
+                                                       .arg(block->height())));
+    for (int a = 0; a < blocks.size(); ++a) {
+        for (int b = a + 1; b < blocks.size(); ++b) {
+            const qreal aTop = blocks[a]->mapToScene(QPointF(0, 0)).y();
+            const qreal bTop = blocks[b]->mapToScene(QPointF(0, 0)).y();
+            const qreal overlap = qMin(aTop + blocks[a]->height(), bTop + blocks[b]->height()) - qMax(aTop, bTop);
+            QVERIFY2(overlap > 0, "the fixture must render genuinely overlapping blocks");
+        }
+    }
+
+    // Every visible label inside a delegate — title and time row. Hidden tooltips and the
+    // adjusting label contribute nothing; an empty Text paints nothing either.
+    const auto labelsOf = [](QQuickItem *block) {
+        QVector<QQuickItem *> texts;
+        std::function<void(QQuickItem *)> walk = [&](QQuickItem *item) {
+            if (item->inherits("QQuickText") && item->isVisible()
+                && !item->property("text").toString().isEmpty())
+                texts.append(item);
+            for (auto *child : item->childItems())
+                walk(child);
+        };
+        walk(block);
+        return texts;
+    };
+    const QVector<QVector<QQuickItem *>> labels = {labelsOf(blocks[0]), labelsOf(blocks[1]),
+                                                   labelsOf(blocks[2])};
+    for (int i = 0; i < labels.size(); ++i)
+        QVERIFY2(labels[i].size() >= 2, qPrintable(QStringLiteral("block %1 shows only %2 label(s)")
+                                                       .arg(i).arg(labels[i].size())));
+
+    // The gate: across different blocks no two visible labels may cover each other.
+    for (int i = 0; i < labels.size(); ++i) {
+        for (int j = i + 1; j < labels.size(); ++j) {
+            for (auto *a : labels[i]) {
+                for (auto *b : labels[j]) {
+                    const QRectF ra(a->mapToScene(QPointF(0, 0)), QSizeF(a->width(), a->height()));
+                    const QRectF rb(b->mapToScene(QPointF(0, 0)), QSizeF(b->width(), b->height()));
+                    const QRectF hit = ra.intersected(rb);
+                    QVERIFY2(hit.width() <= 0.5 || hit.height() <= 0.5,
+                             qPrintable(QStringLiteral("“%1” and “%2” labels overlap by %3x%4 px")
+                                            .arg(a->property("text").toString(),
+                                                 b->property("text").toString())
+                                            .arg(hit.width()).arg(hit.height())));
+                }
+            }
+        }
     }
 }
 

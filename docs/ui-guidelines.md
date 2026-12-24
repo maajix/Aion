@@ -263,6 +263,21 @@ it is a list of the ways this interface specifically fails.
   (issue #74) spilled past the card edge and lost pixels at 560 px while looking fine at 1150.
   Let the Label fill the column and align the text inside it instead; small labels are forgiving,
   tabular display numerals are not.
+- **Genuinely overlapping blocks split the column sideways — a label may never rely on stacking
+  order to stay readable.** Both agenda delegates drew every block at full column width
+  (`x: 3`, `width: dayColumn.width - 6`), so two planned blocks in the same time window stacked
+  their label columns exactly: past the 28 px floor where title and time row render, one block's
+  time row printed onto the other's title (issue #48; measured 860×3 px of overlap in day view,
+  fully garbled at 560 px). Rule: every rendered block — planned *and* booked — gets a lane from
+  `AgendaTimeline.layoutLanes` (clusters of transitively overlapping blocks, lanes handed out
+  greedily by start time), and both delegates derive `x`/`width` from `[lane, laneCount]` with a
+  2 px minimum side-by-side gap; a block that overlaps nothing keeps `[0, 1]` and therefore exactly
+  the geometry it had before. Why not dimming or shifting one label: translucent fills keep both
+  texts visible underneath, and a sideways nudge collides again with three overlapping blocks or a
+  long title — only separation along the axis the labels share makes them all readable at once.
+  Manual check: two tasks on one day, 09:00+60 and 09:15+45 — the blocks sit side by side in
+  half-width lanes, every title and time row unobstructed; `overlappingPlannedLabelsKeepTheirColumns`
+  locks pairwise label non-intersection across planned and booked delegates.
 
 ## Reference measurements (Referenzmaße)
 

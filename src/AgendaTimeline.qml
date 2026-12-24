@@ -83,6 +83,59 @@ Rectangle {
             : qsTr("%1 – %2").arg(clock(start)).arg(clock(start + minutes))
     }
 
+    // Issue #48: blocks that genuinely overlap share the day column side by side in lanes,
+    // so their label columns can never land on each other. Every rendered block — planned
+    // or booked — is keyed "p"+taskId / "s"+session id and maps to [lane, laneCount]; a
+    // block that overlaps nothing keeps [0, 1] and therefore exactly the geometry it had
+    // before. Clusters are groups of transitively overlapping blocks; inside one, lanes are
+    // handed out greedily by start time, which is optimal for intervals.
+    function layoutLanes(planned, sessions) {
+        const blocks = []
+        for (const block of planned)
+            blocks.push({key: "p" + block.taskId, start: block.startMinute,
+                         end: Math.max(block.endMinute, block.startMinute + 1)})
+        for (const entry of sessions)
+            blocks.push({key: "s" + entry.id, start: entry.startMinute,
+                         end: Math.max(entry.endMinute, entry.startMinute + 1)})
+        blocks.sort((a, b) => a.start - b.start || b.end - a.end)
+        const lanes = {}
+        let cluster = []
+        let clusterEnd = Number.NEGATIVE_INFINITY
+        const flush = () => {
+            if (!cluster.length)
+                return
+            const laneEnds = []
+            for (const block of cluster) {
+                let lane = laneEnds.findIndex(end => end <= block.start)
+                if (lane < 0)
+                    lane = laneEnds.push(block.end) - 1
+                else
+                    laneEnds[lane] = block.end
+                block.lane = lane
+            }
+            for (const block of cluster)
+                lanes[block.key] = [block.lane, laneEnds.length]
+            cluster = []
+            clusterEnd = Number.NEGATIVE_INFINITY
+        }
+        for (const block of blocks) {
+            if (cluster.length && block.start >= clusterEnd)
+                flush()
+            cluster.push(block)
+            clusterEnd = Math.max(clusterEnd, block.end)
+        }
+        flush()
+        return lanes
+    }
+    // Lane geometry with a 2 px minimum side-by-side gap so neighbouring outlines never
+    // fuse; the lone lane keeps the pre-issue x/width of every block untouched.
+    function laneWidth(lanes, columnWidth) {
+        return lanes <= 1 ? columnWidth - 6 : (columnWidth - 6 - 2 * (lanes - 1)) / lanes
+    }
+    function laneX(lane, lanes, columnWidth) {
+        return 3 + lane * (timeline.laneWidth(lanes, columnWidth) + 2)
+    }
+
     component TimelineTip: ToolTip {
         id: tip
         padding: 8
@@ -466,6 +519,10 @@ Rectangle {
                     }
                     readonly property var plannedEntries: timeline.scheduled.filter(block => !block.done
                         && block.day === day)
+                    // Issue #48: lane assignment over every block rendered in this column,
+                    // planned and booked together — see timeline.layoutLanes.
+                    readonly property var blockLanes: timeline.layoutLanes(dayColumn.plannedEntries,
+                                                                           dayColumn.entries)
                     // A checked-off scheduled task shows its check on the session it booked, so
                     // the completion dot beside it would only repeat the same fact.
                     readonly property var completionMarkers: {
@@ -701,10 +758,13 @@ Rectangle {
                                          Math.round((duration + resizeDelta) / 5) * 5))
                             readonly property real previewStart: moving && moveDelta ? movedStart : entry.startMinute
                             readonly property real previewDuration: resizing && resizeDelta ? resizedDuration : duration
-                            x: 3
+                            // Issue #48: side by side with genuinely overlapping blocks instead of
+                            // under them, so no two label columns share their x.
+                            readonly property var lane: dayColumn.blockLanes["p" + entry.taskId] || [0, 1]
+                            x: timeline.laneX(lane[0], lane[1], dayColumn.width)
                             y: previewStart / 60 * timeline.hourHeight
                             z: adjusting ? 5 : hovered ? 2 : 0
-                            width: dayColumn.width - 6
+                            width: timeline.laneWidth(lane[1], dayColumn.width)
                             height: Math.max(adjusting ? 1 : 11, previewDuration / 60 * timeline.hourHeight)
                             radius: 3
                             color: Qt.alpha(planned.tint, Theme.dark ? 0.16 : 0.12)
@@ -848,11 +908,13 @@ Rectangle {
                             function snap(dy) {
                                 return Math.round(dy / timeline.hourHeight * 12) * 5
                             }
-                            x: 3
+                            // Issue #48: same lane layout as the planned delegate — see above.
+                            readonly property var lane: dayColumn.blockLanes["s" + entry.id] || [0, 1]
+                            x: timeline.laneX(lane[0], lane[1], dayColumn.width)
                             readonly property bool movable: timeline.editable && !!entry.ended && !entry.endsNextDay
                             y: previewStart / 60 * timeline.hourHeight
                             z: adjusting ? 5 : hovered ? 2 : 0
-                            width: dayColumn.width - 6
+                            width: timeline.laneWidth(lane[1], dayColumn.width)
                             height: Math.max(adjusting ? 1 : 11, previewDuration / 60 * timeline.hourHeight)
                             radius: 3
                             transformOrigin: Item.Top
