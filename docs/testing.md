@@ -26,6 +26,32 @@ New tests are written test-first against the behaviour they specify; prefer
 data-driven rows (`QTest::addColumn` / `test_..._data()`) for input matrices
 and pin dates to fixed constants so suites do not depend on the wall clock.
 
+## Time-dependent tests
+
+A test must never compute "today" once and carry that value across a possible
+day boundary, and it must never book data at a fixed clock time without asking
+where the wall clock stands. `Planner::saveTime` rejects entries that end in the
+future (intended product behaviour), so a booking like *today 09:00 + 45 min* is
+only valid between 09:45 and midnight — run earlier and the same test fails with
+no code change. This bit `agendaBlockFallbackUsesThemeRoles` on the post-merge
+push to `experimental` (issue #101): CI crossed UTC midnight mid-suite, the
+binary reached that test at 00:01Z, and the one-line failure appeared only in
+the push run — the PR run of identical content earlier that day was green. The
+same class surfaced once before in `tests/backup.cpp` (issue #23).
+
+The rules that keep suites deterministic:
+
+- Derive a booking from the current instant (`QDateTime::currentDateTime()` plus
+  an offset) and take day *and* clock time from that same `QDateTime`, so they
+  move together across midnight — the pattern `tests/backup.cpp` adopted for #23.
+- When the data must land on *today* specifically (agenda views), pin a fixed-offset
+  display zone (`Etc/GMT±h`) whose local clock always reads midday: such an offset
+  exists within UTC−12…UTC+14 for every instant, so a morning booking is always
+  hours in the past and no day rollover can fall inside the seconds a test runs —
+  see `agendaBlockFallbackUsesThemeRoles` for the worked example.
+- Never weaken or delete an assertion to silence a time-of-day failure; remove the
+  nondeterminism instead, and keep the property under test intact.
+
 ## Mutation testing with Mull
 
 `tests/mutate.sh` builds `aion-dates` and `aion-backup` instrumented with

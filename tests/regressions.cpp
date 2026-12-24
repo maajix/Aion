@@ -3068,7 +3068,21 @@ void Regressions::agendaBlockFallbackUsesThemeRoles()
     QTemporaryDir directory;
     Planner planner(directory.filePath("planner.sqlite3"));
     QVERIFY(planner.ready());
-    QVERIFY(planner.setDisplayTimeZone("UTC"));
+    // Issue #101: the booking below ends at 09:45 on planner.today(), and saveTime
+    // refuses entries that end in the future (intended product behaviour, same class
+    // as issue #23). Under a plain UTC pin this raced the wall clock between 00:00
+    // and 09:45 — it broke the post-merge push on experimental once CI crossed UTC
+    // midnight. Pin a fixed-offset zone whose local clock always reads ~noon instead:
+    // such an offset exists within UTC−12…UTC+14 for every instant, so the booking
+    // is always hours in the past and no day rollover can fall inside this test.
+    const int shift = [] {
+        int s = (12 - QDateTime::currentDateTimeUtc().time().hour() + 24) % 24;
+        return s > 14 ? s - 24 : s;   // Etc zones span UTC−12…UTC+14
+    }();
+    const QString zone = shift == 0 ? QStringLiteral("UTC")
+                                    : QStringLiteral("Etc/GMT%1%2").arg(shift < 0 ? '+' : '-').arg(qAbs(shift));
+    QVERIFY(planner.setDisplayTimeZone(zone));
+    QCOMPARE(planner.displayTimeZone(), zone);
     const auto today = planner.today();
 
     // A booked session on a goal-less task: the LEFT JOIN arrives with goalColor NULL,
@@ -3080,7 +3094,7 @@ void Regressions::agendaBlockFallbackUsesThemeRoles()
     DevicePreferences preferences(directory.filePath("preferences.ini"));
     QVERIFY(preferences.save("language", "en"));
     QVERIFY(preferences.save("reduceMotion", true));
-    QVERIFY(preferences.save("displayZone", "UTC"));   // #57: pin the zone through the app's own path
+    QVERIFY(preferences.save("displayZone", zone));   // #57: pin the same zone through the app's own path
 
     for (const int appearance : {0, 1}) {
         QVERIFY(preferences.save("appearance", appearance));
