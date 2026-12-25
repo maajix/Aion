@@ -2,15 +2,32 @@
   "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
   "releases": [
     {
+      "version": "0.1.6-rc15",
+      "date": "2026-12-25",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Task-Bearbeitung ohne Scroll-Suche: Die Knopfleiste mit Speichern, Abbrechen und „Aufgabe löschen“ bleibt jetzt am unteren Rand des Dialogs stehen, auch in niedrigem Fenster — nur die Felder scrollen, die Aktionen sind immer erreichbar.",
+          "Überlappende Kalenderblöcke bleiben lesbar: Zwei geplante Blöcke im selben Zeitfenster lagen bisher beide in voller Spaltenbreite übereinander, und ihre Titel- und Zeitlabels trafen sich zu einem unlesbaren Haufen. Echt überlappende Blöcke teilen die Tagesspalte jetzt seitlich auf, damit jeder Block eine eigene Label-Spalte behält; Blöcke, die nichts überdecken, bleiben so breit wie zuvor.",
+          "Agenda-Blöcke ohne Goal beziehen ihre Farben jetzt vollständig aus dem Theme: Füllung und Rand eines gebuchten Zeitblocks zu einer Aufgabe ohne Goal waren fest einprogrammiert — jetzt steuern dunkles und helles Theme beide Farben über eigene Rollen. Am Aussehen ändert sich nichts, aber ein Theme kann diese Blöcke nun komplett bestimmen."
+        ],
+        "en": [
+          "Task editing without scrolling to the buttons: Save, Cancel and \"Delete task\" now stay pinned to the bottom of the dialog even in short windows — only the fields scroll, the actions are always within reach.",
+          "Overlapping calendar blocks stay readable: two planned blocks in the same time window used to sit on top of each other at full column width, their title and time labels colliding into an unreadable pile. Genuinely overlapping blocks now split the day column side by side so each keeps its own label lane; blocks that overlap nothing keep their previous width.",
+          "Agenda blocks without a goal now take their colours entirely from the theme: the fill and border of a booked time block for a goal-less task were hard-coded — dark and light themes now control both colours through their own roles. Nothing changes in how it looks, but a theme can now style these blocks completely."
+        ]
+      }
+    },
+    {
       "version": "0.1.6-rc14",
       "date": "2026-12-24",
       "prerelease": true,
       "items": {
         "de": [
-          "Task-Bearbeitung ohne Scroll-Suche: Die Knopfleiste mit Speichern, Abbrechen und „Aufgabe löschen“ bleibt jetzt am unteren Rand des Dialogs stehen, auch in niedrigem Fenster — nur die Felder scrollen, die Aktionen sind immer erreichbar."
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc15 an."
         ],
         "en": [
-          "Task editing without scrolling to the buttons: Save, Cancel and \"Delete task\" now stay pinned to the bottom of the dialog even in short windows — only the fields scroll, the actions are always within reach."
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc15."
         ]
       }
     },
