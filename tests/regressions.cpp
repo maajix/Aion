@@ -315,10 +315,16 @@ void armMenuHover(const QVector<QQuickItem *> &rows)
 
 
 // Load Main.qml the way main.cpp wires it, so a slot can drive the real window.
-QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, DevicePreferences &preferences)
+// `language` mirrors main.cpp's start-up localisation (issue #50 needs the German
+// strings — longer than English, which is what makes the narrow-header defect red).
+QQuickWindow *loadMainWindow(QQmlApplicationEngine &engine, Planner &planner, DevicePreferences &preferences,
+                             const QString &language = QString())
 {
     engine.addImportPath(QStringLiteral("qrc:/"));
-    engine.rootContext()->setContextProperty("localizer", new Localizer(&engine));
+    auto *localizer = new Localizer(&engine);
+    if (!language.isEmpty())
+        localizer->setLanguage(language);
+    engine.rootContext()->setContextProperty("localizer", localizer);
     engine.rootContext()->setContextProperty("devicePreferences", &preferences);
     engine.rootContext()->setContextProperty("planner", &planner);
     SyncEngine syncCtx1(&planner); // inert while unpaired
@@ -471,6 +477,7 @@ private slots:
     void taskEditorStacksWhenNarrow();
     void taskEditorChoiceTipTracksRow();
     void weekHeaderDonePillRemoved();
+    void calendarHeaderLogWorkFitsNarrow();
     void scheduledBlockApi();
     void scheduledBookingBooksAndUndoes();
     void scheduledBookingIdempotent();
@@ -2615,6 +2622,111 @@ void Regressions::weekHeaderDonePillRemoved()
         return item->inherits("QQuickText") && item->isVisible()
             && item->property("text").toString() == QString::fromUtf8("\u2713");
     }));
+}
+
+// Issue #50: at the window's minimum width (560 px) in German, the calendar header's
+// "Arbeit erfassen" button ran past the right edge — the week-navigation row kept its full
+// implicit width while the content column shrank around it. This slot pins the acceptance:
+// on every matrix width all navigation-row controls sit fully inside the window, keep their
+// text (no elision), and stay hit-testable at their right edge; whatever stands in for a
+// label once space runs out (compact variant or tooltip) must keep the full accessible name.
+// The language is pinned to de — English happened to fit even before the fix, so only the
+// longer German labels turn this red.
+void Regressions::calendarHeaderLogWorkFitsNarrow()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QVERIFY(preferences.save("language", "de"));
+    QVERIFY(preferences.save("reduceMotion", true));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences, QStringLiteral("de"));
+    QVERIFY(window);
+    QTRY_VERIFY(QTest::qWaitForWindowExposed(window));   // pointer events need an exposed window
+    QTRY_VERIFY(QMetaObject::invokeMethod(window, "navigate", QVariant("calendar")));
+    QTRY_COMPARE(window->property("page").toString(), QString("calendar"));
+
+    const std::function<QQuickItem *(QQuickItem *, const QString &)> buttonByText =
+        [&buttonByText](QQuickItem *root, const QString &text) -> QQuickItem * {
+            if (!root || !root->isVisible())
+                return nullptr;
+            if (root->inherits("QQuickButton") && root->property("text").toString() == text)
+                return root;
+            for (auto *child : root->childItems())
+                if (auto *hit = buttonByText(child, text))
+                    return hit;
+            return nullptr;
+        };
+    // The compact variant empties `text`, so the full label must survive on the attached
+    // Accessible.name — which lives on a QQuickAccessibleAttached child object.
+    const std::function<QQuickItem *(QQuickItem *, const QString &)> buttonByAccessibleName =
+        [&buttonByAccessibleName](QQuickItem *root, const QString &name) -> QQuickItem * {
+            if (!root || !root->isVisible())
+                return nullptr;
+            if (root->inherits("QQuickButton"))
+                for (auto *child : root->children())
+                    if (QString::fromUtf8(child->metaObject()->className()).contains("AccessibleAttached")
+                        && child->property("name").toString() == name)
+                        return root;
+            for (auto *child : root->childItems())
+                if (auto *hit = buttonByAccessibleName(child, name))
+                    return hit;
+            return nullptr;
+        };
+    const auto accessibleName = [](QQuickItem *button) {
+        for (auto *child : button->children())
+            if (QString::fromUtf8(child->metaObject()->className()).contains("AccessibleAttached"))
+                return child->property("name").toString();
+        return QString();
+    };
+    // "trafbar" is proven where clipping bites: the delivery agent must route pointer motion
+    // at the button's own right edge to the button itself — hover follows the same hit-testing
+    // as a click, without opening TimeEditor as a side effect. Hover is armed per item
+    // (armMenuHover precedent) so the red never depends on how the process was launched.
+    const auto hittableAtRightEdge = [window](QQuickItem *button) {
+        button->setProperty("hoverEnabled", true);
+        const QPointF scene = button->mapToScene(QPointF(button->width() - 2.0, button->height() / 2.0));
+        QTest::mouseMove(window, scene.toPoint());
+        QTest::qWait(150);
+        const bool hovered = button->property("hovered").toBool();
+        QTest::mouseMove(window, QPoint(4, 4));   // leave no residual hover behind
+        QTest::qWait(80);
+        return hovered;
+    };
+
+    for (const int width : {560, 740, 1150}) {
+        window->resize(width, 530);
+        QTRY_VERIFY(window->width() == width);
+        QTest::qWait(250);   // let the header relayout and retranslate
+
+        auto *logWork = buttonByText(window->contentItem(), QStringLiteral("Arbeit erfassen"));
+        QVERIFY2(logWork, qPrintable(QStringLiteral("%1 px: 'Arbeit erfassen' button missing").arg(width)));
+        const QRectF logRect = logWork->mapRectToScene(QRectF(0, 0, logWork->width(), logWork->height()));
+        QVERIFY2(logWork->width() + 1.0 >= logWork->implicitWidth(),
+                 qPrintable(QStringLiteral("%1 px: 'Arbeit erfassen' elided (%2 < %3)")
+                                .arg(width).arg(logWork->width()).arg(logWork->implicitWidth())));
+        QVERIFY2(logRect.left() >= 0.0 && logRect.right() <= width - 8.0,
+                 qPrintable(QStringLiteral("%1 px: 'Arbeit erfassen' outside the window (left %2, right %3)")
+                                .arg(width).arg(logRect.left()).arg(logRect.right())));
+        QVERIFY2(hittableAtRightEdge(logWork),
+                 qPrintable(QStringLiteral("%1 px: 'Arbeit erfassen' not hittable at its right edge").arg(width)));
+        QCOMPARE(accessibleName(logWork), QStringLiteral("Arbeit erfassen"));
+
+        // The jump to the current week stays reachable on every width — as a text pill while
+        // there is room, and through the compact variant otherwise; either way its accessible
+        // name keeps the full label.
+        auto *thisWeek = buttonByText(window->contentItem(), QStringLiteral("Diese Woche"));
+        if (!thisWeek)
+            thisWeek = buttonByAccessibleName(window->contentItem(), QStringLiteral("Diese Woche"));
+        QVERIFY2(thisWeek, qPrintable(QStringLiteral("%1 px: 'Diese Woche' control missing").arg(width)));
+        const QRectF weekRect = thisWeek->mapRectToScene(QRectF(0, 0, thisWeek->width(), thisWeek->height()));
+        QVERIFY2(weekRect.left() >= 0.0 && weekRect.right() <= width - 8.0,
+                 qPrintable(QStringLiteral("%1 px: 'Diese Woche' outside the window (left %2, right %3)")
+                                .arg(width).arg(weekRect.left()).arg(weekRect.right())));
+        QCOMPARE(accessibleName(thisWeek), QStringLiteral("Diese Woche"));
+    }
 }
 
 // Issue #27 acceptance 1: the read-only planner.scheduledBlocks API exposes every
