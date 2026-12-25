@@ -278,6 +278,18 @@ it is a list of the ways this interface specifically fails.
   Manual check: two tasks on one day, 09:00+60 and 09:15+45 — the blocks sit side by side in
   half-width lanes, every title and time row unobstructed; `overlappingPlannedLabelsKeepTheirColumns`
   locks pairwise label non-intersection across planned and booked delegates.
+- **A control row that cannot shrink needs a narrow breakpoint that sheds text before its implicit
+  width exceeds the column it lands in.** The calendar header's week-navigation row (chevrons + range
+  label + "Diese Woche" pill + "Arbeit erfassen", 445 px implicit in de) sat in the second column of
+  the wrapping header grid. Below ~590 px window width the layout deficit hit the stretch column
+  first, stopped at its content minimum — and the row ran past the right window edge: the button was
+  cut off and unhittable at the 560 px minimum (issue #50). Layouts do not protect you: an item
+  without `fillWidth` keeps its implicit size and overflows rather than shrinking. Rule: measure a
+  row's implicit width against the narrowest column it can ever get, give the least essential control
+  a compact variant at that point (icon-only + `ToolTip` + full `Accessible.name` — the repeatButton
+  pattern), and pin containment in a test at minimum window width **in de** — English fit with 34 px
+  spare and would have passed. `calendarHeaderLogWorkFitsNarrow` locks geometry, no-elision and
+  right-edge hover-hit at 560/740/1150.
 
 ## Reference measurements (Referenzmaße)
 

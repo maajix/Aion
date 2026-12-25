@@ -1166,8 +1166,16 @@ ApplicationWindow {
                 Component {
                     id: headerComp
                     GridLayout {
+                        id: headerGrid
                         width: parent ? parent.width : 0
                         readonly property bool compactCalendar: window.page === "calendar" && width < 740
+                        // Issue #50: below this width the German week-navigation row (title +
+                        // chevrons + range + jump-to-today + "Arbeit erfassen", ~554 px incl.
+                        // title) no longer fits beside the title in the two-column grid and ran
+                        // past the window edge at the minimum 560 px. The jump-to-today pill
+                        // then drops to its icon (tooltip + full accessible name), freeing
+                        // ~114 px so every control stays fully visible and hittable.
+                        readonly property bool narrowCalendar: window.page === "calendar" && width < 600
                         columns: compactCalendar ? 2 : 16
                         columnSpacing: 12
                         rowSpacing: 6
@@ -1284,13 +1292,21 @@ ApplicationWindow {
                                 onClicked: parent.shift(7)
                             }
                             PlannerButton {
+                                id: thisWeekButton
+                                // Issue #50: icon-only compact variant at narrow calendar widths —
+                                // same pattern as repeatButton's compactNavigation handling above.
+                                readonly property bool compact: headerGrid.narrowCalendar
                                 pill: true
                                 iconName: "calendar"
-                                leftPadding: 12
-                                rightPadding: 12
+                                leftPadding: compact ? 8 : 12
+                                rightPadding: compact ? 8 : 12
                                 font.pixelSize: 13
                                 font.weight: Font.Medium
-                                text: qsTr("This week")
+                                text: compact ? "" : qsTr("This week")
+                                Accessible.name: qsTr("This week")
+                                ToolTip.visible: compact && hovered
+                                ToolTip.delay: 350
+                                ToolTip.text: thisWeekButton.Accessible.name
                                 enabled: parent.week !== planner.weekStart(planner.today)
                                 onClicked: {
                                     if (window.page === "calendar") window.calendarDay = planner.weekStart(planner.today)
