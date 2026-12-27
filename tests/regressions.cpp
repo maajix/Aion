@@ -459,6 +459,7 @@ private slots:
     void quickCaptureInsertsOnTop();
     void inboxBadgeCountsUndated();
     void navBadgeRoundCentredAndSpaced();
+    void homeScrollingKeepsContentBehindNavBar();
     void inboxTriage();
     void inboxCaptureFlow();
     void captureSuggestionSingleHighlight();
@@ -1814,6 +1815,86 @@ void Regressions::navBadgeRoundCentredAndSpaced()
     QVERIFY(caption);
     const qreal gap = bp.x() - (caption->mapToScene(QPointF(caption->width(), 0)).x());
     QVERIFY2(gap >= 4.0, qPrintable(QStringLiteral("label-to-pill gap %1 px").arg(gap)));
+}
+
+// Issue #51: scrolled Home content (the QuickCapture dashed box and the insertion pills)
+// bled into the band under the nav bar and stayed there. A stepped programmatic scroll —
+// the same render sequence a wheel scroll produces — must leave every pixel above the
+// viewport top identical to the resting image: the opaque bar owns that band, and nothing
+// may repaint it with scrolled content or leave stale copies of it behind.
+void Regressions::homeScrollingKeepsContentBehindNavBar()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    const QString today = planner.today();
+    QVERIFY(planner.saveGoal(0, "Ship release", "Product work", "#3b82f6", ""));
+    QVERIFY(planner.saveGoal(0, "Exercise", "Health", "#22c55e", ""));
+    const int goalWork = planner.goals().at(0).toMap().value("id").toInt();
+    // Enough Home content that the viewport top is well below the content start.
+    for (int i = 0; i < 9; ++i)
+        QVERIFY(planner.saveTask(0, {{"title", QStringLiteral("Task %1").arg(i)},
+                                     {"day", today},
+                                     {"goal", i % 2 ? goalWork : 0}}));
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    window->resize(560, 530);   // narrow: compact nav bar, the reported layout
+    QTest::qWait(400);
+
+    // The outer page scroller: a visible Flickable with no Flickable ancestor.
+    QList<QQuickItem *> flicks;
+    std::function<void(QQuickItem *)> walkFlicks = [&](QQuickItem *item) {
+        if (item->isVisible() && item->inherits("QQuickFlickable"))
+            flicks.append(item);
+        for (auto *child : item->childItems())
+            walkFlicks(child);
+    };
+    walkFlicks(window->contentItem());
+    QQuickItem *page = nullptr;
+    for (auto *f : std::as_const(flicks)) {
+        bool nested = false;
+        for (auto *p = f->parentItem(); p; p = p->parentItem())
+            if (p->inherits("QQuickFlickable"))
+                nested = true;
+        if (!nested && (!page || f->height() > page->height()))
+            page = f;
+    }
+    QVERIFY2(page, "no outer page Flickable found");
+    const qreal viewportTop = page->mapToScene(QPointF(0, 0)).y();
+    QVERIFY2(viewportTop > 40.0, qPrintable(QStringLiteral("viewport top %1 — nav band missing").arg(viewportTop)));
+    QVERIFY2(page->property("contentHeight").toReal() > page->height() + 300.0,
+             qPrintable(QStringLiteral("content %1 not scrollable past the bar")
+                            .arg(page->property("contentHeight").toReal())));
+
+    const QImage rest = window->grabWindow();
+    auto bandChanged = [&](const QImage &image) {
+        int changed = 0;
+        for (int y = 0; y < static_cast<int>(viewportTop) && y < image.height(); ++y) {
+            const QRgb *a = reinterpret_cast<const QRgb *>(rest.constScanLine(y));
+            const QRgb *b = reinterpret_cast<const QRgb *>(image.constScanLine(y));
+            for (int x = 0; x < image.width(); ++x)
+                if (a[x] != b[x])
+                    ++changed;
+        }
+        return changed;
+    };
+
+    // Step the scroll like a wheel does: small jumps, one render pass each.
+    int worstStep = 0;
+    for (int step = 1; step <= 8; ++step) {
+        page->setProperty("contentY", 240.0 * step / 8.0);
+        QTest::qWait(60);
+        const QImage frame = window->grabWindow();
+        const int changed = bandChanged(frame);
+        worstStep = qMax(worstStep, changed);
+    }
+    QCOMPARE(page->property("contentY").toReal(), 240.0);
+    QVERIFY2(worstStep == 0,
+             qPrintable(QStringLiteral("%1 pixels of scrolled content painted above the viewport top")
+                            .arg(worstStep)));
 }
 
 void Regressions::inboxTriage()
