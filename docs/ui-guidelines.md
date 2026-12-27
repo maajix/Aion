@@ -290,6 +290,19 @@ it is a list of the ways this interface specifically fails.
   pattern), and pin containment in a test at minimum window width **in de** — English fit with 34 px
   spare and would have passed. `calendarHeaderLogWorkFitsNarrow` locks geometry, no-elision and
   right-edge hover-hit at 560/740/1150.
+- **Never let rendered order ride on `Array.sort` with tied ranks — QML's sort is not stable in
+  Qt 6.8.** Home ordered its cards by overdue rank alone (`sort((a,b) => overdueRank(a) -
+  overdueRank(b))`) and expected stored order within each rank; the engine returned equal-rank
+  elements in an arbitrary permutation on a freshly loaded window (measured: `[1..8]` came back as
+  `[7,6,8,5,4,1,3,2]`, and even `sort(() => 0)` permutes), so card order and the completed-stack
+  head deviated from `shownTasks` without any user action (issue #87). Repeater and ColumnLayout
+  were innocent — they faithfully render the model array they are handed, and that array was
+  already scrambled. Rule: where ties are expected (any list sorted by a few boolean-ish keys),
+  build order structurally — partition with `filter` or a loop and `concat`, as `taskSection.tasks`
+  now does; call `.sort()` only when the comparator yields a total order, tie-breaking down to a
+  unique id. Manual check: six open cards plus two completed for today, restart Aion — cards read
+  in stored order with the stack at the bottom headed by the first completed task;
+  `homeCardOrderFollowsModelOnFreshLoad` locks child order and stack head against `shownTasks`.
 
 ## Reference measurements (Referenzmaße)
 

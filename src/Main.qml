@@ -1612,7 +1612,14 @@ ApplicationWindow {
                                             const list = window.shownTasks.filter(task =>
                                                 modelData === "all" || (modelData === "goal" ? !!task.goal : !task.goal))
                                             // Issue #82: overdue first, stored order kept within each group.
-                                            return list.slice().sort((a, b) => window.overdueRank(a) - window.overdueRank(b))
+                                            // Issue #87: not via Array.sort — QML's sort is not stable in Qt 6.8,
+                                            // so equal ranks (every card open, the common case) came out of it in
+                                            // arbitrary order and Home stacked what it was handed. A filter
+                                            // partition is ordered by construction, no engine guarantees needed.
+                                            const overdue = [], rest = []
+                                            for (const task of list)
+                                                (window.overdueRank(task) === 0 ? overdue : rest).push(task)
+                                            return overdue.length ? overdue.concat(rest) : list
                                         }
                                         readonly property var completed: modelData === "all" ? [] : tasks.filter(task => task.done)
                                         property bool completedExpanded: false
