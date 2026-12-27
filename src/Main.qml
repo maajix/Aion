@@ -915,6 +915,7 @@ ApplicationWindow {
     }
 
     header: Rectangle {
+        id: navBar
         visible: window.page !== "focus"
         height: !visible ? 0 : window.compactNavigation ? 89 : 56
         color: Theme.chromeBar
@@ -1435,6 +1436,15 @@ ApplicationWindow {
                             scroll.contentItem.contentY = 0
                             Qt.callLater(() => { scroll.contentItem.contentY = 0 })
                         }
+                    }
+                    // Issue #51: while scrolling, the renderer's partial-update pass can paint
+                    // scrolled content into the nav band above the viewport — and nothing marks
+                    // that band dirty again, so the ghost of it sits under the bar until some
+                    // unrelated repaint clears it. The bar is opaque and stacked above the page,
+                    // so dirtying it on every scroll change makes each pass redraw it clean.
+                    Connections {
+                        target: scroll.contentItem
+                        function onContentYChanged() { navBar.update() }
                     }
 
                     ColumnLayout {

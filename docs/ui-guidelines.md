@@ -687,6 +687,18 @@ app's own screens — and it fails in ways the app does not:
   an equality assertion (issue #84's "priority never adds a line") caught, and only when the suite ran
   in full order. After inserting anything into a layout, re-read the diff hunk's trailing context and
   confirm the following sibling still carries its own `Layout.*` lines.
+- **A chrome band above scrolling content must be dirtied on every scroll change.** Scrolled Home
+  content (the QuickCapture dashed box, the insertion pills) painted into the nav band and *stayed*
+  there: the renderer's partial-update pass can write scrolled pixels outside a clipped Flickable's
+  viewport, and nothing marks the bar dirty afterwards, so the ghost survives until some unrelated
+  full repaint. Being opaque and stacked above the page is not enough — a stale pixel is never
+  re-composited. So whenever content scrolls under a chrome band, `update()` that band on every
+  scroll change (Main.qml: `Connections` on `scroll.contentItem` → `navBar.update()`, issue #51).
+- **Verify scroll artifacts with live per-step grabs, never post-settle alone.** A stale-ghost defect
+  is stable across consecutive grabs — "settled" screenshots look intentional — and any forced full
+  repaint (even a resize) clears it and fakes a fix. Step `contentY` like a wheel does, grab after
+  each step, and diff the band rows against the resting image; zero at every step or not fixed
+  (issue #51 harness).
 
 ## Working rules
 
