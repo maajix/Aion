@@ -37,10 +37,10 @@
       "prerelease": true,
       "items": {
         "de": [
-          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc14 an."
+          "Nie veröffentlicht: Diese Vorabversion wurde nicht ausgeliefert, ihre Änderungen kamen mit 0.1.6-rc15 an."
         ],
         "en": [
-          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc14."
+          "Never published: this pre-release never shipped; its changes arrived with 0.1.6-rc15."
         ]
       }
     },
