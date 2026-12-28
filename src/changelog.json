@@ -2,6 +2,23 @@
   "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
   "releases": [
     {
+      "version": "0.1.6-rc16",
+      "date": "2026-12-28",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Die Kartenreihenfolge auf der Startseite bleibt stabil: Nach einem Neustart stehen offene Karten wieder in der Anlage-Reihenfolge, überfällige vorn, und der Erledigt-Stapel öffnet immer mit der zuerst erledigten Aufgabe als Kopf — die Reihenfolge hängt nicht mehr vom Sortier-Zufall ab.",
+          "Die Navigationsleiste bleibt beim Scrollen sauber: Inhalte der Startseite sind nicht mehr kurz in die Leiste hinein durchgeschimmert; sie wird jetzt bei jedem Scroll-Schritt mit neu gemalt und überdeckt den mitwandernden Inhalt in jedem Bildrahmen.",
+          "Der Kalenderkopf passt wieder in schmale Fenster: Unterhalb von ~600 px zeigt der Sprung auf die aktuelle Woche nur noch sein Kalender-Symbol, der volle Text erscheint als Tooltip — „Arbeit erfassen“ bleibt vollständig sichtbar und erreichbar. Ab normaler Breite bleibt alles wie zuvor."
+        ],
+        "en": [
+          "Home card order is now stable: after a restart, open cards sit in the order you added them with overdue ones first, and the done pile always leads with the task you completed first — no more sort luck.",
+          "The navigation bar stays clean while scrolling: home page content no longer ghosts into the bar; the bar repaints on every scroll step and covers the content passing underneath it in each frame.",
+          "The calendar header fits narrow windows again: below ~600 px the jump to the current week shows just its calendar icon with the full text as a tooltip, so \"Log work\" stays fully visible and reachable; at normal widths nothing changes."
+        ]
+      }
+    },
+    {
       "version": "0.1.6-rc15",
       "date": "2026-12-25",
       "prerelease": true,
