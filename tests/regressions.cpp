@@ -563,6 +563,11 @@ private slots:
     void notificationSettingsSectionUi();
     void germanTranslationsCoverNotificationStrings();
 
+    // Issue #87: Home renders cards in model order (shownTasks) and picks the
+    // completed-stack head from the first element — never from the order the
+    // delegates happened to be created in after a fresh window load.
+    void homeCardOrderFollowsModelOnFreshLoad();
+
     // Issue #90: subtasks — big tasks split into one-level steps. Migration 9→10
     // adds the `parent` column plus its index both on a fresh database and when an
     // existing v9 file is opened, without changing what any old row means. One
@@ -8910,6 +8915,85 @@ void Regressions::germanTranslationsCoverChangelogStrings()
         QVERIFY2(translation != source || source.contains('%'),
                  qUtf8Printable(QStringLiteral("German equals English for: %1").arg(source)));
     }
+}
+
+// Issue #87: after a fresh window load the Home layout must stack its cards in
+// model order. The section's `tasks` binding sorted by overdue rank alone and
+// relied on sort stability; QML's Array.sort is not stable in Qt 6.8, so equal
+// ranks came out permuted ([7,6,8,5,4,1,3,2] for a model of 1..6) and the
+// layout faithfully rendered that — wrong card order and wrong stack head.
+void Regressions::homeCardOrderFollowsModelOnFreshLoad()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    QStringList openTitles, doneTitles;
+    for (const auto &title : {"One", "Two", "Three", "Four", "Five", "Six"}) {
+        QVERIFY(planner.saveTask(0, {{"title", QString::fromLatin1(title)}, {"day", planner.today()}}));
+        openTitles << QString::fromLatin1(title);
+    }
+    for (const auto &title : {"Done one", "Done two"}) {
+        QVERIFY(planner.saveTask(0, {{"title", QString::fromLatin1(title)}, {"day", planner.today()}}));
+        QVERIFY(planner.setDone(findRow(planner.tasks(), "title", QString::fromLatin1(title))
+                                .value("id").toInt(), true));
+        doneTitles << QString::fromLatin1(title);
+    }
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+    QTest::qWait(300); // let every delegate land before the order is read
+
+    // The model Home renders: open cards in stored order, completed group last.
+    const auto shown = window->property("shownTasks").value<QJSValue>().toVariant().toList();
+    QStringList expected;
+    QStringList expectedDone;
+    for (const auto &task : shown) {
+        const auto row = task.toMap();
+        if (row.value("done").toBool())
+            expectedDone << row.value("title").toString();
+        else
+            expected << row.value("title").toString();
+    }
+    QCOMPARE(expected, openTitles);
+    QCOMPARE(expectedDone, doneTitles);
+
+    // The child order the layout actually stacks — creation order, exactly what
+    // the issue dumped. Walking childItems() pre-order visits each section's
+    // cards in the sequence ColumnLayout lays them out.
+    QStringList actual;
+    std::function<void(QQuickItem *)> collect = [&](QQuickItem *item) {
+        if (QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_")) {
+            const auto value = item->property("task");
+            const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+                ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+            actual << row.value("title").toString();
+        }
+        for (auto *child : item->childItems())
+            collect(child);
+    };
+    collect(window->contentItem());
+    const QStringList modelOrder = expected + expectedDone;
+    QVERIFY2(actual == modelOrder,
+             qPrintable(QStringLiteral("card child order %1 deviates from model order %2")
+                            .arg(actual.join(QLatin1Char(',')), modelOrder.join(QLatin1Char(',')))));
+
+    // The stack head must be the first completed card of the model — the one
+    // visible when the stack is collapsed.
+    auto *head = visibleItem(window->contentItem(), [&](QQuickItem *item) {
+        if (!QByteArrayView(item->metaObject()->className()).startsWith("TaskCard_"))
+            return false;
+        const auto value = item->property("task");
+        const auto row = value.metaType() == QMetaType::fromType<QJSValue>()
+            ? value.value<QJSValue>().toVariant().toMap() : value.toMap();
+        return row.value("title").toString() == expectedDone.first()
+            && item->property("completedStackCount").toInt() >= 2;
+    });
+    QVERIFY2(head, "the completed-stack head must be the first completed card of shownTasks");
+
+    window->close();
 }
 
 QTEST_MAIN(Regressions)
