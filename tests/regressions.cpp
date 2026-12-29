@@ -568,6 +568,17 @@ private slots:
     // delegates happened to be created in after a fresh window load.
     void homeCardOrderFollowsModelOnFreshLoad();
 
+    // Issue #107: three visible orderings compared only a rank and stopped there —
+    // agenda lane assignment (start, then end), completion-marker grouping (minute)
+    // and the overdue jump target (day). Equal-rank entries have no defined order in
+    // that situation: QML's Array.sort does not keep input order for ties, so which
+    // block took the left lane, which badge stayed inline and which card the jump
+    // landed on rode on sort internals. Each site must finish with a unique key so
+    // its comparator is a total order — as TaskCard.qml already does for steps.
+    void agendaLaneAssignmentIgnoresTiedInputOrder();
+    void completionMarkerGroupsIgnoreTiedInputOrder();
+    void overdueJumpPickIsDeterministicForSameDay();
+
     // Issue #90: subtasks — big tasks split into one-level steps. Migration 9→10
     // adds the `parent` column plus its index both on a fresh database and when an
     // existing v9 file is opened, without changing what any old row means. One
@@ -8992,6 +9003,218 @@ void Regressions::homeCardOrderFollowsModelOnFreshLoad()
             && item->property("completedStackCount").toInt() >= 2;
     });
     QVERIFY2(head, "the completed-stack head must be the first completed card of shownTasks");
+
+    window->close();
+}
+
+// Issue #107, first finding (src/AgendaTimeline.qml:100). `layoutLanes` sorts every block
+// in a day column by start time and, for equal starts, the longer block first — and stops.
+// Two blocks sharing both start and end are equal under that comparator, so which one took
+// lane 0 (the left slot of an overlap cluster) was whatever permutation the engine chose:
+// hand it the same six blocks in another order and the lanes move sideways on screen. The
+// comparator has to be a total order, tie-broken on the block key it already builds.
+void Regressions::agendaLaneAssignmentIgnoresTiedInputOrder()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QQuickItem *timeline = nullptr;
+    std::function<void(QQuickItem *)> findTimeline = [&](QQuickItem *item) {
+        if (!timeline && QByteArrayView(item->metaObject()->className()).startsWith("AgendaTimeline_"))
+            timeline = item;
+        for (auto *child : item->childItems())
+            if (!timeline)
+                findTimeline(child);
+    };
+    findTimeline(window->contentItem());
+    QVERIFY2(timeline, "the agenda timeline must be reachable from the loaded window");
+
+    // Six blocks all covering 09:00–10:00: every pair is equal under the old comparator,
+    // and no two of them can share a lane, so the sort order *is* the visible order.
+    const auto planned = [](int taskId) {
+        return QVariantMap{{"taskId", taskId}, {"startMinute", 540.0}, {"endMinute", 600.0}};
+    };
+    const auto booked = [](int id) {
+        return QVariantMap{{"id", id}, {"startMinute", 540.0}, {"endMinute", 600.0}};
+    };
+    bool lanesAnswered = true;
+    const auto lanesFor = [timeline, &lanesAnswered](QVariantList blocks, QVariantList entries) {
+        std::reverse(blocks.begin(), blocks.end());   // the same set, handed over swapped
+        std::reverse(entries.begin(), entries.end());
+        QVariant result;
+        if (!QMetaObject::invokeMethod(timeline, "layoutLanes", Q_RETURN_ARG(QVariant, result),
+                                       Q_ARG(QVariant, blocks), Q_ARG(QVariant, entries)))
+            lanesAnswered = false;
+        QStringList lanes;
+        const auto map = result.toMap();
+        for (auto it = map.cbegin(); it != map.cend(); ++it)
+            lanes << QStringLiteral("%1:%2/%3").arg(it.key())
+                      .arg(it.value().toList().at(0).toDouble())
+                      .arg(it.value().toList().at(1).toDouble());
+        lanes.sort();   // the map's own key order, so the two runs are comparable
+        return lanes.join(QLatin1Char(','));
+    };
+
+    const QVariantList blocks {planned(11), planned(12), planned(13), planned(14)};
+    const QVariantList entries {booked(5), booked(6)};
+    const QString forward = lanesFor(blocks, entries);
+    QVERIFY2(lanesAnswered, "AgendaTimeline.layoutLanes must be callable from the loaded window");
+    QVERIFY2(!forward.isEmpty(), "layoutLanes must answer for the blocks it is given");
+    QCOMPARE(lanesFor(QVariantList(blocks.crbegin(), blocks.crend()),
+                      QVariantList(entries.crbegin(), entries.crend())), forward);
+
+    // Pinned: the tie-break is the block key, so the lane order reads p11 … s6. Without a
+    // final key there is no such thing as *the* order — that is the defect.
+    QCOMPARE(forward, QStringLiteral("p11:0/6,p12:1/6,p13:2/6,p14:3/6,s5:4/6,s6:5/6"));
+
+    window->close();
+}
+
+// Issue #107, second finding (src/AgendaTimeline.qml:530). The completion dots of a day
+// were sorted by minute alone before being clustered into marker groups. Two tasks ticked
+// off inside the same minute are equal there, and the group is rendered from its front —
+// `modelData.slice(0, visibleCount)` inline, everything else behind the "+N" list — so a
+// tie decided which tick sat in the column and which one a person had to open a popup for.
+// Grouping therefore needs a total order too: minute, then the task id.
+void Regressions::completionMarkerGroupsIgnoreTiedInputOrder()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    QQuickItem *timeline = nullptr;
+    std::function<void(QQuickItem *)> findTimeline = [&](QQuickItem *item) {
+        if (!timeline && QByteArrayView(item->metaObject()->className()).startsWith("AgendaTimeline_"))
+            timeline = item;
+        for (auto *child : item->childItems())
+            if (!timeline)
+                findTimeline(child);
+    };
+    findTimeline(window->contentItem());
+    QVERIFY2(timeline, "the agenda timeline must be reachable from the loaded window");
+
+    QVariantList tasks;
+    const auto completion = [](int taskId, double minute) {
+        return QVariantMap{{"taskId", taskId}, {"minute", minute}, {"day", QStringLiteral("2026-12-01")}};
+    };
+    // Four tasks ticked off within one minute, three within the next cluster, one on its own.
+    // The ids arrive in no useful order, so a passing run can only come from the comparator:
+    // with minute alone this very array comes out 22,23,21,24,25,27,26 forward and
+    // 21,23,22,24,25,26,27 reversed. Cluster gaps (44 px per hour against a marker of 13 px
+    // plus 2 px spacing) keep the three groups apart for sure.
+    tasks << completion(24, 540.0) << completion(21, 540.0) << completion(26, 600.0)
+          << completion(22, 540.0) << completion(27, 600.0) << completion(23, 540.0)
+          << completion(25, 600.0) << completion(28, 700.0);
+
+    bool groupingAnswered = true;
+    const auto groupsFor = [timeline, &groupingAnswered](const QVariantList &input) {
+        QVariant result;
+        if (!QMetaObject::invokeMethod(timeline, "completionGroups", Q_RETURN_ARG(QVariant, result),
+                                       Q_ARG(QVariant, input)))
+            groupingAnswered = false;
+        QStringList groups;
+        for (const auto &group : result.toList()) {
+            QStringList ids;
+            for (const auto &task : group.toList())
+                ids << QString::number(task.toMap().value("taskId").toInt());
+            groups << ids.join(QLatin1Char('+'));
+        }
+        return groups.join(QStringLiteral(" | "));
+    };
+
+    const QString ordered = groupsFor(tasks);
+    QVERIFY2(groupingAnswered, "AgendaTimeline must expose completionGroups() so the marker order "
+                               "is reachable — that is what made this ordering untestable");
+    QVariantList shuffled = tasks;
+    std::reverse(shuffled.begin(), shuffled.end());
+    QCOMPARE(groupsFor(shuffled), ordered);
+
+    // Pinned: inside a cluster the ticks read in task-id order, which is what decides the
+    // inline badges and the contents of the "+N" popup.
+    QCOMPARE(ordered, QStringLiteral("21+22+23+24 | 25+26+27 | 28"));
+
+    window->close();
+}
+
+// Issue #107, third finding (src/Main.qml:210). `scrollToOverdue` took the first element of
+// the overdue tasks sorted by day. Several open tasks on the same oldest day are equal under
+// that comparator, so the jump line scrolled to an arbitrary one of them — a different card
+// after a restart than before it. The pick needs a final key; `overdueSinceDay` now reads the
+// same helper so both agree on which task represents the oldest overdue day.
+void Regressions::overdueJumpPickIsDeterministicForSameDay()
+{
+    QTemporaryDir directory;
+    Planner planner(directory.filePath("planner.sqlite3"));
+    QVERIFY(planner.ready());
+    const auto yesterday = planner.shiftDay(planner.today(), -1);
+    const auto older = planner.shiftDay(planner.today(), -3);
+    for (const auto &title : {"Later one", "Older b", "Older a"}) {
+        QVERIFY(planner.saveTask(0, {{"title", QString::fromLatin1(title)},
+                                     {"day", title == "Later one" ? yesterday : older}}));
+    }
+
+    DevicePreferences preferences(directory.filePath("preferences.ini"));
+    QQmlApplicationEngine engine;
+    auto *window = loadMainWindow(engine, planner, preferences);
+    QVERIFY(window);
+    QVERIFY(QTest::qWaitForWindowExposed(window));
+
+    bool pickAnswered = true;
+    const auto pickId = [window, &pickAnswered](const QVariantList &tasks) {
+        QVariant result;
+        if (!QMetaObject::invokeMethod(window, "oldestOverdueTask", Q_RETURN_ARG(QVariant, result),
+                                       Q_ARG(QVariant, tasks)))
+            pickAnswered = false;
+        return result.toMap().value("id").toInt();
+    };
+    const auto row = [](int id, const QString &day) {
+        return QVariantMap{{"id", id}, {"day", day}};
+    };
+
+    // Three tasks on the same oldest day: every order must land on the same one.
+    const QVariantList tied {row(31, older), row(32, older), row(33, older)};
+    const int picked = pickId(tied);
+    QVERIFY2(pickAnswered, "Main must expose oldestOverdueTask(tasks) so the tie-break the jump "
+                           "relies on is reachable");
+    QVERIFY2(picked != 0, "the pick must name a task when overdue tasks exist");
+    QVariantList reversed(tied.crbegin(), tied.crend());
+    QCOMPARE(pickId(reversed), picked);
+
+    // A nearer day never wins, and the id tie-break is pinned so the choice is a decision,
+    // not an accident of the current engine.
+    QCOMPARE(picked, 31);
+    const QVariantList mixed {row(41, yesterday), row(42, older), row(40, older)};
+    QCOMPARE(pickId(mixed), 40);
+
+    // The real rows go through the same helper: `overdueSinceDay` is the day of that pick,
+    // so the line's text and the card it jumps to can no longer disagree with each other.
+    const auto overdue = window->property("overdueTasks").value<QJSValue>().toVariant().toList();
+    QVERIFY(overdue.size() >= 3);
+    int expectedId = 0;
+    for (const auto &task : overdue) {
+        const auto rowMap = task.toMap();
+        if (rowMap.value("day").toString() != older)
+            continue;
+        const int id = rowMap.value("id").toInt();
+        if (!expectedId || id < expectedId)
+            expectedId = id;
+    }
+    QVERIFY(expectedId);
+    QCOMPARE(pickId(overdue), expectedId);
+    QCOMPARE(window->property("overdueSinceDay").toString(), older);
 
     window->close();
 }

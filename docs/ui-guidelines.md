@@ -303,6 +303,27 @@ it is a list of the ways this interface specifically fails.
   unique id. Manual check: six open cards plus two completed for today, restart Aion — cards read
   in stored order with the stack at the bottom headed by the first completed task;
   `homeCardOrderFollowsModelOnFreshLoad` locks child order and stack head against `shownTasks`.
+- **Finish every comparator behind visible order with a unique key — a rank-only sort is a coin toss
+  wherever entries tie.** #87 was fixed in one place and left the same defect standing in three more,
+  so the check is not "did we fix it" but "does this comparator ever return 0 on things people can
+  see". `layoutLanes` ordered a day column's blocks by start, then longer-first: two tasks planned for
+  exactly one span are equal under both keys, and the greedy pass hands out lanes in encounter order,
+  so four blocks sharing 09:00–10:00 came back as lanes `[2,5,3,4]` — and as `[4,3,5,2]` when the same
+  rows were handed over reversed. The day's completion dots sorted by `minute` alone, and because a
+  marker group renders from its front (`slice(0, visibleCount)` inline, the rest behind "+N"), a tie
+  decided which checks you could see without opening a popup: the same seven tasks read
+  `22,23,21,24,25,27,26` one way round and `21,23,22,24,25,26,27` the other. The overdue jump took
+  `[0]` of tasks sorted by day, so with several open tasks on the oldest day it scrolled to an
+  arbitrary representative (issue #107). Rule: before any `.sort()` that feeds a Repeater, a lane or a
+  "first element" pick, name the key that makes the comparator a total order and put it last —
+  `|| a.id - b.id`, the pattern `TaskCard.steps` already used; ties that must keep stored order get
+  built structurally instead (#87). A final key is also what makes such an order testable at all: hand
+  the same set over in two permutations and demand one answer.
+  `agendaLaneAssignmentIgnoresTiedInputOrder`, `completionMarkerGroupsIgnoreTiedInputOrder` and
+  `overdueJumpPickIsDeterministicForSameDay` do exactly that, and each of them fails again the moment
+  its tie-break is dropped — worth re-running when touching these three comparators. Manual check: two
+  tasks at the same clock and estimate plus three completed within a minute, restart Aion twice — the
+  side-by-side blocks, the row of completion checks and the card the overdue line jumps to all stay put.
 
 ## Reference measurements (Referenzmaße)
 

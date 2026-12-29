@@ -76,6 +76,33 @@ Rectangle {
             minute / 60 * hourHeight - completionSize / 2))
     }
 
+    // Issue #107: the final tie-break for a generated key — plain code-unit order rather than
+    // localeCompare, so the answer cannot shift with the language the app runs in. Keys here
+    // are "p"+taskId and "s"+session id; uniqueness is all they need to carry.
+    function keyOrder(a, b) {
+        return a < b ? -1 : a > b ? 1 : 0
+    }
+
+    // Issue #107: the day's completion dots, ordered and clustered into marker rows. Minute
+    // alone left every pair of tasks ticked off within the same minute equal, and QML's
+    // Array.sort does not keep input order for ties — while the group renders from its front
+    // (`slice(0, visibleCount)` inline, everything else behind "+N"), so a tie decided which
+    // check was visible at all and which one had to be opened in a popup. Task id closes the
+    // comparator; the clustering itself is unchanged from before.
+    function completionGroups(timed) {
+        const sorted = timed.slice().sort((a, b) => a.minute - b.minute || a.taskId - b.taskId)
+        const groups = []
+        for (const task of sorted) {
+            const previous = groups[groups.length - 1]
+            if (previous && completionY(task.minute) - completionY(previous[0].minute)
+                < completionSize + completionGap)
+                previous.push(task)
+            else
+                groups.push([task])
+        }
+        return groups
+    }
+
     function timeRange(start, minutes, withDuration = false) {
         const clock = value => shell.hourLabel(Math.floor(value / 60) % 24, Math.floor(value) % 60)
         return withDuration
@@ -97,7 +124,15 @@ Rectangle {
         for (const entry of sessions)
             blocks.push({key: "s" + entry.id, start: entry.startMinute,
                          end: Math.max(entry.endMinute, entry.startMinute + 1)})
-        blocks.sort((a, b) => a.start - b.start || b.end - a.end)
+        // Issue #107: the key closes the comparator as a final tie-break. Two tasks planned
+        // for exactly the same span are equal under start *and* end, and QML's Array.sort
+        // does not keep input order for equal ranks — measured on this very line, four blocks
+        // sharing 09:00–10:00 came back as lanes [2,5,3,4] and a different set again when the
+        // same rows were handed over reversed. The greedy pass below hands out lanes in
+        // encounter order, so that permutation moved a block's label column sideways on
+        // screen. `key` is unique per block, which makes the order total and therefore decided
+        // by the data; what it breaks ties *by* carries no meaning, only uniqueness does.
+        blocks.sort((a, b) => a.start - b.start || b.end - a.end || keyOrder(a.key, b.key))
         const lanes = {}
         let cluster = []
         let clusterEnd = Number.NEGATIVE_INFINITY
@@ -524,21 +559,11 @@ Rectangle {
                     readonly property var blockLanes: timeline.layoutLanes(dayColumn.plannedEntries,
                                                                            dayColumn.entries)
                     // A checked-off scheduled task shows its check on the session it booked, so
-                    // the completion dot beside it would only repeat the same fact.
-                    readonly property var completionMarkers: {
-                        const timed = timeline.completions.filter(task => task.day === day && task.minute !== undefined
-                            && !timeline.bookedOn(day, task.taskId)).sort((a, b) => a.minute - b.minute)
-                        const markers = []
-                        for (const task of timed) {
-                            const previous = markers[markers.length - 1]
-                            if (previous && timeline.completionY(task.minute) - timeline.completionY(previous[0].minute)
-                                < timeline.completionSize + timeline.completionGap)
-                                previous.push(task)
-                            else
-                                markers.push([task])
-                        }
-                        return markers
-                    }
+                    // the completion dot beside it would only repeat the same fact. Ordering and
+                    // clustering live in timeline.completionGroups — see issue #107 there.
+                    readonly property var completionMarkers: timeline.completionGroups(
+                        timeline.completions.filter(task => task.day === day && task.minute !== undefined
+                            && !timeline.bookedOn(day, task.taskId)))
                     x: timeline.gutter + index * timeline.columnWidth
                     width: timeline.columnWidth
                     height: grid.contentHeight

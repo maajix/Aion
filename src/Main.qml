@@ -199,15 +199,26 @@ ApplicationWindow {
     // front of their section, keeping the stored order within both groups.
     readonly property var overdueTasks: allTasks.filter(task => planner.isOverdue(task))
     readonly property int overdueCount: overdueTasks.length
-    readonly property string overdueSinceDay: overdueTasks.length
-        ? overdueTasks.map(task => task.day).sort()[0] : ""
+    // Issue #107: one deterministic pick behind both the day named in the line's text and the
+    // card it jumps to, so the two can no longer disagree. Sorting by day alone left every task
+    // of the oldest day equal, and QML's Array.sort does not keep input order for ties — the
+    // jump landed on an arbitrary one of them, possibly another one after a restart. Task id
+    // closes the comparator, the pattern TaskCard.qml already uses for its steps; the list comes
+    // in as an argument so a permuted array can be tested against a fixed answer.
+    function oldestOverdueTask(tasks) {
+        return tasks.slice().sort((a, b) => a.day.localeCompare(b.day) || a.id - b.id)[0] || null
+    }
+    readonly property string overdueSinceDay: {
+        const oldest = oldestOverdueTask(overdueTasks)
+        return oldest ? oldest.day : ""
+    }
     // Cards register themselves so the jump line can find the real delegate item.
     property var cardItems: ({})
     function registerCard(id, item) { cardItems[id] = item }
     function unregisterCard(id, item) { if (cardItems[id] === item) delete cardItems[id] }
     function overdueRank(task) { return planner.isOverdue(task) ? 0 : 1 }
     function scrollToOverdue() {
-        const oldest = overdueTasks.slice().sort((a, b) => a.day.localeCompare(b.day))[0]
+        const oldest = oldestOverdueTask(overdueTasks)
         if (!oldest) return
         const item = cardItems[oldest.id]
         if (!item || !item.visible) return
