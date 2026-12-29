@@ -2,13 +2,26 @@
   "$comment": "Single source of truth for Aion's in-app update notes and release timeline. One entry per released version: version, date (ISO publish date), prerelease flag, items.de / items.en user-language bullets. Every release commit must add an entry whose version matches VERSION/applicationVersion.",
   "releases": [
     {
+      "version": "0.1.6-rc17",
+      "date": "2026-12-29",
+      "prerelease": true,
+      "items": {
+        "de": [
+          "Die Reihenfolge im Kalender bleibt jetzt, wie sie war: Hatten zwei Aufgaben exakt dieselbe Uhrzeit und Dauer, konnten ihre Blöcke in der Tagesspalte nach einem Neustart die Seiten tauschen; mehrere Erledigungen innerhalb einer Minute zeigten in der Hakenleiste am Rand mal andere Einträge direkt an und schoben andere hinter „+N“; und der Überfällig-Hinweis auf der Startseite sprang je nach Ladestand zu einer anderen Karte desselben Tages. Alle drei Stellen entscheiden jetzt mit einer eindeutigen Kennung, welcher gleichrangige Eintrag vorn steht — damit ist die Anordnung über Neustarts hinweg identisch."
+        ],
+        "en": [
+          "Calendar order now stays put: when two tasks had exactly the same start time and duration, their blocks could swap sides in the day column after a restart; several completions within one minute showed different entries directly in the side check-list and pushed others behind “+N”; and the overdue hint on Home jumped to a different card of the same day depending on load. All three spots now break ties with a unique id — the arrangement is identical across restarts."
+        ]
+      }
+    },
+    {
       "version": "0.1.6-rc16",
       "date": "2026-12-28",
       "prerelease": true,
       "items": {
         "de": [
           "Die Kartenreihenfolge auf der Startseite bleibt stabil: Nach einem Neustart stehen offene Karten wieder in der Anlage-Reihenfolge, überfällige vorn, und der Erledigt-Stapel öffnet immer mit der zuerst erledigten Aufgabe als Kopf — die Reihenfolge hängt nicht mehr vom Sortier-Zufall ab.",
-          "Die Navigationsleiste bleibt beim Scrollen sauber: Inhalte der Startseite sind nicht mehr kurz in die Leiste hinein durchgeschimmert; sie wird jetzt bei jedem Scroll-Schritt mit neu gemalt und überdeckt den mitwandernden Inhalt in jedem Bildrahmen.",
+          "Die Navigationsleiste bleibt beim Scrollen sauber: Inhalte der Startseite schimmern nicht mehr kurz in die Leiste hinein; sie wird jetzt bei jedem Scroll-Schritt mit neu gemalt und überdeckt den mitwandernden Inhalt in jedem Bildrahmen.",
           "Der Kalenderkopf passt wieder in schmale Fenster: Unterhalb von ~600 px zeigt der Sprung auf die aktuelle Woche nur noch sein Kalender-Symbol, der volle Text erscheint als Tooltip — „Arbeit erfassen“ bleibt vollständig sichtbar und erreichbar. Ab normaler Breite bleibt alles wie zuvor."
         ],
         "en": [
