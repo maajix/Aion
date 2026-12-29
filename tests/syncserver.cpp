@@ -284,6 +284,35 @@ private slots:
         QCOMPARE(call(relay.port(), "GET", "/status", {}, offline.json.value("token").toString()).status, 401);
     }
 
+    void removalLeavingOneDeviceKeepsTheLog()
+    {
+        // Issue #65 (doc precision): explicit removal releases the purge bound
+        // only while at least two devices remain. Removing one of exactly two
+        // leaves a lone device — single-device retention (issue #60) keeps the
+        // log for whichever device joins next, so nothing is purged.
+        QTemporaryDir dir;
+        RelayServer relay;
+        QVERIFY(relay.start(dir.path(), "127.0.0.1", 0));
+        const QString a = pairDevice(relay, "desktop").json.value("token").toString();
+        const auto b = pairDevice(relay, "laptop");
+
+        call(relay.port(), "POST", "/push", {{"ops", QJsonArray{makeOp("a:1", "tasks", "1")}}}, a);
+        // B never pulls or acks — it holds the buffer.
+        QCOMPARE(storedOps(dir.path()), 1LL);
+
+        // Removing B leaves exactly one device: retention keeps the log intact.
+        QCOMPARE(call(relay.port(), "POST", "/devices/remove",
+                       {{"id", b.json.value("device_id").toString()}}, a).status, 200);
+        QCOMPARE(storedOps(dir.path()), 1LL);
+
+        // That is the point of retention: a late joiner rebuilds from ops pushed
+        // before it existed, and once it has caught up the buffer drains again.
+        const QString c = pairDevice(relay, "phone").json.value("token").toString();
+        QCOMPARE(call(relay.port(), "GET", "/pull?since=0", {}, c).json.value("ops").toArray().size(), 1);
+        call(relay.port(), "POST", "/ack", {{"cursor", 1}}, c);
+        QCOMPARE(storedOps(dir.path()), 0LL);
+    }
+
     void lagPerDeviceAndPendingAge()
     {
         QTemporaryDir dir;

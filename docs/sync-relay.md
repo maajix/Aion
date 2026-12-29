@@ -57,7 +57,10 @@ derselbe Ordner, derselbe Code.
 - **Ein Offline-Gerät hält den Puffer** zuverlässig fest: Solange es registriert ist, wird
   nichts vor seinem Cursor gelöscht. Entfernt wird es nie automatisch — nur über ein
   ausdrückliches Entfernen (in Aion *Entkoppeln*, beziehungsweise der API-Punkt
-  `/devices/remove`); dann gibt es die Löschgrenze sofort frei.
+  `/devices/remove`). Das setzt die Löschgrenze frei, solange danach mindestens zwei Geräte
+  registriert bleiben; bleibt nur ein einziges Gerät übrig, gilt weiter die
+  Einzelgerät-Retention (Sonderfall unten) und der Relay behält den Puffer für das nächste
+  beitretende Gerät.
 - Sonderfall Einzelbetrieb (issue #60): Solange **weniger als zwei** Geräte registriert
   sind, löscht der Relay überhaupt nichts — ein später beitretendes zweites Gerät soll die
   Zeit vor seiner Existenz nachbauen können. Erst ab zwei Geräten greift die
@@ -133,9 +136,12 @@ WantedBy=multi-user.target
 ## API-Überblick
 
 JSON über HTTP (TLS, wenn konfiguriert). Alle Endpunkte außer `/pair` verlangen
-`Authorization: Bearer <token>`; jede Antwort trägt die Protokollversion, und ein Client,
-der per `X-Aion-Sync-Protocol` eine andere ankündigt, bekommt HTTP 426 — halbeinhalb
-kompatible Synchronisationen gibt es nicht. Anfragen über 1 MiB werden abgewiesen (413).
+`Authorization: Bearer <token>`. Die Protokollversion steht im Feld `protocol` der
+Erfolgs-Payloads von `/pair`, `/pull` und `/status`; Fehlerantworten (401, 403, 400, 404,
+409, 413) führen das Feld nicht. Ein Client, der per `X-Aion-Sync-Protocol` eine andere
+Version ankündigt, bekommt HTTP 426 mit `server_protocol` und `client_protocol` —
+halbeinhalb kompatible Synchronisationen gibt es nicht. Anfragen über 1 MiB werden
+abgewiesen (413).
 
 | Endpunkt | Zweck |
 | --- | --- |
@@ -145,7 +151,7 @@ kompatible Synchronisationen gibt es nicht. Anfragen über 1 MiB werden abgewies
 | `POST /ack` `{cursor}` | Bestätigen bis `cursor`; danach räumt der Relay auf, was alle haben |
 | `GET /status` | Registry: Rückstand je Gerät, älteste wartende Änderung, vollständig? |
 | `POST /running` `{task, since}` | Info-Kanal für laufende Sessions — schreibt nichts in den Puffer und blockiert die Löschung nie |
-| `POST /devices/remove` `{id}` | Ausdrückliches Entfernen; gibt die Löschgrenze frei |
+| `POST /devices/remove` `{id}` | Ausdrückliches Entfernen; setzt die Löschgrenze frei, sofern danach mindestens zwei Geräte registriert bleiben |
 
 ## Selbst bauen
 

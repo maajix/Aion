@@ -3,7 +3,7 @@
 #
 #   tests/run.sh              # all suites
 #   tests/run.sh dates        # only one suite
-#                             # (regressions | notifier | dates | backup | storage | folderopener | syncserver | release | qml)
+#                             # (regressions | notifier | dates | backup | storage | folderopener | syncserver | packaging | release | qml)
 #
 # Requirements: qmake6, a C++17 compiler and Qt Test; qmltestrunner for the QML
 # suite (both ship in qt6-base-dev / qt6-declarative-dev-tools on Debian/Ubuntu
@@ -78,6 +78,11 @@ fi
 
 if [[ "$FILTER" == all || "$FILTER" == syncserver ]]; then
     run_qtest_suite syncserver tests/syncserver.pro aion-syncserver-tests
+fi
+
+if [[ "$FILTER" == all || "$FILTER" == packaging ]]; then
+    echo "==> packaging: running tests/packaging.sh"
+    if ! { bash tests/packaging.sh 2>&1 | tee "$BUILD/packaging-run.log"; }; then FAILED+=("packaging"); fi
 fi
 
 if [[ "$FILTER" == all || "$FILTER" == release ]]; then

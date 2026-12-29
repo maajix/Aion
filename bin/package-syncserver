@@ -5,9 +5,10 @@
 #
 # Produces <out>/aion-syncserver-linux-<arch>.tar.zst containing the relay binary, every
 # library it resolves outside the C runtime (Qt wherever qmake found it, ICU, …), the
-# SQLite driver plugin and the TLS backends, plus a launcher that points LD_LIBRARY_PATH
-# and QT_PLUGIN_PATH at the bundle. The result runs on machines without Qt or Aion
-# installed — only glibc is expected from the system.
+# SQLite driver plugin, the TLS backends and the OpenSSL libraries they dlopen at
+# runtime, plus a launcher that points LD_LIBRARY_PATH and QT_PLUGIN_PATH at the bundle.
+# The result runs on machines without Qt or Aion installed — only glibc is expected
+# from the system.
 #
 # Chosen over an AppImage deliberately (issue #61): the CI runner (ubuntu-24.04) ships
 # no libfuse2, so a classic AppImage could not run in its own smoke test there, and
@@ -111,6 +112,45 @@ for p in "${TLS[@]}"; do
     walk "$DEST/usr/plugins/tls/$(basename "$p")"
 done
 
+# The OpenSSL backend dlopens libssl.so.3 and libcrypto.so.3 at first TLS use — they
+# are not DT_NEEDED, so the ldd walks above never see them and the bundle would
+# silently depend on whatever OpenSSL the target host happens to ship (issue #65).
+# Carry them explicitly; their names are what dlopen searches for, and the launcher's
+# LD_LIBRARY_PATH makes the bundle copy win on every machine. OPENSSL_DIR pins the
+# search directory — packaging then fails if it does not carry both libraries
+# (tests/packaging.sh uses this to simulate a host without OpenSSL).
+find_openssl_lib() { # <soname> → absolute path, or non-zero when unresolvable
+    local name=$1 p d
+    if [ -n "${OPENSSL_DIR:-}" ]; then
+        [ -e "$OPENSSL_DIR/$name" ] && { echo "$OPENSSL_DIR/$name"; return 0; }
+        return 1
+    fi
+    [ -e "$QT_LIBS/$name" ] && { echo "$QT_LIBS/$name"; return 0; }
+    if command -v ldconfig >/dev/null 2>&1; then
+        p=$(ldconfig -p 2>/dev/null | awk -v n="$name" '$1 == n {print $NF; exit}')
+        [ -n "$p" ] && [ -e "$p" ] && { echo "$p"; return 0; }
+    fi
+    for d in "/usr/lib/$ARCH-linux-gnu" /usr/lib64 /lib64 /usr/lib /lib; do
+        [ -e "$d/$name" ] && { echo "$d/$name"; return 0; }
+    done
+    return 1
+}
+OPENSSL_BACKENDS=("$DEST"/usr/plugins/tls/*openssl*.so*)
+if [ ${#OPENSSL_BACKENDS[@]} -gt 0 ]; then
+    for lib in libssl.so.3 libcrypto.so.3; do
+        if ! src=$(find_openssl_lib "$lib"); then
+            echo "error: $lib not found — the bundled TLS backend dlopens it at runtime and" \
+                 "the artifact must run without the host's OpenSSL (set OPENSSL_DIR to a" \
+                 "directory carrying it)" >&2
+            exit 1
+        fi
+        cp -L "$src" "$DEST/usr/lib/$lib"
+        chmod u+w "$DEST/usr/lib/$lib"
+        SEEN[$lib]=1
+        walk "$DEST/usr/lib/$lib"
+    done
+fi
+
 # Self-containment gate: with only the bundle on the library path, every non-core
 # dependency must resolve inside it — nothing may leak to the build machine's Qt or
 # system libraries.
@@ -134,7 +174,8 @@ check_closure() { # <file>
     done < <(LD_LIBRARY_PATH="$DEST/usr/lib" ldd "$file")
 }
 check_closure "$DEST/usr/bin/aion-syncserver"
-for p in "$DEST"/usr/plugins/sqldrivers/*.so* "$DEST"/usr/plugins/tls/*.so*; do
+for p in "$DEST"/usr/plugins/sqldrivers/*.so* "$DEST"/usr/plugins/tls/*.so* \
+         "$DEST"/usr/lib/libssl.so.* "$DEST"/usr/lib/libcrypto.so.*; do
     check_closure "$p"
 done
 
