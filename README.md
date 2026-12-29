@@ -118,7 +118,7 @@ From a source build, replace `aion` with `./build/aion`. With Flatpak, use `flat
 
 ## Sync between devices
 
-Keep your devices in sync through `aion-syncserver`, a small LAN relay that only hands changes over — every device keeps its own copy, and the relay deletes each change once all paired devices have confirmed it. The relay runs **standalone**: download `aion-syncserver-linux-x86_64.tar.zst` from the [releases page](https://github.com/maajix/Aion/releases), unpack it, and start it with a data folder — no Aion installation and no system Qt needed on that machine. It prints a six-digit pairing code to enter under Settings → Sync server. See [docs/sync-relay.md](docs/sync-relay.md) for TLS, firewall, and systemd setup.
+Keep your devices in sync through `aion-syncserver`, a small LAN relay that only hands changes over — every device keeps its own copy, and the relay deletes each change once all paired devices have confirmed it (while fewer than two devices are paired it keeps everything, so a device that joins later can still catch up). The relay runs **standalone**: download `aion-syncserver-linux-x86_64.tar.zst` from the [releases page](https://github.com/maajix/Aion/releases), unpack it, and start it with a data folder — no Aion installation and no system Qt needed on that machine. It prints a six-digit pairing code to enter under Settings → Sync server. See [docs/sync-relay.md](docs/sync-relay.md) for TLS, firewall, and systemd setup.
 
 ## Updates
 
