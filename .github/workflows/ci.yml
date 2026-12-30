@@ -104,30 +104,39 @@ jobs:
           path: build-tests/**/*.log
           if-no-files-found: ignore
 
-  # Windows build for issue #33: Qt 6.8.x + MinGW-w64 via aqtinstall, windeployqt collects the
-  # runtime (QML modules, the windows platform plugin and the SQLite driver), and two release
+  # Windows build for issue #33: Qt 6.8.3 + MinGW-w64 via aqtinstall (versions pinned below).
+  # windeployqt collects the runtime (QML modules, the windows platform plugin and the SQLite
+  # driver), and two release
   # assets are produced — a portable ZIP and an Inno Setup installer. Signing stays on omarchy:
   # the Aion Release Engineer downloads "windows-release-assets" for a tag, adds a GPG .sig to
   # each file and uploads all four (docs/windows-release.md). The updater picks these exact
   # file names out of a release — keep them in sync with ReleaseUpdates::signedPackageUrl.
   windows:
     runs-on: windows-latest
+    # Ceiling, not an expectation: every run so far finished the whole job in 2-3 minutes (Qt
+    # download included), so 45 minutes is a wide margin for a cold or throttled mirror without
+    # ever cutting off a healthy build (checklist C.8).
+    timeout-minutes: 45
+    # Toolchain pins (issue #67): these are exactly the versions every windows run from the
+    # merge of PR #66 (2026-12-18) through 2026-12-29 resolved on its own, per the run logs:
+    # pip picked aqtinstall 3.3.0, `list-qt --spec 6.8` returned Qt 6.8.3, and the runner image
+    # shipped Inno Setup 6.7.1 (choco reported "already installed", ISCC printed engine 6.7.1).
+    # Pinning them keeps builds reproducible instead of drifting to each new patch release;
+    # bumping a pin is a one-line change here, and install-qt fails loudly if the version ever
+    # disappears from the mirrors.
+    env:
+      QT_VERSION: 6.8.3
     steps:
       - uses: actions/checkout@v4
 
       # Assumption: the runner image ships Python 3 + pip on PATH (it does for windows-latest).
+      # Pinned, not --upgrade: pip guarantees exactly this version regardless of what the image
+      # preinstalls, so aqt cannot drift between runs (issue #67).
       - name: Install aqtinstall
-        run: python -m pip install --upgrade aqtinstall
+        run: python -m pip install "aqtinstall==3.3.0"
 
-      # aqt's install-qt wants an exact version, so resolve the newest published 6.8.x first.
-      # Assumption: `list-qt --spec` prints matching versions space-separated in ascending order.
-      - name: Resolve Qt version
-        shell: bash
-        run: |
-          qt_version=$(python -m aqt list-qt windows desktop --spec 6.8 | tr ' ' '\n' | grep -E '^6\.8\.[0-9]+$' | tail -n1)
-          test -n "$qt_version" || { echo "no Qt 6.8.x found" >&2; exit 1; }
-          echo "QT_VERSION=$qt_version" >> "$GITHUB_ENV"
-          echo "Resolved Qt $qt_version"
+      # QT_VERSION is pinned at the job level (see the pin comment above); aqt's install-qt
+      # wants an exact version and fails with a clear error if it is not published anymore.
 
       # Both installs land under %RUNNER_WORKSPACE%\Qt (forward-slash paths work in git-bash).
       # tools_mingw1310 is the exact MinGW-w64 13.1 build the official Qt 6.8 mingw binaries
@@ -190,10 +199,12 @@ jobs:
         run: Compress-Archive -Path dist/aion-windows-x86_64 -CompressionLevel Optimal -DestinationPath dist/aion-windows-x86_64.zip
 
       # Inno Setup 6 via Chocolatey (preinstalled on windows-latest). ISCC lives under "Program Files
-      # (x86)"; the glob guards against a future layout change.
+      # (x86)"; the glob guards against a future layout change. Version pinned to 6.7.1, the version
+      # every run so far built with: choco accepts it silently when the image already carries it and
+      # installs exactly it otherwise (issue #67).
       - name: Install Inno Setup
         shell: bash
-        run: choco install innosetup --no-progress -y
+        run: choco install innosetup --version=6.7.1 --no-progress -y
 
       - name: Build the Windows setup
         shell: bash
@@ -206,6 +217,9 @@ jobs:
 
       # Both files keep their release asset names inside the artifact, so signing them on
       # omarchy produces exactly <name>.sig pairs for upload (docs/windows-release.md).
+      # 30 days instead of the 90-day default (checklist C.9): the artifact holds nothing but
+      # the two release binaries, no logs with paths or tokens, and signing plus post-release
+      # troubleshooting happen within days of the build; a re-run reproduces them at any time.
       - name: Upload Windows release assets
         uses: actions/upload-artifact@v4
         with:
@@ -214,3 +228,4 @@ jobs:
             dist/aion-windows-x86_64.zip
             dist/Aion-Setup-windows-x86_64.exe
           if-no-files-found: error
+          retention-days: 30
