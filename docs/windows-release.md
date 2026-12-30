@@ -50,3 +50,17 @@ Er wählt das Setup, sonst die ZIP (jeweils nur mit `.sig`), lädt sie herunter 
 das Setup erscheint mit seiner UAC-Abfrage, Aion beendet sich dabei. Ein stiller Selbstumbau der
 App findet nicht statt; die neue Version startet der Nutzer selbst. Ohne Windows-Assets im Release
 bleibt das alte Verhalten: Der Updater meldet das Update und verlinkt auf die Release-Seite.
+
+## Spätere Härtungsvariante (nicht in v1, issue #67)
+
+Stand in v1 (Umfang aus issue #33): Der Windows-Zweig des Updaters prüft die GPG-Signatur nicht
+selbst in der App. Das Gate ist zweifach: Download-Kandidaten sind ausschließlich Assets, zu denen
+im Release eine `.sig` existiert (Paarungspflicht auf beiden Plattformen), und geladen wird nur per
+TLS von github.com. Wer kryptografisch sichergehen will, prüft vor dem Start manuell mit
+`gpg --verify <datei>.sig <datei>` (Schlüssel und Kommandos oben). Auf Linux übernimmt pacman die
+kryptografische Prüfung beim Installieren, auf Windows fällt dieser Schritt derzeit weg.
+
+Denkbare spätere Variante: der Updater verifiziert die `.sig` der heruntergeladenen Datei selbst,
+bevor er das Setup öffnet, etwa gegen einen im App-Paket hinterlegten Release-Key (GpgME oder ein
+gleichwertiger Weg). Bewusst nicht in v1 umgesetzt; sie wäre eine eigene Entscheidung mit eigenem
+Schlüssel-Handling und gehört dann in ein eigenes Issue.
